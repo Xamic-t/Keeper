@@ -23,10 +23,6 @@ _TIMEOUT_S = 20.0
 _BATCH = 20
 
 
-class EmbeddingError(RuntimeError):
-    """向量服务这次不可用。上层降级，不抛给用户。"""
-
-
 def available() -> bool:
     """开关开着 + 配了 key，整条向量链路才启动。
 

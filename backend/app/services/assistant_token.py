@@ -1,13 +1,16 @@
-"""给 Harness 侧车的**短期用户令牌**。
+"""给 Harness 子进程用的**用户级签名令牌**。
 
-为什么需要它：Harness 调主服务的接口时，必须"以当前登录用户的身份"调，
-否则它只能用一个全局 token 冒充某个人（以前是 ASSISTANT_USERNAME 指定的 owner），
+为什么需要它：Harness 调主服务 `/api/assistant/*` 时必须"以当前登录用户的身份"调。
+早期用一个全局 `ASSISTANT_TOKEN` 冒充 owner（由 `ASSISTANT_USERNAME` 指定），
 多用户下就是越权——tester 让助理建待办，结果建到 Admin 名下。
+2026-11-06 V2 评审（docs/40 H1）删掉了那条旁路，这里成了**唯一**认证方式。
 
-所以每次跑一轮助理，主服务签一个 3 分钟有效、绑定 user_id 的令牌给子进程，
-侧车拿它调接口，`assistant_session` 校验签名后按这个 user_id 开 RLS session。
+**实际签发节奏（2026-11-06 校正）**：`services/harness.py::_env` 在孵化常驻子进程时
+按进程签一个，`ttl_s=_TOKEN_TTL_S`（7200 秒 / 2 小时）；进程每 90 分钟强制重启换令牌。
+不是「每轮签一个 3 分钟令牌」——`DEFAULT_TTL_S=180` 只是 `issue()` 的默认值，
+主流程不用它（测试里直接调 `issue(42)` 会用到）。
 
-格式：`v1.<user_id>.<exp>.<hmac16>`。签名用 SECRET_KEY，不落库、不用查表。
+格式：`v1.<user_id>.<exp>.<hmac32>`。签名用 SECRET_KEY，不落库、不查表、不落盘、不写日志。
 """
 
 import hashlib

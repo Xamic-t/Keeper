@@ -1,28 +1,16 @@
-"""助理侧车的账号解析。token 校验仍在 HTTP 依赖里，账号查询在这里。"""
+"""助理接口用的读模型辅助。
+
+2026-11-06 前这里还有 `resolve_user()`：把全局 `ASSISTANT_USERNAME` 映射到账号，
+供静态 `ASSISTANT_TOKEN` 冒充 owner 的那条路径用。V2 评审（docs/40 H1）删掉了
+全局 token 旁路，`assistant_session` 现在只认签名的用户级令牌、user_id 直接从
+令牌里取，**不再需要查 users 表**，该函数与 `User` / `settings` 依赖一并移除。
+"""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.core.clock import local_today
-from app.core.errors import AppError, ErrorCode
 from app.models.event import Event
-from app.models.user import User
-
-
-async def resolve_user(session: AsyncSession) -> User:
-    """把 ASSISTANT_USERNAME 映射到活跃账号。"""
-    stmt = select(User).where(
-        User.username == settings.assistant_username, User.is_active.is_(True)
-    )
-    user = (await session.execute(stmt)).scalars().first()
-    if user is None:
-        raise AppError(
-            ErrorCode.INTERNAL_ERROR,
-            f"助理账号 {settings.assistant_username} 不存在或已禁用",
-            status_code=503,
-        )
-    return user
 
 
 async def person_dates(

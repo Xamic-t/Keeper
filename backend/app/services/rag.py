@@ -20,7 +20,7 @@ import logging
 import re
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -36,6 +36,8 @@ CHUNK_SIZE = 400
 CHUNK_OVERLAP = 60
 # 一句话里超过这个长度就该切了（中文按标点断句，英文按空格）
 _SENTENCE_END = re.compile(r"[。！？!?\n]")
+# 内部调用也要兜住的 limit 上界（API 层已有 le=20，docs/40 L6）
+_MAX_LIMIT = 20
 
 
 def _split(text_value: str) -> list[str]:
@@ -134,6 +136,8 @@ async def search(session: AsyncSession, query: str, *, limit: int = 5) -> list[d
     cleaned = (query or "").strip()
     if not cleaned:
         return []
+    # 内部调用可能绕过 API 的 le=20，这里再兜一道（docs/40 L6）
+    limit = min(max(limit, 1), _MAX_LIMIT)
 
     vectors = await embedding.embed([cleaned])
     if vectors:
@@ -175,10 +179,20 @@ async def _keyword_search(session: AsyncSession, query: str, limit: int) -> list
     if not terms:
         terms = [query]
 
-    # 任意一个词命中即可（OR）：用户问"王姐 生日"时，只含"生日"的片段也该召回
+    # 任意一个词命中即可（OR）：用户问"王姐 生日"时，只含"生日"的片段也该召回。
+    # 2026-11-06 修正：原来 `where(*conditions)` 是 AND，把召回压窄了，
+    # 和这段注释/契约正好相反（docs/40 M1）。
     conditions = [VectorChunk.content.ilike(f"%{term}%") for term in terms[:4]]
     rows = list(
-        (await session.execute(select(VectorChunk).where(*conditions).limit(limit))).scalars().all()
+        (
+            await session.execute(
+                select(VectorChunk)
+                .where(or_(*conditions))
+                .limit(min(max(limit, 1), _MAX_LIMIT))
+            )
+        )
+        .scalars()
+        .all()
     )
     return [
         {

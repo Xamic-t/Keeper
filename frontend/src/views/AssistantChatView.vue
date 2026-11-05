@@ -1,27 +1,30 @@
 <script setup lang="ts">
 /**
- * 助理对话（2026-11-03 接回 Harness）。
+ * 助理对话（2026-11-03 接回 Harness，2026-11-06 按 docs/40 评审整改）。
  *
  * 形态没变：还是主界面第 3 个 tab、原生聊天窗口。变的是**谁来编排**——
- * 文字消息走 `/api/conversation/turn/stream`，后端起 `dsh --profile headless`，
- * 把它的 NDJSON 事件转成 SSE 推过来：
+ * 文字消息走 `/api/conversation/turn/stream`，后端用常驻 `dsh --profile sdk`
+ * 子进程编排，把 session.event 转成 SSE 推过来：
  *
- *    thinking    模型在想什么（一句摘要）
- *    tool_call   调了哪个工具、参数是什么
- *    tool_result 工具返回了什么（摘要 + business_ok / reason：HTTP 通了不等于业务成了）
- *    final       最终回复
+ *    tool_call   调了哪个工具、参数是什么（带 callId）
+ *    tool_result 工具返回了什么（callId 配对 + ms + business_ok / reason）
+ *    notice      启动中 / 降级提示
+ *    final       最终回复（degraded = 这一轮走了内置对话）
+ *    done        流结束
  *
- * 所以气泡下面能看到"它到底查了什么"，而不是只看到一句结论。
+ * 没有 thinking 事件：dsh 的 reasoning 是给模型自己看的，不展示给用户。
+ * 所以气泡下面能看到"它到底查了什么、给谁查的、花了多久"，而不是一句结论。
  * 图片仍走原来的 multipart 接口（抽取链路没变）。
  */
 
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
-import { ApiError, api, csrfToken } from '@/api/client'
+import { ApiError, api, csrfToken, handleUnauthorized } from '@/api/client'
 import type { AssistantAction, AssistantMessage, AssistantTurn } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   describeAction,
+  describeArgs,
   failureText,
   stepMark,
   stepOutcome,
@@ -29,6 +32,9 @@ import {
 } from '@/lib/assistantDisplay'
 
 type Step = TimelineStep
+
+/** SSE 空闲超时：Harness 冷启动就要 26 秒，不能按 30 秒整体掐断这一轮。 */
+const STREAM_IDLE_TIMEOUT_MS = 120_000
 
 interface Bubble {
   key: string
@@ -40,8 +46,9 @@ interface Bubble {
   steps: Step[]
   status: 'ok' | 'sending' | 'failed'
   streaming?: boolean
-  thinking?: string
   notice?: string
+  /** final.degraded：这一轮 Harness 没接上，回退了内置对话 */
+  degraded?: boolean
   imageUrl?: string
   file?: File | null
   serverId?: number
@@ -49,6 +56,18 @@ interface Bubble {
 
 const messages = ref<Bubble[]>([])
 const input = ref('')
+
+// 组件卸载后不许再写 messages（docs/40 M8）：中止在途流，并让 deliver 的 catch 收手。
+let alive = true
+let activeController: AbortController | null = null
+function abortActiveStream() {
+  activeController?.abort()
+  activeController = null
+}
+onUnmounted(() => {
+  alive = false
+  abortActiveStream()
+})
 const pendingFile = ref<File | null>(null)
 const pendingPreview = ref('')
 const sending = ref(false)
@@ -98,6 +117,9 @@ function toBubble(item: AssistantMessage): Bubble {
         businessOk: row.business_ok ?? null,
         reason: row.reason ?? null,
         summary: row.summary,
+        callId: row.callId ?? null,
+        ms: row.ms ?? null,
+        args: row.args ?? null,
       })),
     status: 'ok',
   }
@@ -155,19 +177,52 @@ async function deliverWithImage(bubble: Bubble) {
 /**
  * 文字走 SSE。为什么不用 EventSource：它只能 GET，带不了 CSRF 头，也不能传 body。
  * 所以用 fetch + ReadableStream 自己解 `data: {...}\n\n`。
+ *
+ * docs/40 M8：自己拼 fetch 就得自己补上 client.ts 那三件事——
+ * AbortController、超时、401 出口。这里用**空闲超时**（120s 没数据才掐），
+ * 因为 Harness 冷启动要 26 秒，按 30 秒整体超时会把正常的一轮也杀掉。
  */
 async function deliverStream(bubble: Bubble) {
   const csrf = csrfToken()
-  const response = await fetch('/api/conversation/turn/stream', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
-    },
-    body: JSON.stringify({ text: bubble.content }),
-  })
+  const controller = new AbortController()
+  activeController = controller
+  let idleTimer = window.setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS)
+  const resetIdle = () => {
+    window.clearTimeout(idleTimer)
+    idleTimer = window.setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS)
+  }
+  const release = () => {
+    window.clearTimeout(idleTimer)
+    if (activeController === controller) activeController = null
+  }
+
+  let response: Response
+  try {
+    response = await fetch('/api/conversation/turn/stream', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+      },
+      body: JSON.stringify({ text: bubble.content }),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    release()
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(408, { code: 'REQUEST_TIMEOUT', message: '助理这轮没有回应，请重试' })
+    }
+    throw err
+  }
+
+  if (response.status === 401) {
+    release()
+    handleUnauthorized()
+    throw new ApiError(401, { code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录' })
+  }
   if (!response.ok || !response.body) {
+    release()
     const payload = await response.json().catch(() => ({}))
     throw new ApiError(
       response.status,
@@ -190,61 +245,81 @@ async function deliverStream(bubble: Bubble) {
   const decoder = new TextDecoder()
   let buffer = ''
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      resetIdle()
+      buffer += decoder.decode(value, { stream: true })
 
-    const chunks = buffer.split('\n\n')
-    buffer = chunks.pop() ?? ''
-    for (const chunk of chunks) {
-      const line = chunk.trim()
-      if (!line.startsWith('data:')) continue
-      let event: Record<string, unknown>
-      try {
-        event = JSON.parse(line.slice(5).trim())
-      } catch {
-        continue
-      }
+      const chunks = buffer.split('\n\n')
+      buffer = chunks.pop() ?? ''
+      for (const chunk of chunks) {
+        const line = chunk.trim()
+        if (!line.startsWith('data:')) continue
+        let event: Record<string, unknown>
+        try {
+          event = JSON.parse(line.slice(5).trim())
+        } catch {
+          continue
+        }
 
-      if (event.type === 'thinking') {
-        live.thinking = String(event.text ?? '')
-      } else if (event.type === 'tool_call') {
-        live.steps.push({
-          tool: String(event.tool ?? ''),
-          label: String(event.label ?? ''),
-          summary: '调用中…',
-        })
-        live.thinking = ''
-      } else if (event.type === 'tool_result') {
-        // ok 只说明 HTTP 通了；写动作成没成要看 business_ok（后端 2026-11-05 起带）。
-        const businessOk = typeof event.business_ok === 'boolean' ? event.business_ok : null
-        const reason = typeof event.reason === 'string' ? event.reason : null
-        const pending = [...live.steps].reverse().find((step) => step.ok === undefined)
-        if (pending) {
-          pending.ok = Boolean(event.ok)
-          pending.businessOk = businessOk
-          pending.reason = reason
-          pending.summary = String(event.summary ?? '')
-        } else {
+        if (event.type === 'tool_call') {
+          const callId = typeof event.callId === 'string' ? event.callId : null
+          const args =
+            event.args && typeof event.args === 'object'
+              ? (event.args as Record<string, unknown>)
+              : null
+          const argsText = describeArgs(args)
           live.steps.push({
             tool: String(event.tool ?? ''),
             label: String(event.label ?? ''),
-            ok: Boolean(event.ok),
-            businessOk,
-            reason,
-            summary: String(event.summary ?? ''),
+            callId,
+            args,
+            summary: argsText ? `调用中… · ${argsText}` : '调用中…',
           })
+        } else if (event.type === 'tool_result') {
+          // ok 只说明 HTTP 通了；写动作成没成要看 business_ok（后端 2026-11-05 起带）。
+          const businessOk = typeof event.business_ok === 'boolean' ? event.business_ok : null
+          const reason = typeof event.reason === 'string' ? event.reason : null
+          const callId = typeof event.callId === 'string' ? event.callId : null
+          const ms = typeof event.ms === 'number' ? event.ms : null
+          // 并发工具按 callId 配对，不再"逆序找最后一个未完成"（会错配）。
+          // 降级路径 / 旧事件没有 callId，才退回原来的兜底。
+          const pending = callId
+            ? live.steps.find((step) => step.callId === callId && step.ok === undefined)
+            : [...live.steps].reverse().find((step) => step.ok === undefined)
+          if (pending) {
+            pending.ok = Boolean(event.ok)
+            pending.businessOk = businessOk
+            pending.reason = reason
+            pending.ms = ms
+            pending.summary = String(event.summary ?? '')
+          } else {
+            live.steps.push({
+              tool: String(event.tool ?? ''),
+              label: String(event.label ?? ''),
+              ok: Boolean(event.ok),
+              businessOk,
+              reason,
+              callId,
+              ms,
+              summary: String(event.summary ?? ''),
+            })
+          }
+        } else if (event.type === 'notice') {
+          live.notice = String(event.text ?? '')
+        } else if (event.type === 'final') {
+          live.content = String(event.text ?? '')
+          live.streaming = false
+          live.degraded = Boolean(event.degraded)
+          bubble.status = 'ok'
         }
-      } else if (event.type === 'notice') {
-        live.notice = String(event.text ?? '')
-      } else if (event.type === 'final') {
-        live.content = String(event.text ?? '')
-        live.streaming = false
-        bubble.status = 'ok'
       }
+      await scrollToBottom()
     }
-    await scrollToBottom()
+  } finally {
+    release()
   }
 
   live.streaming = false
@@ -268,6 +343,8 @@ async function deliver(bubble: Bubble) {
     }
     bubble.status = 'ok'
   } catch (err) {
+    // 组件已卸载 / 流被中止：别再往 messages 里塞失败气泡（docs/40 M8）
+    if (!alive) return
     bubble.status = 'failed'
     if (err instanceof ApiError) {
       const persisted = err.detail?.user_message_id
@@ -417,12 +494,13 @@ onMounted(loadHistory)
         <div v-else class="flex justify-start">
           <div class="max-w-[88%] space-y-2 lg:max-w-[75%]">
             <p v-if="bubble.notice" class="text-xs text-ink-soft">{{ bubble.notice }}</p>
+            <p v-if="bubble.degraded" class="text-xs text-ink-soft">
+              注：这一轮 Harness 没接上，已用内置对话回答。
+            </p>
 
             <div class="rounded-2xl rounded-bl-sm border border-border bg-surface px-3 py-2 text-sm">
               <p v-if="bubble.content" class="whitespace-pre-wrap break-words">{{ bubble.content }}</p>
-              <p v-else-if="bubble.streaming" class="text-ink-soft">
-                {{ bubble.thinking || '正在想…' }}
-              </p>
+              <p v-else-if="bubble.streaming" class="text-ink-soft">正在想…</p>
             </div>
 
             <!-- Harness 的工具调用：它查了什么、拿到什么 -->
@@ -435,12 +513,21 @@ onMounted(loadHistory)
                 执行过程 · {{ bubble.steps.length }} 步
               </summary>
               <ul class="mt-1.5 space-y-1">
-                <li v-for="(step, index) in bubble.steps" :key="index" class="flex gap-2">
+                <li v-for="(step, index) in bubble.steps" :key="step.callId || index" class="flex gap-2">
                   <span :class="stepOutcome(step) === 'failed' ? 'text-accent' : 'text-ink-soft'">
                     {{ stepMark(step) }}
                   </span>
                   <span class="shrink-0">{{ step.label || step.tool }}</span>
+                  <span v-if="describeArgs(step.args)" class="shrink-0 text-ink-soft">
+                    {{ describeArgs(step.args) }}
+                  </span>
                   <span class="truncate text-ink-soft">{{ step.reason || step.summary }}</span>
+                  <span
+                    v-if="step.ms !== null && step.ms !== undefined"
+                    class="shrink-0 text-ink-soft"
+                  >
+                    {{ step.ms }}ms
+                  </span>
                 </li>
               </ul>
             </details>

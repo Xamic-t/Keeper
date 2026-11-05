@@ -32,6 +32,30 @@ RLS_EXEMPT: dict[str, str] = {
 # 不是业务表：Alembic 自己的版本表，不参与隔离审计。
 NON_BUSINESS: frozenset[str] = frozenset({"alembic_version"})
 
+# 业务表**写死清单**（15 张 = 16 张模型表 - `users` 白名单）。
+# 故意不从 SQLModel.metadata 派生：拿派生集合和自身比是恒真断言，
+# 新增一张表忘了开 RLS 也会照样通过（docs/40 M10）。
+# 改模型 / 加迁移时必须同步改这里，让"漏归类"当场炸。
+EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
+    {
+        "agent_runs",
+        "chat_messages",
+        "chat_segments",
+        "events",
+        "extraction_logs",
+        "facts",
+        "ledger",
+        "notification_channels",
+        "persons",
+        "raw_inputs",
+        "relationships",
+        "reminders",
+        "tags",
+        "todos",
+        "vector_chunks",
+    }
+)
+
 
 @dataclass(frozen=True)
 class TableRls:
@@ -95,9 +119,16 @@ def test_every_model_table_is_classified() -> None:
     """模型里的每张表都必须被明确归类：业务表 / 白名单。
 
     新加一张表却忘了处理 RLS 时，这条会先炸——比在生产上发现数据串号便宜。
+    2026-11-06 改：与**写死清单**比，不再拿 `_business_tables()` 派生集合
+    和全部表比（那样恒真，docs/40 M10）。
     """
     declared = set(SQLModel.metadata.tables)
-    classified = set(_business_tables()) | set(RLS_EXEMPT)
+    business = set(_business_tables())
+    assert business == set(EXPECTED_BUSINESS_TABLES), (
+        f"业务表清单变了：差异 {sorted(business ^ EXPECTED_BUSINESS_TABLES)}；"
+        "改了模型就要同步改写死清单，并确认迁移里开了 RLS"
+    )
+    classified = EXPECTED_BUSINESS_TABLES | set(RLS_EXEMPT)
     assert declared == classified, (
         f"有表没归类：{sorted(declared - classified)}；"
         f"归类了但模型里不存在：{sorted(classified - declared)}"

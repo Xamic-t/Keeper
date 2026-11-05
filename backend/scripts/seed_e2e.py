@@ -29,7 +29,7 @@ from app.core.clock import local_today  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.models.agent_run import AgentRun  # noqa: E402
-from app.models.chat import ChatMessage
+from app.models.chat import ChatMessage  # noqa: E402
 from app.models.event import Event, Reminder  # noqa: E402
 from app.models.fact import Fact, Tag  # noqa: E402
 from app.models.input import ChatSegment, RawInput  # noqa: E402

@@ -233,7 +233,7 @@ export interface ChatFactRef {
  * 这里是主界面「助理」页的多轮对话，带已执行的动作。
  */
 export interface AssistantAction {
-  type: 'create_todo' | 'create_event' | 'add_fact' | string
+  type: 'create_todo' | 'create_event' | 'add_fact' | 'create_ledger' | string
   ok: boolean
   summary: string
   ref_id: number | null

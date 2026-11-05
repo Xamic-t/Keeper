@@ -1,21 +1,22 @@
-"""助理只读接口：给 DeepSeek Harness 侧车调。
+"""助理接口：给 DeepSeek Harness 侧车调。
 
-对应文档：`ARCHITECTURE` 19.7、`docs/07` 5.1「助理」
+对应文档：`ARCHITECTURE` 19.7 / 19.7.10 / 19.7.12、`docs/07` 5.1「助理」
 
 三条硬规则（19.7.4），破了就伤到主架构：
-  ① 业务真相只在 Postgres —— 这里只读，不缓存、不落副本
-  ② 只读 + service token —— 不传用户密码，也没有任何写接口
+  ① 业务真相只在 Postgres —— 每次都回源查，不缓存、不落副本
+  ② 走用户级令牌 + RLS —— token 里的 user_id 是签出来的，改不动
   ③ 侧车挂了不影响主流程 —— 主流程一条都不依赖这些接口
 
 **为什么单独一组，不复用现成接口**：现成接口要 cookie 会话 + CSRF，侧车没有浏览器；
 而且现成接口返回的字段是给前端页面用的，塞给模型会带一堆噪音。
 这里返回的是"给模型看的最小集"，字段少、名字直白。
 
-token 只绕过"登录"这一步，绕不过数据隔离：解析出 `ASSISTANT_USERNAME` 之后，
-照样用带 RLS 变量的 session 查库。
+2026-11-06 起这组含 **6 个只读接口 + 1 个写接口**（`/actions`，4 种白名单动作），
+不再是早期「5 个只读」。认证只认 `X-Assistant-Token` 里的用户级签名令牌，
+全局静态 token 路径已删除（docs/40 H1）；`get_session` / CSRF 豁免登记在
+ARCHITECTURE §16.2 与 `docs/07`。
 """
 
-import secrets
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
@@ -23,13 +24,12 @@ from fastapi import APIRouter, Depends, Header, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.response import DataResponse, ok
 from app.db import SessionLocal
 from app.models.ledger import Ledger
 from app.services import assistant as assistant_service
-from app.services import assistant_token
+from app.services import assistant_token, turn_budget
 from app.services import conversation as conversation_service
 from app.services import embedding as embedding_service
 from app.services import ledger as ledger_service
@@ -46,37 +46,26 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 async def assistant_session(
     token: Annotated[str | None, Header(alias="X-Assistant-Token")] = None,
 ) -> AsyncGenerator[AsyncSession]:
-    """校验 token，然后给一个**带 RLS 变量**的 session。
+    """校验用户级签名令牌，然后给一个**带 RLS 变量**的 session。
 
-    先开一个不带变量的系统 session 去查 users（users 表没开 RLS），
-    拿到 user_id 之后再开业务 session —— 和 `deps.get_session` 是同一套做法。
+    只认 `assistant_token.verify()`：令牌格式 `v1.<uid>.<exp>.<hmac>`，
+    `user_id` 是主服务签出来、由 HMAC 保护的，请求方改不动，也不需要再查
+    `users` 表映射账号。缺失 / 过期 / 签名不对一律 401（docs/40 H1）。
+
+    早期「全局 ASSISTANT_TOKEN 常量时间比对 → 映射到 ASSISTANT_USERNAME」的
+    else 分支等于任何人拿静态 token 就能固定以 owner 身份读写全部接口，
+    与 ARCHITECTURE 19.7.11 冲突，2026-11-06 删除。
+
+    和 `deps.get_session` 同构：注入 `session.info["rls_user_id"]`，
+    由 `db.py` 的 `after_begin` 事件执行 `SET LOCAL app.user_id`，RLS 照常生效。
     """
-    # 两种令牌，优先"用户级短期令牌"：
-    #   ① v1.<uid>.<exp>.<sig> —— 主服务每轮签给 Harness 子进程，绑定具体用户
-    #   ② 全局 ASSISTANT_TOKEN —— 老路径，代表 ASSISTANT_USERNAME 那一个人
-    # 没有 ① 的话，tester 让助理建待办会建到 Admin 名下（越权），见 docs/38 A2。
-    scoped_user_id = assistant_token.verify(token) if token else None
-
-    if scoped_user_id is not None:
-        user_id = scoped_user_id
-    else:
-        expected = settings.assistant_token
-        if expected is None:
-            raise AppError(
-                ErrorCode.INTERNAL_ERROR,
-                "助理接口未启用：没有配置 ASSISTANT_TOKEN",
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        # 常量时间比对，避免用响应时间猜 token
-        if not token or not secrets.compare_digest(token, expected.get_secret_value()):
-            raise AppError(
-                ErrorCode.UNAUTHENTICATED,
-                "助理 token 不对",
-                status_code=status.HTTP_401_UNAUTHORIZED,
-            )
-        async with SessionLocal() as probe:
-            user = await assistant_service.resolve_user(probe)
-            user_id = user.id or 0
+    user_id = assistant_token.verify(token or "")
+    if user_id is None:
+        raise AppError(
+            ErrorCode.UNAUTHENTICATED,
+            "助理令牌无效或已过期",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
 
     async with SessionLocal() as session:
         session.info["rls_user_id"] = user_id
@@ -170,7 +159,7 @@ class LedgerOut(BaseModel):
     recent: list[LedgerItemOut] = []
 
 
-# ── 五个只读接口 ─────────────────────────────────────────
+# ── 六个只读接口（写接口在文末）──────────────────────────
 @router.get("/today", response_model=DataResponse[TodayOut], summary="今天该做什么")
 async def assistant_today(session: Session) -> dict[str, Any]:
     """今日页的精简版：只留模型组织回答需要的东西。"""
@@ -400,8 +389,22 @@ async def assistant_action(session: Session, payload: ActionIn) -> dict[str, Any
 
     返回 `ok=false` 时 `reason` 是给模型看的原因（"没认出是哪个人"），
     模型据此反问用户，而不是硬编一个。
+
+    一轮最多 3 个写动作（§19.7.10 / `docs/40` H2）：`stream_events` 按
+    `(user_id, run_id)` 注册活跃轮，这里落库前先 `consume()` 占位，
+    超额直接返回 `ok=false` + 人话原因，不再进 `execute_actions`。
     """
     user_id = int(session.info.get("rls_user_id") or 0)
+    allowed, reason = turn_budget.consume(user_id)
+    if not allowed:
+        return ok(
+            ActionResultOut(
+                type=payload.type,
+                ok=False,
+                summary="这一轮动作已达上限",
+                reason=reason,
+            )
+        )
     result = await conversation_service.run_single_action(
         session, user_id, payload.model_dump(exclude_none=True)
     )

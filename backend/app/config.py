@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 项目根目录的 .env（backend/app/config.py → 上三层）
@@ -72,14 +72,15 @@ class Settings(BaseSettings):
     # 助理对话预算（docs/37 F6）：只约束主服务原生/降级对话，不约束 Harness 编排。
     # 助理只记事、不写长文，800 token 够用且能压住慢模型；20 秒是**整轮**上限
     # （含两次 JSON 重试 + 主备切换 + 纯文本兜底），超了直接给人话 + 空动作。
-    assistant_max_tokens: int = 800
-    assistant_budget_s: float = 20.0
+    # 范围校验（docs/40 M6）：不给 0 / 负数 / 大到失去意义的数钻空子。
+    assistant_max_tokens: int = Field(default=800, ge=1, le=8000)
+    assistant_budget_s: float = Field(default=20.0, gt=0, le=120)
 
     # ---- 推送 ----
     wecom_webhook: str | None = None
     pushplus_token: SecretStr | None = None
 
-    # ---- 助理编排（DeepSeek Harness 侧车，2026-11-03 回归）----
+    # ---- 助理编排（DeepSeek Harness，2026-11-03 回归）----
     # 关闭后助理走原生对话（services/conversation.py），不依赖 Node
     harness_enabled: bool = True
     # harness 目录（里面有 node_modules/.bin/dsh 和 keeper-tools 插件）
@@ -90,19 +91,31 @@ class Settings(BaseSettings):
     # 测试里必须关：每个用例都建号登录，预热会真的去起 dsh 子进程。
     harness_prewarm: bool = True
     # 向量模型（阿里百炼 text-embedding-v3，1024 维，对上 docs/06 的 vector(1024)）
-    # key 复用上面「模型」分组的 DASHSCOPE_API_KEY，这里不再重复定义字段
+    # key 复用上面「模型」分组的 DASHSCOPE_API_KEY，这里不再重复定义字段。
+    # 维度由下面的 field_validator 钉死：迁移 0008 的列是 vector(1024)，
+    # 只改配置会让迁移列 / ORM / API 三者打架（docs/40 M6）。
     embedding_model: str = "text-embedding-v3"
     embedding_dim: int = 1024
     # 整条 RAG 链路的总开关（docs/38 C2）。关掉后检索直接返回空、切片仍照写，
     # 重新打开不用回填；关掉时也不该再去调外部向量服务。
     rag_enabled: bool = True
 
-    # ---- 助理（DeepSeek Harness 侧车）----
-    # 侧车用这个 token 调只读接口，不传用户密码（ARCHITECTURE 19.7.4）。
-    # 不配的话 /api/assistant/* 整组返回 503 —— 主流程一条都依赖它，所以不影响使用。
-    assistant_token: SecretStr | None = None
-    # token 代表哪个账号的数据。单用户部署就是 owner 账号。
-    assistant_username: str = "Admin"
+    # ---- 助理接口的认证说明（docs/40 H1，2026-11-06 起唯一路径）----
+    # `/api/assistant/*` 用主服务签发的**用户级令牌**（`services/assistant_token.py`），
+    # 只在孵化 Harness 子进程时注入 env（services/harness.py::_env），不落盘、不写日志。
+    # 早期那组全局 ASSISTANT_TOKEN / ASSISTANT_USERNAME 能固定以 owner 身份读写，
+    # 与 ARCHITECTURE 19.7.11 冲突，已在 V2 评审整改中删除；这里不再有对应配置项。
+
+    @field_validator("embedding_dim")
+    @classmethod
+    def _embedding_dim_matches_migration(cls, value: int) -> int:
+        """维度必须和迁移 0008 的 `vector(1024)` 一致（docs/40 M6）。"""
+        if value != 1024:
+            raise ValueError(
+                "EMBEDDING_DIM 只能是 1024：迁移 0008 把列类型钉成 vector(1024)，"
+                "改维度要连迁移、向量模型与回填一起动，不是改一个配置就行"
+            )
+        return value
 
     @model_validator(mode="after")
     def build_database_urls(self) -> "Settings":

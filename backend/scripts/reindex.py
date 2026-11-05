@@ -8,10 +8,15 @@
 用法：
     cd backend && uv run python scripts/reindex.py            # 所有人
     cd backend && uv run python scripts/reindex.py --user 10805
+    cd backend && uv run python scripts/reindex.py --force    # 明知没 key 也要重建
 
 为什么要按用户逐个开 session：RLS 是按 `app.user_id` 隔离的，
 用超级视角遍历所有人再写切片，等于绕开隔离——那正是 §17 禁止的事。
 这里以"每个用户自己的身份"写他自己的索引，和业务代码走同一条路。
+
+**数据安全（docs/40 M2，2026-11-06）**：`index_source` 是「先删旧切片再写新的」，
+没配向量模型时重建会把已有带向量的切片删掉、以 `embedding=NULL` 重写，不可逆。
+所以默认在 `embedding.available()` 为假时直接拒绝，只有显式 `--force` 才放行。
 """
 
 import argparse
@@ -64,6 +69,11 @@ async def _reindex_user(user_id: int) -> tuple[int, int]:
 async def main() -> None:
     parser = argparse.ArgumentParser(description="重建 RAG 索引")
     parser.add_argument("--user", type=int, default=None, help="只重建某个 user_id")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="没配向量模型时也强制重建（会把已有切片以 embedding=NULL 重写，不可逆）",
+    )
     args = parser.parse_args()
 
     async with SessionLocal() as probe:
@@ -76,7 +86,13 @@ async def main() -> None:
         print("没有匹配的账号")
         return
 
-    state = "已配置" if embedding.available() else "未配置（切片会写入，但 embedding 为 NULL）"
+    if not embedding.available() and not args.force:
+        print("向量模型未配置（RAG_ENABLED=false 或没填 DASHSCOPE_API_KEY）。")
+        print("重建会先删已有切片、再以 embedding=NULL 重写，已有向量会不可逆丢失。")
+        print("请配好 key 后再跑；确认接受这个损失请加 --force。")
+        return
+
+    state = "已配置" if embedding.available() else "未配置（--force，写入的切片 embedding 为 NULL）"
     print(f"向量模型：{state}")
     for user_id, username in users:
         facts, inputs = await _reindex_user(user_id)

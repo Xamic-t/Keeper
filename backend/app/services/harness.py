@@ -346,9 +346,13 @@ class _Runtime:
         """跑一轮：发 prompt，边收事件边产出，直到 turn/end。
 
         产出的事件（上层直接转 SSE 给前端）：
-          {"type":"tool_call","tool":..,"label":..,"args":{..}}
-          {"type":"tool_result","tool":..,"label":..,"ok":bool,"summary":".."}
+          {"type":"tool_call","tool":..,"label":..,"args":{..},"callId":..}
+          {"type":"tool_result","tool":..,"label":..,"ok":bool,"summary":"..",
+           "business_ok":bool|None,"reason":str|None,"callId":..,"ms":int|None}
           {"type":"final","text":".."}
+
+        `ms` 用 `callId` 配对 `tool/call` 与 `tool/result` 的时间戳（docs/40 M5），
+        前端也用同一个 `callId` 配对，避免并发工具把结果挂到错的步骤上。
         """
         async with self._turn_lock:
             await self.ensure_started()
@@ -382,6 +386,8 @@ class _Runtime:
 
             deadline = time.monotonic() + settings.harness_timeout_s
             call_names: dict[str, str] = {}
+            # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
+            call_times: dict[str, float] = {}
             answer = ""
 
             while True:
@@ -404,21 +410,33 @@ class _Runtime:
 
                 if kind == "tool/call":
                     tool = str(data.get("name") or "")
-                    call_names[str(data.get("callId") or "")] = tool
+                    call_id = str(data.get("callId") or "")
+                    call_names[call_id] = tool
+                    call_times[call_id] = time.monotonic()
                     yield {
                         "type": "tool_call",
                         "tool": tool,
                         "label": TOOL_LABELS.get(tool, tool),
                         "args": _parse_args(data.get("arguments")),
+                        "callId": call_id,
                     }
                 elif kind == "tool/result":
                     message_body = data.get("message") or {}
                     tool = ""
+                    call_id = ""
                     source = message_body.get("source") or {}
                     if isinstance(source, dict) and source.get("callId"):
-                        tool = call_names.get(str(source["callId"]), "")
-                    if not tool:
-                        tool = call_names.get(str(message_body.get("toolCallId") or ""), "")
+                        call_id = str(source["callId"])
+                        tool = call_names.get(call_id, "")
+                    if not call_id:
+                        call_id = str(message_body.get("toolCallId") or "")
+                        tool = call_names.get(call_id, "")
+                    started = call_times.pop(call_id, None)
+                    elapsed_ms = (
+                        max(0, int((time.monotonic() - started) * 1000))
+                        if started is not None
+                        else None
+                    )
                     raw_text = _first_text(message_body)
                     business_ok, reason = _business_result(raw_text)
                     yield {
@@ -429,6 +447,8 @@ class _Runtime:
                         "business_ok": business_ok,
                         "reason": reason,
                         "summary": _summary(tool, raw_text),
+                        "callId": call_id,
+                        "ms": elapsed_ms,
                     }
                 elif kind == "assistant/message":
                     text_now = _answer_text(data.get("message") or {})
