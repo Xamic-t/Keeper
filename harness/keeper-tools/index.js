@@ -265,4 +265,37 @@ export function apply(ctx) {
       },
     }),
   )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'keeper_create_ledger',
+      description:
+        '记一笔往来（收付款 / 送礼 / 订单 / 退款）。用户说"王姐今天给了 500 定金"' +
+        '"我给她转了 200 红包""这单结了 3000"时用。' +
+        'direction：in=对方给我，out=我给对方；amount 必须是正数；' +
+        'kind 只能是 tip（红包/小费）/ order（订单）/ gift（礼物）/ payment（结款）/ refund（退款）；' +
+        'occurred_on 用 YYYY-MM-DD，不填算今天。必须能认出人（person 填昵称），' +
+        '认不出、金额没说清或方向没说清就反问用户，不要猜、不要硬建。',
+      parameters: {
+        person: { type: 'string', description: '跟谁的往来，填昵称', required: true },
+        direction: { type: 'string', description: 'in / out', required: true },
+        amount: { type: 'number', description: '金额，正数', required: true },
+        kind: { type: 'string', description: 'tip / order / gift / payment / refund' },
+        occurred_on: { type: 'string', description: '发生日期 YYYY-MM-DD' },
+        note: { type: 'string', description: '备注，一句话' },
+      },
+      output: jsonOutput('记录结果'),
+      async execute(args) {
+        return await post('/api/assistant/actions', {
+          type: 'create_ledger',
+          person: args.person,
+          direction: args.direction,
+          amount: args.amount,
+          kind: args.kind,
+          occurred_on: args.occurred_on,
+          note: args.note,
+        })
+      },
+    }),
+  )
 }

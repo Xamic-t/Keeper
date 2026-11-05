@@ -366,7 +366,7 @@ async def assistant_search(
 class ActionIn(BaseModel):
     """一条动作。字段名与 `execute_actions` 认的 payload 完全一致。"""
 
-    type: str = Field(description="create_todo / create_event / add_fact")
+    type: str = Field(description="create_todo / create_event / add_fact / create_ledger")
     title: str | None = None
     person: str | None = Field(default=None, description="对方昵称，认不出就不会建")
     due_on: str | None = None
@@ -374,6 +374,12 @@ class ActionIn(BaseModel):
     occurs_on: str | None = None
     content: str | None = None
     category: str | None = None
+    # create_ledger 专用（docs/38 A3 的第 4 个写工具，2026-11-05 补齐）
+    direction: str | None = Field(default=None, description="in 对方给我 / out 我给对方")
+    amount: float | str | None = Field(default=None, description="金额，必须为正数")
+    kind: str | None = Field(default=None, description="tip/order/gift/payment/refund")
+    occurred_on: str | None = Field(default=None, description="发生日期 YYYY-MM-DD，不填算今天")
+    note: str | None = None
 
 
 class ActionResultOut(BaseModel):
@@ -387,7 +393,7 @@ class ActionResultOut(BaseModel):
 @router.post(
     "/actions",
     response_model=DataResponse[ActionResultOut],
-    summary="执行一条写操作（建待办 / 建事件 / 记事实）",
+    summary="执行一条写操作（建待办 / 建事件 / 记事实 / 记往来）",
 )
 async def assistant_action(session: Session, payload: ActionIn) -> dict[str, Any]:
     """白名单之外的类型直接拒（§19.7.10）。记事实只落 pending，不进档案。

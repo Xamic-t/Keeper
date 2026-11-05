@@ -8,7 +8,7 @@
  *
  *    thinking    模型在想什么（一句摘要）
  *    tool_call   调了哪个工具、参数是什么
- *    tool_result 工具返回了什么（摘要）
+ *    tool_result 工具返回了什么（摘要 + business_ok / reason：HTTP 通了不等于业务成了）
  *    final       最终回复
  *
  * 所以气泡下面能看到"它到底查了什么"，而不是只看到一句结论。
@@ -20,14 +20,15 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { ApiError, api, csrfToken } from '@/api/client'
 import type { AssistantAction, AssistantMessage, AssistantTurn } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
-import { describeAction, failureText } from '@/lib/assistantDisplay'
+import {
+  describeAction,
+  failureText,
+  stepMark,
+  stepOutcome,
+  type TimelineStep,
+} from '@/lib/assistantDisplay'
 
-interface Step {
-  tool: string
-  label: string
-  ok?: boolean
-  summary: string
-}
+type Step = TimelineStep
 
 interface Bubble {
   key: string
@@ -75,17 +76,29 @@ async function scrollToBottom() {
   if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
 }
 
+// 历史里两种形状混存：{type:'tool'} 是工具步骤，其余是原生动作
+type StoredRow = AssistantAction &
+  Step & {
+    business_ok?: boolean | null
+  }
+
 function toBubble(item: AssistantMessage): Bubble {
-  const rows = (item.actions ?? []) as (AssistantAction & Step)[]
+  const rows = (item.actions ?? []) as StoredRow[]
   return {
     key: item.id ? `srv-${item.id}` : nextKey(),
     role: item.role,
     content: item.content,
-    // 历史里两种形状混存：{type:'tool'} 是工具步骤，其余是原生动作
     actions: rows.filter((row) => row.type !== 'tool') as AssistantAction[],
     steps: rows
       .filter((row) => row.type === 'tool')
-      .map((row) => ({ tool: row.tool, label: row.label, ok: row.ok, summary: row.summary })),
+      .map((row) => ({
+        tool: row.tool,
+        label: row.label,
+        ok: row.ok,
+        businessOk: row.business_ok ?? null,
+        reason: row.reason ?? null,
+        summary: row.summary,
+      })),
     status: 'ok',
   }
 }
@@ -204,15 +217,22 @@ async function deliverStream(bubble: Bubble) {
         })
         live.thinking = ''
       } else if (event.type === 'tool_result') {
+        // ok 只说明 HTTP 通了；写动作成没成要看 business_ok（后端 2026-11-05 起带）。
+        const businessOk = typeof event.business_ok === 'boolean' ? event.business_ok : null
+        const reason = typeof event.reason === 'string' ? event.reason : null
         const pending = [...live.steps].reverse().find((step) => step.ok === undefined)
         if (pending) {
           pending.ok = Boolean(event.ok)
+          pending.businessOk = businessOk
+          pending.reason = reason
           pending.summary = String(event.summary ?? '')
         } else {
           live.steps.push({
             tool: String(event.tool ?? ''),
             label: String(event.label ?? ''),
             ok: Boolean(event.ok),
+            businessOk,
+            reason,
             summary: String(event.summary ?? ''),
           })
         }
@@ -416,11 +436,11 @@ onMounted(loadHistory)
               </summary>
               <ul class="mt-1.5 space-y-1">
                 <li v-for="(step, index) in bubble.steps" :key="index" class="flex gap-2">
-                  <span :class="step.ok === false ? 'text-accent' : 'text-ink-soft'">
-                    {{ step.ok === false ? '×' : step.ok ? '✓' : '·' }}
+                  <span :class="stepOutcome(step) === 'failed' ? 'text-accent' : 'text-ink-soft'">
+                    {{ stepMark(step) }}
                   </span>
                   <span class="shrink-0">{{ step.label || step.tool }}</span>
-                  <span class="truncate text-ink-soft">{{ step.summary }}</span>
+                  <span class="truncate text-ink-soft">{{ step.reason || step.summary }}</span>
                 </li>
               </ul>
             </details>

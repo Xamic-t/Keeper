@@ -66,8 +66,14 @@ class Settings(BaseSettings):
     fallback_provider: str = "qwen"
     fallback_model: str = "qwen-vl-max"
     fallback_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    # 视觉备通道 + 向量通道共用这一个 key（没填时向量链路自动降级为关键词）
     dashscope_api_key: SecretStr | None = None
     vision_timeout_s: float = 60.0
+    # 助理对话预算（docs/37 F6）：只约束主服务原生/降级对话，不约束 Harness 编排。
+    # 助理只记事、不写长文，800 token 够用且能压住慢模型；20 秒是**整轮**上限
+    # （含两次 JSON 重试 + 主备切换 + 纯文本兜底），超了直接给人话 + 空动作。
+    assistant_max_tokens: int = 800
+    assistant_budget_s: float = 20.0
 
     # ---- 推送 ----
     wecom_webhook: str | None = None
@@ -84,10 +90,12 @@ class Settings(BaseSettings):
     # 测试里必须关：每个用例都建号登录，预热会真的去起 dsh 子进程。
     harness_prewarm: bool = True
     # 向量模型（阿里百炼 text-embedding-v3，1024 维，对上 docs/06 的 vector(1024)）
+    # key 复用上面「模型」分组的 DASHSCOPE_API_KEY，这里不再重复定义字段
     embedding_model: str = "text-embedding-v3"
     embedding_dim: int = 1024
-    # 向量通道的 key（没填就跳过向量、检索降级为关键词）
-    dashscope_api_key: SecretStr | None = None
+    # 整条 RAG 链路的总开关（docs/38 C2）。关掉后检索直接返回空、切片仍照写，
+    # 重新打开不用回填；关掉时也不该再去调外部向量服务。
+    rag_enabled: bool = True
 
     # ---- 助理（DeepSeek Harness 侧车）----
     # 侧车用这个 token 调只读接口，不传用户密码（ARCHITECTURE 19.7.4）。

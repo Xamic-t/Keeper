@@ -24,6 +24,7 @@ from app.core.ratelimit import login_limiter
 from app.core.security import hash_password
 from app.db import SessionLocal
 from app.main import app
+from app.services import idempotency
 
 TEST_PASSWORD = "Test-pass-123"
 
@@ -37,6 +38,18 @@ def _no_harness_prewarm(monkeypatch: pytest.MonkeyPatch) -> None:
     测试里没有任何价值，直接关掉。
     """
     monkeypatch.setattr(settings, "harness_prewarm", False)
+
+
+@pytest.fixture(autouse=True)
+def _clean_idempotency() -> Iterator[None]:
+    """写操作幂等缓存是进程内全局的，用例之间必须清干净。
+
+    不清的话，前一个用例建的待办会把后一个用例的同参数请求「命中」掉，
+    测试会莫名其妙少一条数据，而且只在全量跑时偶发。
+    """
+    idempotency.clear()
+    yield
+    idempotency.clear()
 
 
 # 建账号/清账号用的同步引擎。psycopg 同时支持同步与异步驱动，

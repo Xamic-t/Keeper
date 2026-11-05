@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeAction, failureText } from '@/lib/assistantDisplay'
+import { describeAction, failureText, stepMark, stepOutcome } from '@/lib/assistantDisplay'
+import type { TimelineStep } from '@/lib/assistantDisplay'
 import type { AssistantAction } from '@/api/types'
 
 function action(overrides: Partial<AssistantAction> = {}): AssistantAction {
@@ -54,5 +55,40 @@ describe('failureText', () => {
   it('没有 reason 时给一句人话，不要留空', () => {
     expect(failureText(action({ ok: false, reason: null }))).toBe('没做成')
     expect(failureText(action({ ok: false, reason: '   ' }))).toBe('没做成')
+  })
+})
+
+function step(overrides: Partial<TimelineStep> = {}): TimelineStep {
+  return {
+    tool: 'keeper_today',
+    label: '读今日待办',
+    ok: true,
+    businessOk: null,
+    reason: null,
+    summary: '今天 3 件事',
+    ...overrides,
+  }
+}
+
+describe('stepOutcome', () => {
+  it('读工具没有 businessOk，退回 HTTP 的 ok', () => {
+    expect(stepOutcome(step())).toBe('ok')
+    expect(stepOutcome(step({ ok: false }))).toBe('failed')
+  })
+
+  it('HTTP 通了但动作业务失败 → 必须显示 ×，不显示 ✓', () => {
+    const failed = step({ businessOk: false, reason: '没认出「张三」' })
+    expect(stepOutcome(failed)).toBe('failed')
+    expect(stepMark(failed)).toBe('×')
+    expect(stepMark(step())).toBe('✓')
+    expect(failed.reason).toBe('没认出「张三」')
+  })
+
+  it('写动作业务成功 → ✓', () => {
+    expect(stepOutcome(step({ businessOk: true }))).toBe('ok')
+  })
+
+  it('还在调用中（没有结果）→ 显示 ·', () => {
+    expect(stepOutcome(step({ ok: undefined, businessOk: null }))).toBe('pending')
   })
 })

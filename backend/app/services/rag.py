@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.fact import Fact
 from app.models.vector import VectorChunk
 from app.services import embedding
@@ -124,7 +125,12 @@ async def index_fact(session: AsyncSession, fact: Fact) -> int:
 
 
 async def search(session: AsyncSession, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """检索。有向量走向量，没向量走关键词——两条路返回同样的形状。"""
+    """检索。有向量走向量，没向量走关键词——两条路返回同样的形状。
+
+    `RAG_ENABLED=False` 时整条检索关掉（切片仍照常写，重新打开不用回填）。
+    """
+    if not settings.rag_enabled:
+        return []
     cleaned = (query or "").strip()
     if not cleaned:
         return []

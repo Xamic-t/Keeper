@@ -3,6 +3,7 @@
 新增表必须在这里导出，否则 autogenerate 会漏掉。
 """
 
+from app.models.agent_run import AgentRun
 from app.models.chat import ChatMessage
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
@@ -17,6 +18,7 @@ from app.models.user import User
 from app.models.vector import VectorChunk
 
 __all__ = [
+    "AgentRun",
     "ChatMessage",
     "ChatSegment",
     "Event",

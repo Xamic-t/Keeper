@@ -10,6 +10,7 @@
 这里只做"发请求 + 解析 JSON"，业务语义（三个步骤怎么问、结果怎么校验）在 extract.py。
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -263,6 +264,7 @@ class VisionClient:
         temperature: float = 0.1,
         thinking: bool = True,
         structured: bool = True,
+        max_tokens: int | None = None,
     ) -> tuple[Provider, str]:
         """主备 + 重试的唯一实现。返回 (命中的通道, 原文)。
 
@@ -289,6 +291,9 @@ class VisionClient:
                 "messages": messages,
                 "temperature": temperature,
             }
+            # 对话路径才传：抽取/综述不设上限，免得把长材料截断
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
             if json_mode and structured:
                 payload["response_format"] = {"type": "json_object"}
             if not thinking:
@@ -367,6 +372,39 @@ class VisionClient:
         json_mode: bool = True,
         temperature: float = 0.6,
     ) -> ModelReply:
+        """多轮对话，带**整轮预算**（docs/37 F6）。
+
+        20 秒是整轮上限：包含两次 JSON 重试、主备切换、纯文本兜底。
+        超了就不再等模型，直接给一句人话 + 空动作，让用户能自己补一句；
+        而不是把前端顶到 30 秒超时、弹一个红错。
+        """
+        try:
+            async with asyncio.timeout(settings.assistant_budget_s):
+                return await self._converse_impl(
+                    messages, json_mode=json_mode, temperature=temperature
+                )
+        except TimeoutError:
+            logger.warning(
+                "assistant budget exceeded budget_s=%s", settings.assistant_budget_s
+            )
+            return ModelReply(
+                parsed={
+                    "reply": "刚才会话有点慢，这次先没记下要做什么，你再说一遍？",
+                    "actions": [],
+                    "degraded": True,
+                },
+                raw="",
+                provider="timeout",
+                model="",
+            )
+
+    async def _converse_impl(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        json_mode: bool = True,
+        temperature: float = 0.6,
+    ) -> ModelReply:
         """多轮对话。助理用它：system + 历史 + 本轮，走同一套主备通道。
 
         temperature 比抽取高（0.6 vs 0.1）：抽取要稳定复现，聊天要像人说话。
@@ -382,7 +420,12 @@ class VisionClient:
         """
         if not json_mode:
             provider, raw = await self._dispatch(
-                messages, json_mode=False, temperature=temperature, thinking=False, structured=False
+                messages,
+                json_mode=False,
+                temperature=temperature,
+                thinking=False,
+                structured=False,
+                max_tokens=settings.assistant_max_tokens,
             )
             return ModelReply(
                 parsed={"text": raw}, raw=raw, provider=provider.name, model=provider.model
@@ -398,6 +441,7 @@ class VisionClient:
                 temperature=temperature,
                 thinking=False,
                 structured=False,
+                max_tokens=settings.assistant_max_tokens,
             )
             try:
                 parsed = parse_json(raw)
@@ -425,6 +469,7 @@ class VisionClient:
                 temperature=temperature,
                 thinking=False,
                 structured=False,
+                max_tokens=settings.assistant_max_tokens,
             )
         except AppError:
             raise last_error or AppError(
