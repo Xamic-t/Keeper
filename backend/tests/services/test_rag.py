@@ -220,11 +220,62 @@ async def test_rag_disabled_skips_search_and_embedding(
         called.append(texts)
         return [[0.1] * 1024]
 
+    async def fake_vector_search(session, vector, limit):
+        return []
+
     monkeypatch.setattr(settings, "rag_enabled", False)
     monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
     monkeypatch.setattr(embedding, "embed", fake_embed)
+    monkeypatch.setattr(rag, "_vector_search", fake_vector_search)
 
     assert embedding.available() is False
     async with rls_session(single_user.id) as session:
         assert await rag.search(session, "生日", limit=5) == []
     assert called == []
+
+    # 反向自检（docs/40 M10）：把开关打开，同一个探针必须真的被调到。
+    # 否则上面的 `called == []` 只是"探针没接上"的假阳性。
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    async with rls_session(single_user.id) as session:
+        await rag.search(session, "生日", limit=5)
+    assert called == [["生日"]], "开关打开时必须走到 embed，才能证明关掉时是短路"
+
+
+async def test_rag_disabled_still_writes_chunks_without_vectors(
+    monkeypatch: pytest.MonkeyPatch, single_user: Account
+) -> None:
+    """开关关掉时切片照写、embedding 为 NULL，且不白跑外部向量服务。
+
+    这是 M2 修 reindex 时要保住的边界：**关掉 RAG 不等于丢数据**，
+    重新打开后跑一次 reindex 就能补齐向量。
+    """
+    from app.services import embedding
+
+    called: list[list[str]] = []
+    real_embed = embedding.embed
+
+    async def spy_embed(texts: list[str]) -> list[list[float]]:
+        called.append(texts)
+        return await real_embed(texts)
+
+    monkeypatch.setattr(embedding, "embed", spy_embed)
+    monkeypatch.setattr(settings, "rag_enabled", False)
+
+    person_id = await _seed_person(single_user, "王姐")
+    async with rls_session(single_user.id) as session:
+        count = await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="raw_input",
+            source_id=77,
+            content="王姐喜欢白茶",
+            person_id=person_id,
+        )
+        rows = (await session.execute(select(VectorChunk))).scalars().all()
+
+    assert count == 1
+    assert len(rows) == 1
+    assert rows[0].embedding is None
+    # index_source 确实尝试过 embed（没偷偷跳过），但 available()=False
+    # 让它在内部就短路返回空，没有真的发外部请求
+    assert len(called) == 1

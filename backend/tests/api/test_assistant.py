@@ -1,6 +1,11 @@
-"""助理只读接口：token 认证 + 只读 + RLS 不被绕过。
+"""助理只读接口：用户级签名令牌认证 + RLS 不被绕过 + 不提供任意写接口。
 
-对应 `ARCHITECTURE` 19.7.4 的三条前提。三条各自有一个用例，缺一条就等于没守住。
+对应 `ARCHITECTURE` 19.7.4 的三条前提与 §16.2 的权限豁免登记。三条各有用例，
+缺一条就等于没守住。
+
+**2026-11-06 迁移（docs/40 H1）**：全局 `ASSISTANT_TOKEN` / `ASSISTANT_USERNAME`
+已从 `config.py` 删除，这里不再改 settings，一律用
+`assistant_token.issue(user.id)` 现场签用户级令牌。
 
 需要真实 Postgres（RLS 只能在真库上验）。
 """
@@ -9,25 +14,21 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
-from pydantic import SecretStr
 
-from app.config import settings
+from app.services import assistant_token, turn_budget
 from app.services.person import create_person
 from tests.conftest import Account, create_user, delete_users, rls_session
-
-TOKEN = "test-assistant-token-9371"
 
 
 @pytest.fixture
 def assistant_as(single_user: Account) -> Iterator[Account]:
-    """把助理 token 指到这个账号，测完还原配置。"""
-    original_token = settings.assistant_token
-    original_name = settings.assistant_username
-    settings.assistant_token = SecretStr(TOKEN)
-    settings.assistant_username = single_user.username
+    """每个用例一个账号；测完清掉活跃轮预算，避免污染别的用例。"""
     yield single_user
-    settings.assistant_token = original_token
-    settings.assistant_username = original_name
+    turn_budget.clear()
+
+
+def _headers(user_id: int) -> dict[str, str]:
+    return {"X-Assistant-Token": assistant_token.issue(user_id)}
 
 
 async def _person(user: Account, nickname: str) -> int:
@@ -37,56 +38,51 @@ async def _person(user: Account, nickname: str) -> int:
     return summary.person.id
 
 
-async def test_unconfigured_returns_503(client: httpx.AsyncClient) -> None:
-    """没配 token 时是"没启用"，不是"密码错"——别说成 401 让人去查密码。"""
-    original = settings.assistant_token
-    settings.assistant_token = None
-    try:
-        response = await client.get(
-            "/api/assistant/today", headers={"X-Assistant-Token": "whatever"}
-        )
-    finally:
-        settings.assistant_token = original
-    assert response.status_code == 503
+async def test_missing_or_invalid_token_returns_401(client: httpx.AsyncClient) -> None:
+    """没有「没配就是 503」这回事了：缺头 / 乱写 / 篡改签名 / 过期，一律 401。"""
+    for headers in (
+        {},
+        {"X-Assistant-Token": "whatever"},
+        {"X-Assistant-Token": "v1.1.9999999999.deadbeef"},
+    ):
+        response = await client.get("/api/assistant/today", headers=headers)
+        assert response.status_code == 401, f"headers={headers!r} 应该是 401"
+
+    valid = assistant_token.issue(1)
+    tampered = valid[:-1] + ("0" if valid[-1] != "0" else "1")
+    assert (
+        await client.get("/api/assistant/today", headers={"X-Assistant-Token": tampered})
+    ).status_code == 401
+    expired = assistant_token.issue(1, ttl_s=-1)
+    assert (
+        await client.get("/api/assistant/today", headers={"X-Assistant-Token": expired})
+    ).status_code == 401
 
 
-async def test_wrong_token_returns_401(client: httpx.AsyncClient, assistant_as: Account) -> None:
-    response = await client.get("/api/assistant/today", headers={"X-Assistant-Token": "wrong"})
-    assert response.status_code == 401
-    response = await client.get("/api/assistant/today")
-    assert response.status_code == 401
-
-
-async def test_today_works_with_token(client: httpx.AsyncClient, assistant_as: Account) -> None:
+async def test_today_works_with_signed_token(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
     await _person(assistant_as, "孟雅楠")
 
-    response = await client.get("/api/assistant/today", headers={"X-Assistant-Token": TOKEN})
+    response = await client.get("/api/assistant/today", headers=_headers(assistant_as.id))
     assert response.status_code == 200
     data = response.json()["data"]
     assert "date" in data
     assert isinstance(data["tasks"], list)
 
 
-async def test_persons_only_returns_token_owner_data(two_users: tuple[Account, Account]) -> None:
-    """token 只绕过登录，绕不过 RLS —— 别人的数据一条都不能出现。"""
+async def test_persons_only_returns_token_owner_data(
+    two_users: tuple[Account, Account]
+) -> None:
+    """令牌只绕过登录，绕不过 RLS —— 别人的数据一条都不能出现。"""
     user_a, user_b = two_users
     await _person(user_a, "我自己的人")
     await _person(user_b, "别人的客户")
 
-    original_token = settings.assistant_token
-    original_name = settings.assistant_username
-    settings.assistant_token = SecretStr(TOKEN)
-    settings.assistant_username = user_a.username
-    try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=_app()), base_url="http://testserver"
-        ) as http:
-            response = await http.get(
-                "/api/assistant/persons", headers={"X-Assistant-Token": TOKEN}
-            )
-    finally:
-        settings.assistant_token = original_token
-        settings.assistant_username = original_name
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app()), base_url="http://testserver"
+    ) as http:
+        response = await http.get("/api/assistant/persons", headers=_headers(user_a.id))
 
     assert response.status_code == 200
     names = [item["nickname"] for item in response.json()["data"]["items"]]
@@ -99,7 +95,7 @@ async def test_facts_only_confirmed(client: httpx.AsyncClient, assistant_as: Acc
     person_id = await _person(assistant_as, "王姐")
 
     response = await client.get(
-        f"/api/assistant/persons/{person_id}/facts", headers={"X-Assistant-Token": TOKEN}
+        f"/api/assistant/persons/{person_id}/facts", headers=_headers(assistant_as.id)
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -107,15 +103,22 @@ async def test_facts_only_confirmed(client: httpx.AsyncClient, assistant_as: Acc
     assert data["items"] == []
 
 
-async def test_no_write_endpoints(client: httpx.AsyncClient, assistant_as: Account) -> None:
-    """助理在"写操作要不要进确认队列"有答案之前，只能读。"""
+async def test_no_arbitrary_write_endpoints(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """写只能走白名单 `/actions`；助理路由不提供「按路径随便改」的写接口。
+
+    2026-11-04 起写接口已上线，所以这条不再是「助理只能读」，而是
+    「写只有一个受控入口」。
+    """
     person_id = await _person(assistant_as, "小包老师")
+    headers = _headers(assistant_as.id)
     for method, path in (
         ("post", "/api/assistant/persons"),
         ("patch", f"/api/assistant/persons/{person_id}"),
         ("delete", f"/api/assistant/persons/{person_id}"),
     ):
-        response = await client.request(method.upper(), path, headers={"X-Assistant-Token": TOKEN})
+        response = await client.request(method.upper(), path, headers=headers)
         assert response.status_code in (404, 405), f"{method} {path} 不该存在"
 
 
@@ -156,12 +159,13 @@ async def test_ledger_requires_person_and_returns_totals(
             note="助理读往来用例",
         )
 
-    missing = await client.get("/api/assistant/ledger", headers={"X-Assistant-Token": TOKEN})
+    headers = _headers(assistant_as.id)
+    missing = await client.get("/api/assistant/ledger", headers=headers)
     assert missing.status_code == 400
 
     response = await client.get(
         f"/api/assistant/ledger?person_id={person_id}",
-        headers={"X-Assistant-Token": TOKEN},
+        headers=headers,
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -198,7 +202,7 @@ async def test_person_detail_includes_upcoming_dates(
         await session.commit()
 
     response = await client.get(
-        f"/api/assistant/persons/{person_id}", headers={"X-Assistant-Token": TOKEN}
+        f"/api/assistant/persons/{person_id}", headers=_headers(assistant_as.id)
     )
 
     assert response.status_code == 200

@@ -9,9 +9,10 @@
 多加一个字段都要先改那份文档（§22 变更纪律）。
 """
 
+import math
 from datetime import UTC, datetime
 
-from sqlalchemy import Column
+from sqlalchemy import Column, DateTime, text
 from sqlalchemy.types import UserDefinedType
 from sqlmodel import Field, SQLModel
 
@@ -19,7 +20,12 @@ from app.config import settings
 
 
 class VectorType(UserDefinedType):
-    """pgvector 的 `vector(n)`。写入时把 list[float] 变成 `'[..]'` 文本。"""
+    """pgvector 的 `vector(n)`。写入时把 list[float] 变成 `'[..]'` 文本。
+
+    2026-11-06 补校验（docs/40 M7）：不再让任意字符串原样送库，
+    也不让维度不对 / NaN / inf 的向量变成 pgvector 里难查的报错。
+    读出来经 `result_processor` 转回 `list[float]`，和字段声明一致。
+    """
 
     cache_ok = True
 
@@ -29,14 +35,50 @@ class VectorType(UserDefinedType):
     def get_col_spec(self, **kwargs: object) -> str:
         return f"vector({self.dim})"
 
+    def _encode(self, value: object) -> str | None:
+        """把任意输入规范成 `'[n1,n2,...]'`，顺带验维度与有限性。"""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            if not (text.startswith("[") and text.endswith("]")):
+                raise ValueError("vector 必须是 '[0.1,0.2,...]' 或 list[float]")
+            parts = [part for part in text[1:-1].split(",") if part.strip()]
+        else:
+            try:
+                parts = list(value)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise ValueError("vector 必须是 list[float] 或 '[0.1,0.2,...]'") from exc
+
+        if len(parts) != self.dim:
+            raise ValueError(f"vector 维度必须是 {self.dim}，拿到 {len(parts)}")
+        numbers: list[float] = []
+        for part in parts:
+            try:
+                number = float(part)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"vector 里有不是数字的值：{part!r}") from exc
+            if not math.isfinite(number):
+                raise ValueError("vector 里不能有 NaN / inf")
+            numbers.append(number)
+        return "[" + ",".join(f"{number:.8f}" for number in numbers) + "]"
+
     def bind_processor(self, dialect: object) -> object:
         def process(value: object) -> str | None:
+            return self._encode(value)
+
+        return process
+
+    def result_processor(self, dialect: object, coltype: object) -> object:
+        def process(value: object) -> list[float] | None:
             if value is None:
                 return None
-            if isinstance(value, str):
-                return value
-            numbers = ",".join(f"{float(item):.8f}" for item in value)  # type: ignore[union-attr]
-            return f"[{numbers}]"
+            if isinstance(value, (list, tuple)):
+                return [float(item) for item in value]
+            text = str(value).strip()
+            if text.startswith("[") and text.endswith("]"):
+                return [float(item) for item in text[1:-1].split(",") if item.strip()]
+            return None
 
         return process
 
@@ -51,7 +93,8 @@ class VectorChunk(SQLModel, table=True):
     __tablename__ = "vector_chunks"
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="users.id", index=True)
+    # 迁移 0008 只建了复合索引，没有单列索引；这里去掉 index=True 保持声明一致（docs/40 L3）
+    user_id: int = Field(foreign_key="users.id")
     # 可空：知识库里"没有归属人"的资料也要能检索
     person_id: int | None = Field(default=None, foreign_key="persons.id")
     # memory（关于某个人的记忆）/ knowledge（资料笔记）
@@ -63,4 +106,8 @@ class VectorChunk(SQLModel, table=True):
         default=None,
         sa_column=Column(VectorType(settings.embedding_dim), nullable=True),
     )
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # 迁移 0008 用 server_default now()；ORM 也声明一份，避免 autogenerate 误判（docs/40 L3）
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("now()")),
+    )

@@ -92,15 +92,30 @@ async def test_persist_is_isolated_by_rls(two_users) -> None:
     user_a, user_b = two_users
     await agent_runs.TurnTracker(user_id=user_a.id, user_text="A 的秘密").persist()
 
+    # 先证明 A 视角确实落了一行：只从 B 视角断言「查不到」，
+    # 写入被吞掉也会通过（docs/40 M10 假阳性）。
+    async with rls_session(user_a.id) as session:
+        own = (await session.execute(select(AgentRun))).scalars().all()
+    assert len(own) == 1
+    assert own[0].user_text == "A 的秘密"
+
     async with rls_session(user_b.id) as session:
         rows = (await session.execute(select(AgentRun))).scalars().all()
     assert rows == []
 
 
-async def test_persist_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch, single_user) -> None:
+async def test_persist_failure_does_not_raise(
+    monkeypatch: pytest.MonkeyPatch, single_user, caplog: pytest.LogCaptureFixture
+) -> None:
     def broken_session():
         raise RuntimeError("db down")
 
     monkeypatch.setattr(agent_runs, "SessionLocal", broken_session)
     tracker = agent_runs.TurnTracker(user_id=single_user.id, user_text="不会挂")
-    await tracker.persist()  # 只记日志，不抛
+    with caplog.at_level("WARNING"):
+        await tracker.persist()  # 只记日志，不抛
+
+    # 可区分：「persist 根本没跑」与「跑了、失败、被兜住」不能长一个样。
+    # 日志必须带上具体原因（docs/40 M11 已把 type(exc).__name__ 改成 str(exc)）。
+    assert "db down" in caplog.text
+    assert tracker.run_id in caplog.text

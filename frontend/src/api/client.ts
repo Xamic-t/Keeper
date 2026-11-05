@@ -52,6 +52,14 @@ export function onUnauthorized(handler: () => void): void {
   unauthorizedHandler = handler
 }
 
+/**
+ * 流式请求自己拼 fetch（不能用 EventSource：带不了 CSRF 头、不能传 body），
+ * 所以 401 时复用 `request()` 的同一个出口，别让会话过期只表现为空列表。
+ */
+export function handleUnauthorized(): void {
+  if (!onLoginPage()) unauthorizedHandler?.()
+}
+
 /** 已经在登录页就不要再跳了，否则会把用户想看的提示顶掉。 */
 function onLoginPage(): boolean {
   return window.location.pathname.startsWith('/login')

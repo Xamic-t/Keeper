@@ -9,7 +9,9 @@
 四条设计约束：
   ① **模型不许直接改档案**：`add_fact` 只落 `pending`，用户在确认页点过才算数
   ② **动作走白名单**：只允许建待办 / 建事件 / 记事实 / 记往来，删改一律不做；
-     一轮最多 3 个（`MAX_ACTIONS_PER_TURN`），防"一口气建 20 条"
+     一轮最多 3 个（`MAX_ACTIONS_PER_TURN`），防"一口气建 20 条"。
+     Harness 路径每个写工具只送 1 条、切片恒为长度 1，改由
+     `services/turn_budget.py` 按 `(user_id, run_id)` 活跃轮计数（docs/40 H2）
   ③ **上下文用快照 + 最近 N 轮**，不做全量历史：20 人规模够用，也不会把 token 烧光
   ④ **模型失败要可重试**：用户消息先落库再调模型，失败时那条消息还在，
      前端重发即可，不会丢用户刚打的字
@@ -487,7 +489,16 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
     if not content:
         return ActionResult("add_fact", False, "记事实失败", reason="没给内容")
     if category not in ALLOWED_CATEGORIES:
-        category = "situation"
+        # 不再静默改写成 situation（docs/40 M4）：prompt 明说「只能是这 6 类、
+        # 不确定就不要建」，悄悄换个类别会让用户在确认页看到一条自己没说过的分类。
+        # 返回 ok=false + 人话原因，模型据此反问，和另外三个写工具的口径一致。
+        return ActionResult(
+            "add_fact",
+            False,
+            "记事实失败",
+            reason=f"类别 {category or '（没填）'} 不支持，只能是 "
+            + " / ".join(sorted(ALLOWED_CATEGORIES)),
+        )
 
     person = await _resolve_person(session, payload.get("person"))
     if person is None:
@@ -614,27 +625,31 @@ async def execute_actions(
             continue
 
         key = idempotency.make_key(user_id, idempotency_text, action_type, raw)
-        cached = idempotency.get(key)
-        if cached is not None:
-            # 命中：把第一次的结果原样还回去，但点明"没重复建"，
-            # 否则用户会以为这句话没被听见、又发一遍。
-            cached["summary"] = f"{cached['summary']}（10 分钟内已记过，未重复创建）"
-            results.append(ActionResult(**cached))
-            logger.info("assistant idempotent hit user_id=%s type=%s", user_id, action_type)
-            continue
+        # 整段串行化（docs/40 H3）：get 与 put 之间夹着 `await handler`，
+        # 不加锁时单进程 asyncio 并发会两个请求都 miss、各写一次库。
+        # 第二个请求等到第一个 put 完再 get，就命中缓存了。
+        async with idempotency.lock_for(key):
+            cached = idempotency.get(key)
+            if cached is not None:
+                # 命中：把第一次的结果原样还回去，但点明"没重复建"，
+                # 否则用户会以为这句话没被听见、又发一遍。
+                cached["summary"] = f"{cached['summary']}（10 分钟内已记过，未重复创建）"
+                results.append(ActionResult(**cached))
+                logger.info("assistant idempotent hit user_id=%s type=%s", user_id, action_type)
+                continue
 
-        handler = {
-            "create_todo": _create_todo,
-            "create_event": _create_event,
-            "add_fact": _add_fact,
-            "create_ledger": _create_ledger,
-        }[action_type]
-        result = await handler(session, user_id, raw)
-        results.append(result)
-        if result.ok:
-            idempotency.put(key, result.as_dict())
-        else:
-            rejected.append(raw)
+            handler = {
+                "create_todo": _create_todo,
+                "create_event": _create_event,
+                "add_fact": _add_fact,
+                "create_ledger": _create_ledger,
+            }[action_type]
+            result = await handler(session, user_id, raw)
+            results.append(result)
+            if result.ok:
+                idempotency.put(key, result.as_dict())
+            else:
+                rejected.append(raw)
 
     return results, rejected
 

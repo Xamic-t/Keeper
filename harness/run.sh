@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# 起 Harness 侧车（Web UI，默认 http://127.0.0.1:3080）。
+# Harness 依赖安装 / 自检（**不再起服务**）。
 #
-# 三件事：装依赖（第一次）→ 凑齐两个环境变量 → 带覆盖层启动。
-# 不碰主服务：这个进程死了、删了，Keeper 的投喂/提醒/待办全都照跑。
+# 2026-11-06 起 Harness 不是独立容器、没有 Web UI、没有 3080 端口、没有静态 token：
+# 主服务 backend/app/services/harness.py 会按登录用户孵化 `dsh --profile sdk`
+# 常驻 stdio 子进程；KEEPER_API / KEEPER_ASSISTANT_TOKEN / DEEPSEEK_API_KEY
+# 全部由主服务在孵化时注入子进程 env，不落盘、不进 git（docs/40 H1）。
+#
+# 本脚本只做一件事：把 dsh 装到 harness/node_modules，让主服务的
+# harness.dsh_binary() 能找到它。跑完请去起主服务，别在这里等一个网页。
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -11,26 +16,18 @@ cd "$(dirname "$0")"
 if [ ! -d node_modules/@deepseek-ai/dsh ]; then
   echo "==> 第一次跑，装依赖（约 600 个包，几分钟）"
   npm install --no-audit --no-fund
+else
+  echo "==> dsh 已安装，跳过 npm install"
 fi
 
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
+if [ ! -x node_modules/.bin/dsh ]; then
+  echo "没找到 node_modules/.bin/dsh，检查 npm install 是否成功" >&2
+  exit 1
 fi
-: "${KEEPER_ASSISTANT_TOKEN:?harness/.env 里缺 KEEPER_ASSISTANT_TOKEN，先跑一次 backend 的 setup 或手填}"
-echo "==> 主服务地址 ${KEEPER_API:-http://127.0.0.1:8000}"
-
-# 模型 key 不另存一份：直接从主服务配置里取，只存在于本进程环境里
-if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
-  DEEPSEEK_API_KEY=$(
-    cd ../backend && uv run python -c \
-      "from app.config import settings; print(settings.deepseek_api_key.get_secret_value() if settings.deepseek_api_key else '')"
-  )
-  export DEEPSEEK_API_KEY
+if [ ! -f cordis.patch.yml ]; then
+  echo "缺 cordis.patch.yml，主服务的 harness.available() 会一直返回 false" >&2
+  exit 1
 fi
-[ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "没拿到 DEEPSEEK_API_KEY，检查项目根 .env"; exit 1; }
 
-echo "==> 起 Harness：http://127.0.0.1:3080"
-exec npx dsh web --patch ./cordis.patch.yml
+echo "==> 自检通过：dsh + cordis.patch.yml 都在"
+echo "==> 起主服务即可（../dev.sh）；Harness 进程由主服务按用户自动孵化，不用手动起"

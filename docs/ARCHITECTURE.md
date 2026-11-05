@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.2 · 2026-11-05（`agent_runs` 转正，表数 16；头部版本与变更记录对齐）
+> 版本：v3.3 · 2026-11-06（V2 代码评审整改：清掉全局 token 旁路、一轮动作预算、幂等并发、文档回写）
 
 ---
 
@@ -134,11 +134,14 @@ D5-A 补最小管理 UI。实现记录见 `docs/27-决策落地记录.md`。
                      │
         企业微信 webhook → PushPlus（降级）
 
-可选侧车：Harness（Node 容器，5 个只读 API），**默认不启、前端不依赖**
-         ——2026-11-03 起助理改为主服务自研，侧车只留给 agent 实验（见 19.7.8）。
+Harness：`dsh --profile sdk` 常驻 stdio 子进程，由 API 进程按用户孵化（一用户一进程），
+         不是独立容器、没有监听端口、没有 Web UI。挂了只让这一轮降级为内置对话。
 ```
 
-**一句话**：一个 Python API + 一个定时任务进程 + 一个 Vue 静态包 + 一个 Postgres 实例；Harness 是可选侧车，助理不依赖它。
+**一句话**：一个 Python API + 一个定时任务进程 + 一个 Vue 静态包 + 一个 Postgres 实例；
+Harness 是 API 进程内的常驻子进程（见 19.7.12），前端零感知、不依赖端口。
+**2026-11-06 起删除 `assistant` compose profile / 3080 Web UI / 静态 token**：
+这三件是 19.7.10 被用户否决的东西，留着就是一条可走的越权旁路（见 `docs/40` H1）。
 
 ### 6.1 进程与故障边界（2026-11-02 起）
 
@@ -148,7 +151,7 @@ D5-A 补最小管理 UI。实现记录见 `docs/27-决策落地记录.md`。
 | `scheduler` | `python -m app.jobs.daily --serve`（每日 08:00） | 当天不生成/不推送提醒；可手动 `uv run python -m app.jobs.daily` 补跑 | **不让定时任务拖垮 API**；API 发布也不会打断定时器 |
 | `web` | Caddy：静态文件 + 反代 `/api` | 全站打不开（但 API 还活着） | HTTPS 与静态托管分离 |
 | `db` | PostgreSQL 17 | 全站不可用 | 唯一业务真相源，备份优先级最高 |
-| `harness`（可选 profile） | Node + dsh Web UI | 助理页打不开；投喂/提醒/待办不受影响 | developer preview，必须可随时拆 |
+| `dsh --profile sdk`（API 进程孵化） | 每用户一个常驻 Node 子进程，stdio JSON-RPC | 这一轮自动降级为内置对话；投喂/提醒/待办不受影响 | 不监听端口、不占容器；失败域只有当前这一轮（19.7.12） |
 
 **部署脚本契约**：`deploy.sh` 必须同时起 `app` + `scheduler` + `web`；只起 API 视为部署不完整。
 **本地开发**：`./dev.sh` 默认起 scheduler；调接口不想被写库干扰时用 `./dev.sh --no-scheduler`。
@@ -650,7 +653,7 @@ scripts/                  # 仓库根：不 import app 的 shell 运维脚本（
 | `app/core/security.py` | 安全原语 | argon2 哈希、cookie 签发、CSRF token | 登录流程编排（属 service） | 无（`argon2-cffi` / `itsdangerous`） | `security.py`（98 行） | 【项目】 |
 | `app/api/router.py` | 路由汇总 | 每个模块一行 `include_router` | 任何路由函数本体 | `APIRouter(prefix="/api")` | `router.py`（45 行） | 【框架】 |
 | `app/api/*.py` | 路由层 | 一个业务模块一个文件：取参数、调 service、返回；**该模块的请求/响应模型** | 数据库查询、业务判断、模型调用、超过 30 行的函数 | `APIRouter`、`response_model`、`Depends` | `api/health.py`（35 行，规模参考） | 【框架】 |
-| `app/models/` | 表定义 | SQLModel 类：字段、约束、关系、`__tablename__` | 任何 `select()` / `session.exec()`、业务方法 | SQLModel / SQLAlchemy 2.0 | 15 张表（见 `models/__init__.py`） | 【项目】 |
+| `app/models/` | 表定义 | SQLModel 类：字段、约束、关系、`__tablename__` | 任何 `select()` / `session.exec()`、业务方法 | SQLModel / SQLAlchemy 2.0 | 16 张表（15 业务表 + `users` 白名单，见 `models/__init__.py`） | 【项目】 |
 | `app/services/` | 业务逻辑 | 一条业务主线的完整实现，可脱离 HTTP 单测 | `from fastapi import Request`、`JSONResponse` | 无（纯 Python，方便 pytest） | `services/person.py`、`services/reminder.py` | 【项目】 |
 | `app/jobs/` | 定时任务 | 任务入口函数，内部调 service | 业务逻辑（应下沉到 service） | `APScheduler` | `jobs/daily.py`（`--serve` 常驻 + 单次） | 【项目】 |
 | `alembic/versions/` | 迁移脚本 | 每个版本一个文件，顶部写清对应文档与回滚影响 | 手工改库留下的临时 SQL | Alembic | `alembic/versions/0001–0006` | 【工具】 |
@@ -976,6 +979,14 @@ async def create_user(..., _: User = Depends(require_owner)):
 □ 10. 前端 pnpm gen:types 同步类型 → 再写页面
 ```
 
+> **已登记的豁免（2026-11-06，V2 评审 M14）**：`/api/assistant/*` 这一组是给
+> Harness 侧车调的，**用 `X-Assistant-Token` 认证，不走 cookie 会话**。
+> 因此第 6 条的 `get_session` 由 `api/assistant.py::assistant_session` 等价替代
+> （它同样 `session.info["rls_user_id"] = user_id`，RLS 照常生效）；
+> 第 7 条的 CSRF 不适用——没有浏览器 cookie 可借，token 在请求头里，
+> 不构成 CSRF 面。**豁免只限这一组，且必须在 `docs/07` 同步登记。**
+> 写接口 `/api/assistant/actions` 另受「一轮最多 3 个动作」预算约束（19.7.12）。
+
 ### 16.3 例子：加一个"送礼推荐"模块
 
 ```
@@ -1206,6 +1217,14 @@ Scheduler 单独容器是刻意选择：它崩了不影响 API，API 发布也�
 > **决定（2026-10-29 更新）：直接接，作为侧车。** 原定"V1 不接、V2 接"，用户在 10-29 拍板提前接。
 > 本节说明怎么接、以及接的时候必须守住什么。真实仓库调研与分阶段路线图见 [`16-Harness接入方案.md`](./16-Harness接入方案.md)。
 
+> ⚠️ **19.7.1–19.7.11 是「决策演进记录」，不是现状说明书（2026-11-06 标注）。**
+> 这几节保留了当时拍板时的原貌，所以里面会出现 `dsh web` / `3080 端口` /
+> `service token` / `--profile headless` / 「5 个只读接口」等**已被推翻或替换**的说法。
+> **现行形态以第 6 节拓扑与 19.7.12 为唯一准绳**：主服务按用户孵化
+> `dsh --profile sdk` 常驻 stdio 子进程、6 个读工具 + 4 类写动作、用户级签名令牌、
+> 没有独立容器 / Web UI / 静态 token。审计时不要拿历史小节的措辞当现状判定依据
+> （`docs/40` V2 代码评审 M13 专项已逐条对齐现状文档）。
+
 #### 19.7.1 它是什么
 
 **DeepSeek Harness（`dsh`）** 是 DeepSeek 2026-08 开源的 **Agent 运行时框架**，MIT 协议。
@@ -1234,6 +1253,10 @@ Scheduler 单独容器是刻意选择：它崩了不影响 API，API 发布也�
 **侧车的好处**：主流程不知道 dsh 存在；dsh 挂了、被删了、升级坏了，投喂/抽取/提醒/待办一根汗毛都不受影响。助理的"插座"已经天然存在——所有数据都能通过现有只读 API 拿到，不需要为它改主流程。
 
 #### 19.7.3 怎么接：侧车，不是地基
+
+> 下图是 **2026-10-29 初版形态**（独立 Node 容器 + 5 个只读接口 + service token），
+> 已被 19.7.12 与第 6 节替换：现在是主服务孵化的常驻 `sdk` 子进程、6 读 + 4 写、
+> 用户级签名令牌。三条「不能破的前提」（19.7.4）与记忆三分法（19.7.5）**至今有效**。
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -1309,7 +1332,7 @@ Python 从 Postgres 读
 | Harness 能力 | 接不接 | 说明 |
 |---|---|---|
 | **Agent 主循环** | ✅ | 助理的核心 |
-| **工具调用** | ✅ | 白名单，只暴露 5 个只读接口 |
+| **工具调用** | ✅ | 白名单：**6 个读工具 + 4 种写动作**（2026-11-06 校正；见 19.7.10 / 19.7.12）。早期「5 个只读接口」是 V1 形态，已作废 |
 | **会话持久化** | ✅ | 助理要记得上下文 |
 | **记忆（memory）** | ⚠️ **只用会话级** | 业务事实严禁存入，见 19.7.5 |
 | 子 Agent 编排 | ❌ | 一个助理够了，多 Agent 只会更难调试 |
@@ -1441,16 +1464,19 @@ Python 从 Postgres 读
 | 表 | `vector_chunks`（迁移 0008，pgvector 0.8.7 + HNSW 余弦，RLS 与其它业务表一致） |
 | 写入时机 | 事实**确认后**（`confirm_fact`）+ 投喂识别完成后（`extract`）；待确认的猜测一律不进索引 |
 | 检索 | `services/rag.search`：有 key 走向量（`embedding <=> vec`），没 key 走关键词（ILIKE，`semantic=false` 如实告诉模型） |
-| 工具 | `keeper_search` → `GET /api/assistant/search`（service token，RLS 照旧） |
+| 工具 | `keeper_search` → `GET /api/assistant/search`（**用户级签名令牌**，RLS 照旧；`docs/40` H1 已删全局 service token） |
 | 降级 | 没配 `DASHSCOPE_API_KEY` 时切片照写、`embedding` 为 NULL，功能不消失只是变弱；配上 key 跑 `scripts/reindex.py` 补齐 |
 | 不引新依赖 | 自己写了一个 `VectorType`（bind 成 `'[..]'` 文本），不为一个字段引 `pgvector` 这个 Python 包 |
 
-**写操作幂等（2026-11-05 补，`docs/37` T4）**：`services/idempotency.py` 用进程内
-10 分钟窗口缓存「用户 + 原话 + 动作 + 参数」→ 成功结果，重发不重复落库；
-失败不缓存（用户改一句话就能重试）。**这是单进程方案**：V1 只跑一个 uvicorn worker，
-够用；若将来开多 worker / 多机，必须换成共享存储（Postgres 表或 Redis），
-否则同一用户落到不同进程会各建一条。Harness 工具路径拿不到用户原话，
-键退化为「用户 + 动作 + 参数」。
+**写操作幂等（2026-11-05 补 `docs/37` T4，2026-11-06 按 `docs/40` H3/L4 加固）**：
+`services/idempotency.py` 用进程内 10 分钟窗口缓存「用户 + 原话 + 动作 + 参数」→
+成功结果，重发不重复落库；失败不缓存（用户改一句话就能重试）。
+键值用 JSON 数组编码 + 数值归一（避免裸 `|` 拼接的碰撞与 `1` / `1.0` 分裂），
+并且 **per-key `asyncio.Lock` 把「查缓存 → await handler → 写缓存」整段串行化**——
+单 worker 的 asyncio 并发下（双开标签页、手抖连发）原先的 check-then-act 会各写一次。
+**这是单进程方案**：V1 只跑一个 uvicorn worker，够用；若将来开多 worker / 多机，
+必须换成共享存储（Postgres 表或 Redis），否则同一用户落到不同进程会各建一条。
+Harness 工具路径拿不到用户原话，键退化为「用户 + 动作 + 参数」。
 
 **动态上下文与调用预算（2026-11-05 补，`docs/37` F4/F6）**：
 `build_snapshot(focus_text=...)` 按本轮原话点名的人只给这些人多加载事实/标签
@@ -1459,7 +1485,19 @@ Python 从 Postgres 读
 （含两次 JSON 重试、主备切换、纯文本兜底），超时直接给人话 + 空动作。
 Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SSE 流式管）。
 
-**已知遗留**：`dsh` 会话文件会落在 `~/.dsh/sessions`，我们没有清理策略（只影响磁盘，不影响数据正确性）。
+**一轮动作预算（2026-11-06 补，`docs/40` H2）**：19.7.10 的「一轮最多 3 个动作」
+原先只对内置对话生效——`execute_actions` 截的是一次传入的动作数组，而 Harness
+每个写工具调用只送 1 条，切片恒为长度 1。现由 `services/turn_budget.py` 按
+`(user_id, run_id)` 注册活跃轮，`POST /api/assistant/actions` 落库前 `consume()`，
+超额返回 `ok=false` + 人话原因。降级路径仍由 `execute_actions[:3]` 管。
+**与幂等一样是单进程方案**：多 worker / 多机必须换共享存储。
+
+**审计工具序列（2026-11-06 补，`docs/40` M5）**：`agent_runs.tool_calls` 每项
+记 `{tool, label, ok, business_ok, ms, summary, reason}`。`ms` 由 `harness.py`
+用 `callId` 配对 `tool/call` 与 `tool/result` 的时间戳算出，见 `docs/06` §5.17。
+
+**已知遗留**：`dsh` 会话文件会落在 `~/.dsh/sessions`，我们没有清理策略（只影响磁盘，不影响数据正确性）；
+清理阈值待拍板（`docs/29` D-10）。
 
 ---
 
@@ -1474,7 +1512,7 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | [`02-产品设计`](./02-产品设计.md) | 界面、流程、功能清单、版本范围 | 写页面前 |
 | [`03-数据与技术`](./03-数据与技术.md) | AI 链路、温度模型、可解释性 | 写 AI 相关逻辑前 |
 | [`05-产品形态与技术栈`](./05-产品形态与技术栈.md) | 唯一技术方案、选型理由 | 开工前、换栈时 |
-| [`06-数据库设计`](./06-数据库设计.md) | **15 张表**的字段、约束、索引、范式校验 | **改表前必读** |
+| [`06-数据库设计`](./06-数据库设计.md) | **16 张表**（15 业务表 + `users` 白名单）的字段、约束、索引、范式校验 | **改表前必读** |
 | [`07-后端设计`](./07-后端设计.md) | 接口总表、认证、校验、异常、降级；**数量以代码/OpenAPI 为准** | **写后端前必读** |
 | [`04-计划与验收`](./04-计划与验收.md) | 里程碑、四层验收、止损信号 | 每周对照 |
 
@@ -1519,6 +1557,7 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-11-06 | v3.3 | **V2 代码评审整改**（`docs/40`）：① §6 拓扑删除 `assistant` compose profile / 3080 Web UI / 静态 token，Harness 定为 API 进程内常驻子进程；② §16.2 登记 `/api/assistant/*` 的认证与 CSRF 豁免；③ §19.7.6 工具数由「5 个只读」校正为「6 读 + 4 写」；④ 补一轮动作预算（`turn_budget`）与 `tool_calls.ms` 口径；⑤ 清掉全局 token 旁路、幂等并发竞态、检索 OR、reindex 数据丢失等缺陷；⑥ 修复本表被 blockquote 打断的尾部并补齐 v2.3/v2.2。**表数与部署依赖未变**：16 张表，无新增容器 / 依赖。 |
 | 2026-11-05 | v3.2 | **零输入批次**：① 新增 §19.3 的 `agent_runs`（迁移 0009，RLS 与其它业务表一致），表数 15 → **16**；② §4 无变化（可观测性是内部设施，不是用户功能）；③ 补 `RAG_ENABLED` 配置口径、`keeper_create_ledger` 写工具、写操作幂等键 / 人名模糊 / 调用预算；④ 头部版本从滞后的 v2.6 对齐到本条。未动 `temperature_snapshots`（五维口径待拍板）。 |
 | 2026-11-04 | v3.1 | **V2 首批落地**：① 新增 19.7.12——编排从 `headless` 一轮一进程换成**常驻 sdk 进程**（26s 冷启动只付一次，第 2 轮起 0.74s；一个用户一个进程 + 登录预热 + 闲置回收）；② RAG 上线：`vector_chunks`（迁移 0008）+ `keeper_search` + 无 key 降级关键词；③ §4 RAG 行转「✅ 上线」；④ 表数 14 → 15 |
 | 2026-11-03 | v3.0 | **V2 开工**：① §4 新增「助理编排 = Harness」与「RAG 检索」两行；② 新增 19.7.11（Harness 回归编排层：headless 子进程 + 用户级令牌 + 写工具白名单 + 工具调用可视化 + 冷启动实测 28–36s 与换常驻 SDK 的计划）；③ §19.3 `vector_chunks` 转「V2 进行中」、`agent_runs` 排到第二批 |
@@ -1527,13 +1566,13 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | 2026-11-03 | v2.7 | ① 11.1/11.3 补仓库根 `scripts/` 目录与「两个 scripts 的分工」——N 批次新增 `preflight_deploy.sh`，属事实性目录说明，不改任何要求；② 无其它口径变更（RLS 全表审计通过，未改设计） |
 | 2026-11-02 | v2.6 | D1-A/D2-A/D3-A/D4-A/D5-A 决策落地：PWA 保留为 V1；Harness UI 正式采用 iframe（V1）；API+Scheduler 双进程转正；新增 8.12 离线回放 fixture 模式；管理 UI 纳入 V1；7.6.1 补 vite-plugin-pwa |
 | 2026-11-02 | v2.5 | 架构符合性审计：恢复 v2.4 擅自删除的 PWA 要求与 Harness "自带 Web UI ❌" 原约束（代码违背处列 `docs/26` 待决策）；给 Scheduler 双进程变更加"待追认"标记；新增 8.11 测试分层与架构约束测试说明 |
+| 2026-10-28 | v2.3 | **19.7 重写为接入方案**：V1 不接（顺序问题，非不需要），V2 走侧车。新增三条不能破的前提、记忆三分法（业务事实严禁存入 Harness）、能力接入清单（接 4 项 / 不接 5 项）、架构影响清单、6 步落地流程 |
+| 2026-10-28 | v2.2 | 新增 19.7 **为什么不用 DeepSeek Harness**：它是通用 agent 运行时，我们的模型不做决策；列出三个代价、现有 5% 迷你 harness、V2 若要做对话式助理应做成侧车而非地基 |
 | 2026-11-02 | v2.4 | 同步交付后架构：① 第 6 节部署拓扑改为 API + Scheduler 双进程 + 可选 Harness 侧车；② 7.6/19.3 校正 V1 为 13 张表、pgvector V1 未启用；③ 7.6.1/8.1 补 Vitest / Playwright / pytest-cov 与 `gen:types` 离线生成；④ 3 处权限描述从"待实现"改为 `require_owner` 已落地；⑤ 17 节补 SECRET_KEY 强校验、启动查 `pg_roles`、助理 token 只进 sessionStorage；⑥ 19.7.6 修正"自带 Web UI 不用"为 iframe 嵌入；⑦ 20 节文档地图与 22 节变更纪律更新 |
-| 2026-10-28 | v2.1 | W3–W10 交付后同步：7.6 补 `python-dateutil`；19.6 新增 19.6.7「W3–W10 加回来的封装」；15.2 改写为 `set_config` + `after_begin` 事件 |
+| 2026-10-28 | v2.1 | W3–W10 交付后同步：7.6 补 `python-dateutil`；19.6 新增 19.6.7「W3–W10 加回来的封装」；15.2 改写为 `set_config` + `after_begin` 事件；11.3 从「职责边界」升级为**目录责任表**（15 行 × 7 列），新增 11.3.1 请求响应模型放哪的决策、11.4 六个关键位置与请求流转图 |
 | 2026-10-28 | v2.0 | 补齐四块：① 为什么不选 Django/Flask（逐项对比）；② Python 语言规范 10 节（类型/命名/异常/异步/禁止清单）；③ FastAPI 最佳实践 5 组 + **框架最大化利用原则 22 行对照表**；④ 数据库连接方式与权限三入口（含 `SET LOCAL` vs `SET` 的坑）。同时修正 v1.0 中一处误植文本 |
 | 2026-10-28 | v1.0 | 首版：业务边界 + 工程规则 |
 
-> **历史欠账**：v2.2 / v2.3 的增量没有单独写入本表（当时只更新了 `docs/17`–`docs/22`）。
-> 需要追溯时以那几份记录为准，不要再从本文猜。
-| 2026-10-28 | v2.3 | **19.7 重写为接入方案**：V1 不接（顺序问题，非不需要），V2 走侧车。新增三条不能破的前提、记忆三分法（业务事实严禁存入 Harness）、能力接入清单（接 4 项 / 不接 5 项）、架构影响清单、6 步落地流程 |
-| 2026-10-28 | v2.2 | 新增 19.7 **为什么不用 DeepSeek Harness**：它是通用 agent 运行时，我们的模型不做决策；列出三个代价、现有 5% 迷你 harness、V2 若要做对话式助理应做成侧车而非地基 |
-| 2026-10-28 | v2.1 | 11.3 从"职责边界"升级为**目录责任表**（15 行 × 7 列：职责/该放/禁放/框架机制/示例/来源）；新增 11.3.1 请求响应模型放哪的决策、11.4 六个关键位置与请求流转图 |
+> **历史欠账**：v2.2 / v2.3 的增量当时没有单独写入本表（只更新了 `docs/17`–`docs/22`），
+> 2026-11-06 评审整改时已按倒序补回表格。需要追溯细节时仍以那几份记录为准，
+> 不要再从本文猜。（此 blockquote 移到表格外，避免打断表格渲染。）

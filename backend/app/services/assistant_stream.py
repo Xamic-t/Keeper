@@ -5,24 +5,33 @@
 这里产出的都是**普通 dict 事件**，变成 SSE 文本是 api 层的事。
 
 事件契约（前端按这个渲染）：
-  thinking      {"text": "..."}                          模型在推理（只给一句摘要）
-  tool_call     {"tool","label","args"}                  调工具
-  tool_result   {"tool","label","ok","summary",         工具返回
-                 "business_ok"?,"reason"?"}
-  final         {"text": "...", "degraded"?: true}       最终回复
-  notice        {"text": "..."}                          降级提示（不是错误）
-  done          {}                                       流结束
+  tool_call     {"tool","label","args","callId"}          调工具（callId 用来配对结果）
+  tool_result   {"tool","label","ok","summary","ms",      工具返回
+                 "business_ok"?,"reason"?,"callId"?}
+  final         {"text": "...", "degraded"?: true}        最终回复（degraded = 走了降级路径）
+  notice        {"text": "..."}                           降级提示（不是错误）
+  done          {}                                        流结束
 
 `ok` 只表示"工具这次 HTTP 调用通了"；写工具的业务结果看 `business_ok`
 （例如"没认出张三"会 ok=true / business_ok=false / reason=人话原因）。
 前端 2026-11-05 起按 business_ok 渲染，避免把失败动作显示成 ✓。
+
+**没有 `thinking` 事件**（docs/40 M9 校正）：dsh 的 reasoning 是模型给自己看的，
+不该显示给用户；早期契约里写过但全仓库从未产出，2026-11-06 删掉这条不实字段。
+`ms` 由 `harness.py` 用 `callId` 配对 `tool/call` 与 `tool/result` 算出，
+同时供前端时间线与 `agent_runs.tool_calls` 使用。
+
+落进 `chat_messages.actions` 的 steps 是**已完成的一步**，形状为
+`{type:"tool", tool, label, ok, business_ok, reason, summary, callId, ms, args}`：
+`args` 由 `_harness_events` 按 `callId` 从 `tool_call` 事件暂存、在结果到达时合入，
+这样刷新页面后时间线仍显示「给谁 / 多少钱 / 哪天」，而不只是一句摘要。
 """
 
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.services import agent_runs, harness
+from app.services import agent_runs, harness, turn_budget
 from app.services import conversation as conversation_service
 
 logger = logging.getLogger(__name__)
@@ -48,12 +57,20 @@ async def _harness_events(
     """跑 Harness 并透传事件；这一轮结束时把消息落库。"""
     dialogue = await conversation_service.recent_dialogue(user_id)
     steps: list[dict[str, Any]] = []
+    # tool_call 先到、tool_result 后到：按 callId 把参数与耗时带进落库的时间线，
+    # 历史回显时前端才能显示「给谁 / 多少钱」和这一步花了多久（docs/40 M5/M9）。
+    pending_args: dict[str, Any] = {}
     final_text = ""
 
     async for event in harness.stream_turn(
         user_id, build_task(text, dialogue), session_id=run_id
     ):
-        if event["type"] == "tool_result":
+        if event["type"] == "tool_call":
+            call_id = str(event.get("callId") or "")
+            if call_id:
+                pending_args[call_id] = event.get("args") or {}
+        elif event["type"] == "tool_result":
+            call_id = str(event.get("callId") or "")
             steps.append(
                 {
                     "type": "tool",
@@ -63,6 +80,9 @@ async def _harness_events(
                     "business_ok": event.get("business_ok"),
                     "reason": event.get("reason"),
                     "summary": event["summary"],
+                    "callId": event.get("callId"),
+                    "ms": event.get("ms"),
+                    "args": pending_args.pop(call_id, {}),
                 }
             )
         elif event["type"] == "final":
@@ -122,6 +142,11 @@ async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]
         if not harness.is_warm(user_id):
             yield {"type": "notice", "text": "Harness 启动中，首次约 26 秒（之后就快了）…"}
 
+        # 一轮写动作预算：`/api/assistant/actions` 由侧车在这一轮内逐个调用，
+        # 这里登记活跃轮，API 落库前 `consume()` 才拦得住连发的写工具（docs/40 H2）。
+        # 降级路径不经过 /actions，由 execute_actions[:3] 自己管，不注册。
+        turn_budget.register(user_id, tracker.run_id)
+
         try:
             async for event in _harness_events(user_id, text, run_id=tracker.run_id):
                 tracker.observe(event)
@@ -142,4 +167,6 @@ async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]
         tracker.fail(exc)
         raise
     finally:
+        # 先收掉活跃轮再落审计：两个都是这一轮的收尾，顺序不影响用户看到的内容
+        turn_budget.close(user_id, tracker.run_id)
         await tracker.persist()

@@ -22,12 +22,16 @@ const LINKS: Record<string, { label: string; to: string }> = {
   create_todo: { label: '去看待办', to: '/todos' },
   create_event: { label: '去看日历', to: '/calendar' },
   add_fact: { label: '去确认', to: '/confirm' },
+  // 往来挂在人身上，没有独立列表页；落到人列表是最近的有效落点
+  // （`ref_id` 是 ledger.id，拼不出 /persons/:id，别拿它硬凑）。
+  create_ledger: { label: '去看往来', to: '/persons' },
 }
 
 const ICONS: Record<string, string> = {
   create_todo: '☑',
   create_event: '▦',
   add_fact: '✓',
+  create_ledger: '¥',
 }
 
 export function describeAction(action: AssistantAction): ActionDisplay {
@@ -57,6 +61,62 @@ export interface TimelineStep {
   /** 业务失败时的人话原因（"没认出「张三」"） */
   reason?: string | null
   summary: string
+  /** 与 tool_result 配对的 id（并发工具不会错配） */
+  callId?: string | null
+  /** 这一步耗时（毫秒）；降级路径没有，留空 */
+  ms?: number | null
+  /** 工具入参，用来显示「给谁 / 多少钱 / 哪天」 */
+  args?: Record<string, unknown> | null
+}
+
+/** 参数里挑哪几个给人看、以及怎么叫它们。顺序即显示顺序。 */
+const ARG_LABELS: Record<string, string> = {
+  person: '人',
+  keyword: '找',
+  q: '查',
+  title: '标题',
+  content: '内容',
+  amount: '金额',
+  occurred_on: '日期',
+  due_on: '截止',
+  event_type: '类型',
+  direction: '方向',
+  kind: '类型',
+  category: '类别',
+}
+
+const ARG_ORDER = [
+  'person',
+  'keyword',
+  'q',
+  'title',
+  'content',
+  'amount',
+  'occurred_on',
+  'due_on',
+  'event_type',
+  'direction',
+  'kind',
+  'category',
+]
+
+/**
+ * 把工具入参压成一行人话（docs/40 M9）。
+ *
+ * 之前 `tool_call.args` 前端直接丢了，时间线上只有「找人」两个字，
+ * 用户看不到模型到底拿谁、多少钱去查。这里只挑有意义的几个字段、最多 3 个，
+ * 不把整包 JSON 糊到界面上（里面可能有内部字段）。
+ */
+export function describeArgs(args: Record<string, unknown> | null | undefined): string {
+  if (!args || typeof args !== 'object') return ''
+  const parts: string[] = []
+  for (const key of ARG_ORDER) {
+    const value = args[key]
+    if (value === undefined || value === null || value === '') continue
+    parts.push(`${ARG_LABELS[key] ?? key}:${String(value)}`)
+    if (parts.length >= 3) break
+  }
+  return parts.join(' · ')
 }
 
 /**

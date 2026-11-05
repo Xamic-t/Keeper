@@ -54,7 +54,7 @@ class AgentRun(SQLModel, table=True):
     assistant_text: str = Field(
         default="", sa_column=Column(Text, nullable=False, server_default=text("''"))
     )
-    # [{tool, label, ok, business_ok, summary, ms}]
+    # [{tool, label, ok, business_ok, ms, summary, reason}]（docs/06 §5.17 / docs/40 M5）
     tool_calls: list[dict[str, Any]] = Field(
         default_factory=list,
         sa_column=Column(JSONB, nullable=False, server_default=text("'[]'::jsonb")),

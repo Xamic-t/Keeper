@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeAction, failureText, stepMark, stepOutcome } from '@/lib/assistantDisplay'
+import { describeAction, describeArgs, failureText, stepMark, stepOutcome } from '@/lib/assistantDisplay'
 import type { TimelineStep } from '@/lib/assistantDisplay'
 import type { AssistantAction } from '@/api/types'
 
@@ -40,10 +40,48 @@ describe('describeAction', () => {
     expect(display.icon).toBe('·')
   })
 
+  it('记往来成功 → 有链接和图标，不再缺位（docs/40 M12）', () => {
+    const display = describeAction(action({ type: 'create_ledger', summary: '记下了' }))
+    expect(display.tone).toBe('ok')
+    expect(display.icon).toBe('¥')
+    expect(display.link).toEqual({ label: '去看往来', to: '/persons' })
+  })
+
   it('未知类型成功时也给个默认图标，但不乱跳页面', () => {
     const display = describeAction(action({ type: 'unknown_kind' }))
     expect(display.icon).toBe('✓')
     expect(display.link).toBeNull()
+  })
+})
+
+describe('describeArgs', () => {
+  it('把入参压成人话，让用户看到给谁、多少钱、哪天', () => {
+    expect(
+      describeArgs({
+        person: '王姐',
+        amount: 500,
+        occurred_on: '2026-11-05',
+      }),
+    ).toBe('人:王姐 · 金额:500 · 日期:2026-11-05')
+  })
+
+  it('只挑有意义的字段、最多 3 个，不把整包 JSON 糊到界面上', () => {
+    const text = describeArgs({
+      person: '王姐',
+      title: '寄样品',
+      amount: 500,
+      note: '这段不该出现',
+      internal_flag: '也不该出现',
+    })
+    expect(text).toContain('人:王姐')
+    expect(text).not.toContain('这段不该出现')
+    expect(text.split(' · ')).toHaveLength(3)
+  })
+
+  it('空值 / 空对象 / null 都给空串，界面不留一个孤零零的分隔符', () => {
+    expect(describeArgs(null)).toBe('')
+    expect(describeArgs({})).toBe('')
+    expect(describeArgs({ person: '', amount: null })).toBe('')
   })
 })
 

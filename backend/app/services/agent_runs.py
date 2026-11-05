@@ -58,6 +58,8 @@ class TurnTracker:
                     "business_ok": event.get("business_ok"),
                     "summary": str(event.get("summary") or ""),
                     "reason": event.get("reason"),
+                    # 由 harness.py 用 callId 配对算出；没有配对（降级路径）留 NULL
+                    "ms": event.get("ms"),
                 }
             )
         elif kind == "final":
@@ -101,6 +103,6 @@ class TurnTracker:
                 )
                 await session.commit()
         except Exception as exc:  # noqa: BLE001 - 审计失败不影响这一轮回答
-            logger.warning(
-                "agent_run persist failed run_id=%s reason=%s", self.run_id, type(exc).__name__
-            )
+            # 记 str(exc) 而不只是异常类型：RLS 注入失效、run_id 冲突这类
+            # **持续丢全部审计行**的故障，要能和偶发抖动在日志里区分开（docs/40 M11）。
+            logger.warning("agent_run persist failed run_id=%s error=%s", self.run_id, str(exc))

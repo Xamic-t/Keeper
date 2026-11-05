@@ -6,8 +6,10 @@
  * 它们会被打进 bundle。
  */
 interface ImportMetaEnv {
-  /** Harness（dsh）的 Web UI 地址。默认 http://127.0.0.1:3080 */
-  readonly VITE_HARNESS_URL?: string
+  /** 只读演示模式开关；为 'true' 时前端拦截请求，不发网络。 */
+  readonly VITE_DEMO_MODE?: string
+  // 刻意不再声明 VITE_HARNESS_URL：2026-11-06 起 Harness 是主服务孵化的
+  // `dsh --profile sdk` 常驻子进程，前端不直连 3080 Web UI（docs/40 H1）。
 }
 
 interface ImportMeta {
