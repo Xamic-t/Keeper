@@ -28,6 +28,7 @@ from sqlalchemy import delete, select  # noqa: E402
 from app.core.clock import local_today  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
+from app.models.agent_run import AgentRun  # noqa: E402
 from app.models.chat import ChatMessage
 from app.models.event import Event, Reminder  # noqa: E402
 from app.models.fact import Fact, Tag  # noqa: E402
@@ -37,6 +38,7 @@ from app.models.person import Person  # noqa: E402
 from app.models.relationship import Relationship  # noqa: E402
 from app.models.todo import Todo  # noqa: E402
 from app.models.user import User  # noqa: E402
+from app.models.vector import VectorChunk  # noqa: E402
 
 DEFAULT_USERNAME = "keeper-e2e"
 DEFAULT_PASSWORD = "keeper-e2e-pass"
@@ -94,10 +96,16 @@ async def purge_business_data(user_id: int) -> None:
 
     不只清这四张：用例中断会留下事实、往来、材料等垃圾，
     "幂等"要覆盖到它们，否则脏数据会慢慢堆。
+
+    V2 新增的两张 user-scoped 表也要清：`vector_chunks`（切片，带 person_id 外键，
+    必须排在 Person 前面）和 `agent_runs`（每轮助理审计）。不清的话重复跑验收会在
+    隔离账号下越堆越多，seed 就不算真幂等了。
     """
     async with SessionLocal() as session:
         session.info["rls_user_id"] = user_id
         for model in (
+            VectorChunk,  # 有 person_id 外键，先删
+            AgentRun,
             ChatMessage,
             Todo,
             Reminder,

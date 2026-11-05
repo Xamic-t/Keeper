@@ -116,11 +116,12 @@ def test_no_unclassified_table_in_database(rls_state: dict[str, TableRls]) -> No
 
 
 def test_business_table_count_matches_architecture() -> None:
-    """ARCHITECTURE / docs/06 的 15 张表 = 14 张业务表 + users。
+    """ARCHITECTURE / docs/06 的 16 张表 = 15 张业务表 + users。
 
-    2026-11-03 增 `chat_messages`；2026-11-04 增 `vector_chunks`（V2 的 RAG 切片）。
+    2026-11-03 增 `chat_messages`；2026-11-04 增 `vector_chunks`（RAG 切片）；
+    2026-11-05 增 `agent_runs`（运行审计，迁移 0009）。
     """
-    assert len(_business_tables()) == 14
+    assert len(_business_tables()) == 15
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 

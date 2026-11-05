@@ -1,0 +1,106 @@
+"""助理运行审计的写入端（agent_runs）。
+
+对应文档：docs/06 §5.17、ARCHITECTURE 19.3、docs/38 T7
+
+为什么单独一个模块：`assistant_stream.py` 已经负责"编排事件流"，再塞一段
+建对象/开 session/写库进去就变成两件事了（§11.2 的分层纪律）。
+
+三条纪律：
+  ① **审计不许影响主流程**：写失败只记日志，绝不让"记日志"把用户这一轮搞挂
+  ② **token 不造假**：dsh sdk 目前不回传用量，三列留 NULL，不填 0
+  ③ **走 RLS**：自己开 session 并设 `rls_user_id`，不绕过隔离
+"""
+
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from app.config import settings
+from app.db import SessionLocal
+from app.models.agent_run import AgentRun
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class TurnTracker:
+    """一轮对话的观测器：收集事件，结束时落一行。
+
+    用 `asyncio` 无关的普通 dataclass，方便单测直接喂事件、不跑事件循环。
+    """
+
+    user_id: int
+    user_text: str
+    prompt_version: str | None = None
+    run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    started: float = field(default_factory=time.monotonic)
+    channel: str = "harness"
+    session_id: str | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    assistant_text: str = ""
+    status: str = "ok"
+    error: str | None = None
+
+    def observe(self, event: dict[str, Any]) -> None:
+        """从 SSE 事件里挑出要留痕的东西。不认识的字段一律忽略。"""
+        kind = event.get("type")
+        if kind == "tool_result":
+            self.tool_calls.append(
+                {
+                    "tool": str(event.get("tool") or ""),
+                    "label": str(event.get("label") or ""),
+                    "ok": bool(event.get("ok")),
+                    # 写工具的 HTTP 调用可能成功、业务却失败（没认出人）。
+                    # 两者分开记，否则以后查"为什么没建成"会把锅甩给网络。
+                    "business_ok": event.get("business_ok"),
+                    "summary": str(event.get("summary") or ""),
+                    "reason": event.get("reason"),
+                }
+            )
+        elif kind == "final":
+            self.assistant_text = str(event.get("text") or "")
+            if event.get("degraded"):
+                self.status = "degraded"
+
+    def degrade(self, reason: str) -> None:
+        """这一轮从 Harness 退回内置对话。"""
+        self.channel = "native"
+        self.status = "degraded"
+        self.error = reason[:500]
+
+    def fail(self, exc: BaseException) -> None:
+        self.status = "failed"
+        self.error = f"{type(exc).__name__}: {exc}"[:500]
+
+    async def persist(self) -> None:
+        """落一行。失败只记日志——审计永远不能反过来拖垮主流程。"""
+        latency_ms = max(0, int((time.monotonic() - self.started) * 1000))
+        try:
+            async with SessionLocal() as session:
+                session.info["rls_user_id"] = self.user_id
+                session.add(
+                    AgentRun(
+                        user_id=self.user_id,
+                        run_id=self.run_id,
+                        session_id=self.session_id,
+                        channel=self.channel,
+                        model=settings.vision_model,
+                        prompt_version=self.prompt_version,
+                        user_text=self.user_text,
+                        assistant_text=self.assistant_text,
+                        tool_calls=self.tool_calls,
+                        tool_count=len(self.tool_calls),
+                        latency_ms=latency_ms,
+                        status=self.status,
+                        error=self.error,
+                        finished_at=datetime.now(UTC),
+                    )
+                )
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 - 审计失败不影响这一轮回答
+            logger.warning(
+                "agent_run persist failed run_id=%s reason=%s", self.run_id, type(exc).__name__
+            )

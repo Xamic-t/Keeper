@@ -28,8 +28,11 @@ class EmbeddingError(RuntimeError):
 
 
 def available() -> bool:
-    """有没有配 key。没配就整条向量链路不启动。"""
-    return settings.dashscope_api_key is not None
+    """开关开着 + 配了 key，整条向量链路才启动。
+
+    `RAG_ENABLED=False` 时连外部向量服务都不该调（省一次网络往返、也省额度）。
+    """
+    return settings.rag_enabled and settings.dashscope_api_key is not None
 
 
 async def embed(texts: list[str]) -> list[list[float]] | None:

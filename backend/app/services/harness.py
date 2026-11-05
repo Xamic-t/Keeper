@@ -45,7 +45,12 @@ TOOL_LABELS = {
     "keeper_create_todo": "建待办",
     "keeper_create_event": "建事件",
     "keeper_add_fact": "记事实",
+    "keeper_create_ledger": "记往来",
 }
+
+# 这些工具返回的是"动作结果"（{type, ok, summary, reason}），不是查询数据。
+# 它们的 HTTP 成功不等于业务成功，需要单独把 ok/reason 透给前端（2026-11-05）。
+_WRITE_ACTION_TYPES = {"create_todo", "create_event", "add_fact", "create_ledger"}
 
 # 常驻进程的令牌有效期。比单轮 180s 长得多：进程活着就一直用它调接口。
 # 90 分钟强制重启一次（见 _RESTART_AFTER_S），所以令牌实际最长活 90 分钟。
@@ -113,7 +118,7 @@ def _summary(tool: str, result: Any, limit: int = 80) -> str:
     if isinstance(data, dict):
         # 写操作返回的是 "动作结果"：{type, ok, summary, ref_id, reason}
         # 人话就在 summary 里，别再套一层 JSON
-        if data.get("type") in {"create_todo", "create_event", "add_fact"}:
+        if data.get("type") in _WRITE_ACTION_TYPES:
             # 失败时给人话的是 reason（"没认出「张三」"），成功时是 summary。
             # 都为空就退回"建待办失败"这种笼统说法——总比把整段 JSON 甩到脸上强。
             text = data.get("reason") if not data.get("ok") else data.get("summary")
@@ -137,6 +142,28 @@ def _summary(tool: str, result: Any, limit: int = 80) -> str:
     text = json.dumps(data, ensure_ascii=False) if data is not None else str(result)
     text = " ".join(text.split())
     return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def _business_result(raw: str) -> tuple[bool | None, str | None]:
+    """从写工具的返回里拆出"业务是否成功"和失败原因。
+
+    `tool/result` 的 `isError` 只说明这次 HTTP 调用没炸；但 `/api/assistant/actions`
+    对"没认出人""金额不对"会正常返回 200 + `{ok: false, reason: "..."}`。
+    不拆这一层，前端会把失败动作显示成 ✓（2026-11-05 修）。
+    非写工具返回 (None, None)，前端就退回按 `ok` 渲染。
+    """
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None, None
+    if not isinstance(data, dict) or data.get("type") not in _WRITE_ACTION_TYPES:
+        return None, None
+    ok = data.get("ok")
+    reason = data.get("reason")
+    return (
+        bool(ok) if isinstance(ok, bool) else None,
+        str(reason) if reason else None,
+    )
 
 
 class _Runtime:
@@ -392,12 +419,16 @@ class _Runtime:
                         tool = call_names.get(str(source["callId"]), "")
                     if not tool:
                         tool = call_names.get(str(message_body.get("toolCallId") or ""), "")
+                    raw_text = _first_text(message_body)
+                    business_ok, reason = _business_result(raw_text)
                     yield {
                         "type": "tool_result",
                         "tool": tool,
                         "label": TOOL_LABELS.get(tool, tool),
                         "ok": not bool(message_body.get("isError")),
-                        "summary": _summary(tool, _first_text(message_body)),
+                        "business_ok": business_ok,
+                        "reason": reason,
+                        "summary": _summary(tool, raw_text),
                     }
                 elif kind == "assistant/message":
                     text_now = _answer_text(data.get("message") or {})
@@ -482,8 +513,16 @@ async def stream_turn(
     *,
     session_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """跑一轮，产出规范化事件（`session_id` 参数保留兼容，当前不用）。"""
+    """跑一轮，产出规范化事件。
+
+    `session_id` 由上层生成（= `agent_runs.run_id`），这样审计表里的 session
+    和这一轮真正发给 dsh 的 `sessionId` 是同一个值，不用事后去猜属于哪一轮。
+    `_Runtime.turn()` 里若被 dsh 拒绝会自己换 id，所以上层收尾时还要用
+    `session_id_for()` 取一次最终值。
+    """
     runtime = await _get(user_id)
+    if session_id:
+        runtime.session_id = session_id
     try:
         async for event in runtime.turn(task):
             yield event
@@ -491,6 +530,12 @@ async def stream_turn(
         # 这一轮失败就把进程丢掉，下一轮重新起（可能只是进程卡死了）
         await runtime._stop()
         raise
+
+
+def session_id_for(user_id: int) -> str | None:
+    """这个用户当前运行时的会话 id（可能已被 dsh 拒绝后换过）。"""
+    runtime = _runtimes.get(user_id)
+    return runtime.session_id if runtime is not None else None
 
 
 def is_warm(user_id: int) -> bool:

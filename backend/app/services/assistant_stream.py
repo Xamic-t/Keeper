@@ -7,18 +7,23 @@
 事件契约（前端按这个渲染）：
   thinking      {"text": "..."}                          模型在推理（只给一句摘要）
   tool_call     {"tool","label","args"}                  调工具
-  tool_result   {"tool","label","ok","summary"}          工具返回
+  tool_result   {"tool","label","ok","summary",         工具返回
+                 "business_ok"?,"reason"?"}
   final         {"text": "...", "degraded"?: true}       最终回复
   notice        {"text": "..."}                          降级提示（不是错误）
   done          {}                                       流结束
+
+`ok` 只表示"工具这次 HTTP 调用通了"；写工具的业务结果看 `business_ok`
+（例如"没认出张三"会 ok=true / business_ok=false / reason=人话原因）。
+前端 2026-11-05 起按 business_ok 渲染，避免把失败动作显示成 ✓。
 """
 
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
+from app.services import agent_runs, harness
 from app.services import conversation as conversation_service
-from app.services import harness
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +42,17 @@ def build_task(text: str, dialogue: str) -> str:
     return "\n\n".join(parts)
 
 
-async def _harness_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:
+async def _harness_events(
+    user_id: int, text: str, *, run_id: str
+) -> AsyncIterator[dict[str, Any]]:
     """跑 Harness 并透传事件；这一轮结束时把消息落库。"""
     dialogue = await conversation_service.recent_dialogue(user_id)
     steps: list[dict[str, Any]] = []
     final_text = ""
 
-    async for event in harness.stream_turn(user_id, build_task(text, dialogue)):
+    async for event in harness.stream_turn(
+        user_id, build_task(text, dialogue), session_id=run_id
+    ):
         if event["type"] == "tool_result":
             steps.append(
                 {
@@ -51,6 +60,8 @@ async def _harness_events(user_id: int, text: str) -> AsyncIterator[dict[str, An
                     "tool": event["tool"],
                     "label": event["label"],
                     "ok": event["ok"],
+                    "business_ok": event.get("business_ok"),
+                    "reason": event.get("reason"),
                     "summary": event["summary"],
                 }
             )
@@ -65,40 +76,70 @@ async def _harness_events(user_id: int, text: str) -> AsyncIterator[dict[str, An
 
 
 async def _native_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:
-    """降级：走内置对话，把动作包装成同样的工具事件。"""
+    """降级：走内置对话，把动作包装成同样的工具事件。
+
+    这里的 `ok` 本来就是动作的业务结果（不是 HTTP 状态），
+    所以 `business_ok` 直接取同一个值，前端不用分叉。
+    """
     result = await conversation_service.run_turn_scoped(user_id, text=text)
     for action in result.actions:
+        ok = bool(action.get("ok"))
         yield {
             "type": "tool_result",
             "tool": str(action.get("type") or ""),
             "label": str(action.get("summary") or ""),
-            "ok": bool(action.get("ok")),
+            "ok": ok,
+            "business_ok": ok,
+            "reason": action.get("reason"),
             "summary": str(action.get("summary") or ""),
         }
     yield {"type": "final", "text": result.reply, "degraded": True}
 
 
 async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:
-    """一轮的完整事件流。Harness 不可用 / 这一轮失败都自动降级。"""
-    if not harness.available():
-        yield {"type": "notice", "text": "Harness 未启用，这一轮用内置对话"}
-        async for event in _native_events(user_id, text):
-            yield event
-        yield {"type": "done"}
-        return
+    """一轮的完整事件流。Harness 不可用 / 这一轮失败都自动降级。
 
-    # 进程已经预热过就别再吓用户。只有真的要冷启动（26 秒）才提示——
-    # 这段时间一个事件都没有，界面会像卡死，与其让人怀疑坏了，不如直说。
-    if not harness.is_warm(user_id):
-        yield {"type": "notice", "text": "Harness 启动中，首次约 26 秒（之后就快了）…"}
-
+    全程用 `TurnTracker` 观测，结束时在 `finally` 里写一行 `agent_runs`。
+    审计写失败只记日志（`agent_runs.persist` 内部兜住），不会把这一轮回答搞挂。
+    """
+    tracker = agent_runs.TurnTracker(
+        user_id=user_id,
+        user_text=text,
+        prompt_version=conversation_service.PROMPT_VERSION,
+    )
     try:
-        async for event in _harness_events(user_id, text):
-            yield event
-    except harness.HarnessError as exc:
-        # 侧车这一轮失败 → 不整页报错，退回内置对话（§19.7.3 第三条）
-        logger.warning("harness turn failed user_id=%s reason=%s", user_id, exc)
-        yield {"type": "notice", "text": f"{exc}，这一轮改用内置对话"}
-        async for event in _native_events(user_id, text):
-            yield event
-    yield {"type": "done"}
+        if not harness.available():
+            tracker.degrade("Harness 未启用")
+            yield {"type": "notice", "text": "Harness 未启用，这一轮用内置对话"}
+            async for event in _native_events(user_id, text):
+                tracker.observe(event)
+                yield event
+            yield {"type": "done"}
+            return
+
+        # 进程已经预热过就别再吓用户。只有真的要冷启动（26 秒）才提示——
+        # 这段时间一个事件都没有，界面会像卡死，与其让人怀疑坏了，不如直说。
+        if not harness.is_warm(user_id):
+            yield {"type": "notice", "text": "Harness 启动中，首次约 26 秒（之后就快了）…"}
+
+        try:
+            async for event in _harness_events(user_id, text, run_id=tracker.run_id):
+                tracker.observe(event)
+                yield event
+        except harness.HarnessError as exc:
+            # 侧车这一轮失败 → 不整页报错，退回内置对话（§19.7.3 第三条）
+            logger.warning("harness turn failed user_id=%s reason=%s", user_id, exc)
+            tracker.degrade(str(exc))
+            yield {"type": "notice", "text": f"{exc}，这一轮改用内置对话"}
+            async for event in _native_events(user_id, text):
+                tracker.observe(event)
+                yield event
+
+        # dsh 可能因为 session id 撞车自己换过一个，取最终值记进审计
+        tracker.session_id = harness.session_id_for(user_id)
+        yield {"type": "done"}
+    except Exception as exc:
+        tracker.fail(exc)
+        raise
+    finally:
+        await tracker.persist()

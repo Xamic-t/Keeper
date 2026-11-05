@@ -200,3 +200,31 @@ async def test_index_requires_owner_status(single_user: Account) -> None:
     """没有 user_id 的游离对象直接跳过，不抛异常。"""
     async with rls_session(single_user.id) as session:
         assert await rag.index_fact(session, Fact(content="x", status="confirmed")) == 0
+
+
+async def test_rag_disabled_skips_search_and_embedding(
+    monkeypatch: pytest.MonkeyPatch, single_user: Account
+) -> None:
+    """`RAG_ENABLED=False`：检索返回空，且**连外部向量服务都不调**。
+
+    开关的语义是"整条链路关掉"，不是"检索时假装没命中"——
+    后者会白花一次网络往返和额度（docs/38 C2）。
+    """
+    from pydantic import SecretStr
+
+    from app.services import embedding
+
+    called: list[list[str]] = []
+
+    async def fake_embed(texts: list[str]) -> list[list[float]]:
+        called.append(texts)
+        return [[0.1] * 1024]
+
+    monkeypatch.setattr(settings, "rag_enabled", False)
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(embedding, "embed", fake_embed)
+
+    assert embedding.available() is False
+    async with rls_session(single_user.id) as session:
+        assert await rag.search(session, "生日", limit=5) == []
+    assert called == []

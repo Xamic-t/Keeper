@@ -11,10 +11,12 @@
   ③ 两次都不是 JSON 时降级成纯文本回复，**一条动作都不执行**
 """
 
+import asyncio
 import json
 
 import pytest
 
+from app.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.services.vision import ModelReply, parse_json, vision
 
@@ -77,6 +79,7 @@ class _StubDispatch:
         temperature: float = 0.1,
         thinking: bool = True,
         structured: bool = True,
+        max_tokens: int | None = None,
     ):
         self.calls += 1
         output = self.outputs.pop(0)
@@ -129,6 +132,7 @@ async def test_converse_raises_only_when_everything_empty(
         temperature: float = 0.1,
         thinking: bool = True,
         structured: bool = True,
+        max_tokens: int | None = None,
     ):
         raise AppError(ErrorCode.AI_UPSTREAM_ERROR, "upstream down", status_code=502)
 
@@ -171,6 +175,7 @@ async def test_converse_payload_is_plain_mode(monkeypatch: pytest.MonkeyPatch) -
     assert captured["thinking"] == {"type": "disabled"}
     assert "response_format" not in captured, "对话里带上它就会返回空内容"
     assert "只输出一个 JSON 对象" in captured["messages"][-1]["content"]
+    assert captured["max_tokens"] == settings.assistant_max_tokens, "对话必须有 token 上限"
 
 
 async def test_extract_keeps_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,3 +192,31 @@ async def test_extract_keeps_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert "thinking" not in captured, "抽取链路不许被顺手关掉思考"
     assert captured["response_format"] == {"type": "json_object"}, "抽取仍然要结构化保证"
+
+
+async def test_converse_budget_falls_back_to_plain_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """整轮超预算（docs/37 F6）：不再等模型，给一句人话 + 空动作，不弹红错。"""
+    provider = type("P", (), {"name": "fake", "model": "fake"})()
+
+    async def _slow(
+        messages,
+        *,
+        json_mode: bool,
+        temperature: float = 0.1,
+        thinking: bool = True,
+        structured: bool = True,
+        max_tokens: int | None = None,
+    ):
+        await asyncio.sleep(1)
+        return provider, '{"reply": "迟到的回复", "actions": []}'
+
+    monkeypatch.setattr(vision, "_dispatch", _slow)
+    monkeypatch.setattr(settings, "assistant_budget_s", 0.01)
+
+    reply = await vision.converse([{"role": "user", "content": "在吗"}])
+
+    assert reply.parsed["degraded"] is True
+    assert reply.parsed["actions"] == []
+    assert "再说一遍" in reply.parsed["reply"]

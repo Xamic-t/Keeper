@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v2.6 · 2026-11-02（D1-A/D2-A/D3-A/D4-A/D5-A 决策落地）
+> 版本：v3.2 · 2026-11-05（`agent_runs` 转正，表数 16；头部版本与变更记录对齐）
 
 ---
 
@@ -258,7 +258,7 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 
 | 能力 | 库 | 用在哪 |
 |---|---|---|
-| ORM | SQLModel | 15 张表（V1 14 张 + V2 `vector_chunks`；`agent_runs` / `temperature_snapshots` 未建，见 19.3） |
+| ORM | SQLModel | 16 张表（V1 14 张 + V2 `vector_chunks` + `agent_runs`；`temperature_snapshots` 未建，见 19.3） |
 | 迁移 | Alembic | 建表、改表 |
 | 配置 | pydantic-settings | 读 `.env` |
 | 密码哈希 | argon2-cffi | 登录 |
@@ -1087,13 +1087,15 @@ async def create_user(..., _: User = Depends(require_owner)):
 | 项 | 现状 | 决定 | 结果 |
 |---|---|---|---|
 | `vector_chunks` 表 | **✅ 已建（迁移 0008）** | pgvector 0.8.7 + HNSW；`embedding vector(1024)` 可空 | RAG 的落点 |
-| `temperature_snapshots` 表 | **未建** | 推迟到 V2 | 同上 |
-| `agent_runs` 表 | **未建** | V2 第二批（记录每轮 Harness：session/工具序列/耗时/token） | 可观测性 |
+| `agent_runs` 表 | **✅ 已建（迁移 0009，2026-11-05）** | 每轮助理：run_id / session / 通道 / 工具序列 / 耗时 / token / 状态 | 可观测性，字段见 `docs/06` §5.17 |
+| `temperature_snapshots` 表 | **未建** | 推迟到 V2 第二批（五维口径未定，见 `docs/29`） | 关系温度趋势 |
 
-**结论**：V1 实际 **14 张表**（12 个业务对象 + `extraction_logs` + `notification_channels`；2026-11-03 增 `chat_messages`），V2 已加第 15 张 `vector_chunks`（RAG），
-不是早期文档写的 15 张。字段清单以 `docs/06` 和 `backend/app/models/` 为准。
+**结论**：V1 实际 **14 张表**（12 个业务对象 + `extraction_logs` + `notification_channels`；2026-11-03 增 `chat_messages`），V2 已加第 15 张 `vector_chunks`（RAG）与第 16 张 `agent_runs`（可观测性）。
+字段清单以 `docs/06` 和 `backend/app/models/` 为准。
 
 **理由**：这三张表 V1 一行数据都不会写；建了只会让迁移、RLS、备份多三份维护成本。
+2026-11-05 把 `agent_runs` 提前，是因为 Harness 上线后"这句话为什么答成这样"只能翻日志，而 `agent_runs`
+不引入新依赖、不改交互、不需要用户拍板；`temperature_snapshots` 仍卡在五维定义这个产品口径上。
 
 ### 19.4 真正的风险不是"过度"，是"组件多"
 
@@ -1362,7 +1364,7 @@ Python 从 Postgres 读
 | 助理入口 | `/assistant` iframe 嵌 dsh Web UI，桌面侧栏 + 设置页 | **主界面一级菜单**（桌面侧栏 + 手机底部 tab） |
 | 前端实现 | 不自研 | **自研对话 UI**：气泡、打字中、重试、附图、动作卡片、历史 |
 | 对话能力 | Harness 提供 | 主服务 `services/conversation.py`，复用 `VisionClient` 主备通道 |
-| 写操作 | 无（只读） | **白名单 3 种**：`create_todo` / `create_event` / `add_fact`（只落 pending） |
+| 写操作 | 无（只读） | **白名单 3 种**：`create_todo` / `create_event` / `add_fact`（只落 pending）<br>（2026-11-05 起扩到 4 种：+ `create_ledger` 记往来，见 v3.2） |
 | Harness 侧车 | 必需（否则助理不可用） | **可选、默认不启**，前端零依赖；保留给将来的 agent 实验 |
 | 会话存储 | Harness 的存储 | **Postgres 新表 `chat_messages`**（RLS 同其它业务表） |
 
@@ -1443,6 +1445,20 @@ Python 从 Postgres 读
 | 降级 | 没配 `DASHSCOPE_API_KEY` 时切片照写、`embedding` 为 NULL，功能不消失只是变弱；配上 key 跑 `scripts/reindex.py` 补齐 |
 | 不引新依赖 | 自己写了一个 `VectorType`（bind 成 `'[..]'` 文本），不为一个字段引 `pgvector` 这个 Python 包 |
 
+**写操作幂等（2026-11-05 补，`docs/37` T4）**：`services/idempotency.py` 用进程内
+10 分钟窗口缓存「用户 + 原话 + 动作 + 参数」→ 成功结果，重发不重复落库；
+失败不缓存（用户改一句话就能重试）。**这是单进程方案**：V1 只跑一个 uvicorn worker，
+够用；若将来开多 worker / 多机，必须换成共享存储（Postgres 表或 Redis），
+否则同一用户落到不同进程会各建一条。Harness 工具路径拿不到用户原话，
+键退化为「用户 + 动作 + 参数」。
+
+**动态上下文与调用预算（2026-11-05 补，`docs/37` F4/F6）**：
+`build_snapshot(focus_text=...)` 按本轮原话点名的人只给这些人多加载事实/标签
+（5 条上限），没点名的只留名字；一个都没点名时退回全量，避免泛问被掏空。
+`vision.converse` 对主服务**原生 / 降级**对话加 `max_tokens=800` 与整轮 20 秒预算
+（含两次 JSON 重试、主备切换、纯文本兜底），超时直接给人话 + 空动作。
+Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SSE 流式管）。
+
 **已知遗留**：`dsh` 会话文件会落在 `~/.dsh/sessions`，我们没有清理策略（只影响磁盘，不影响数据正确性）。
 
 ---
@@ -1503,6 +1519,7 @@ Python 从 Postgres 读
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-11-05 | v3.2 | **零输入批次**：① 新增 §19.3 的 `agent_runs`（迁移 0009，RLS 与其它业务表一致），表数 15 → **16**；② §4 无变化（可观测性是内部设施，不是用户功能）；③ 补 `RAG_ENABLED` 配置口径、`keeper_create_ledger` 写工具、写操作幂等键 / 人名模糊 / 调用预算；④ 头部版本从滞后的 v2.6 对齐到本条。未动 `temperature_snapshots`（五维口径待拍板）。 |
 | 2026-11-04 | v3.1 | **V2 首批落地**：① 新增 19.7.12——编排从 `headless` 一轮一进程换成**常驻 sdk 进程**（26s 冷启动只付一次，第 2 轮起 0.74s；一个用户一个进程 + 登录预热 + 闲置回收）；② RAG 上线：`vector_chunks`（迁移 0008）+ `keeper_search` + 无 key 降级关键词；③ §4 RAG 行转「✅ 上线」；④ 表数 14 → 15 |
 | 2026-11-03 | v3.0 | **V2 开工**：① §4 新增「助理编排 = Harness」与「RAG 检索」两行；② 新增 19.7.11（Harness 回归编排层：headless 子进程 + 用户级令牌 + 写工具白名单 + 工具调用可视化 + 冷启动实测 28–36s 与换常驻 SDK 的计划）；③ §19.3 `vector_chunks` 转「V2 进行中」、`agent_runs` 排到第二批 |
 | 2026-11-03 | v2.9 | 管理后台口径（D7-A）：§4「管理」从「owner 账号列表 + 建号/禁用/重置密码」改为「独立管理后台：概览 + 账号 + 行为量 + 系统」；新增 `/api/admin/overview`（只出数量、不出内容，不为 RLS 加旁路） |

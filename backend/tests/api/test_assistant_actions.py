@@ -8,6 +8,8 @@
 """
 
 from collections.abc import Iterator
+from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
@@ -16,7 +18,9 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.models.fact import Fact
+from app.models.ledger import Ledger
 from app.models.todo import Todo
+from app.services import idempotency
 from app.services.person import create_person
 from tests.conftest import Account, rls_session
 
@@ -153,3 +157,210 @@ async def test_person_from_other_account_is_not_visible(
 
     assert response.status_code == 200
     assert response.json()["data"]["ok"] is False
+
+
+# ── create_ledger（2026-11-05 补 A3 的第 4 个写工具）──────────
+
+
+async def test_create_ledger(client: httpx.AsyncClient, assistant_as: Account) -> None:
+    """口述收付款能进往来页：认出人 + 金额正 + 类型合法才落库。"""
+    await _person(assistant_as, "王姐")
+
+    response = await client.post(
+        "/api/assistant/actions",
+        json={
+            "type": "create_ledger",
+            "person": "王姐",
+            "direction": "in",
+            "amount": 500,
+            "kind": "order",
+            "occurred_on": "2026-11-05",
+            "note": "定金",
+        },
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["ok"] is True
+    assert "王姐" in data["summary"]
+    async with rls_session(assistant_as.id) as session:
+        rows = list((await session.execute(select(Ledger))).scalars().all())
+    assert len(rows) == 1
+    assert rows[0].direction == "in"
+    assert rows[0].amount == Decimal("500")
+    assert rows[0].kind == "order"
+    assert rows[0].note == "定金"
+
+
+async def test_create_ledger_unknown_person_does_not_write(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """认不出人就不记账——账本里绝不能出现挂在空气上的一笔钱。"""
+    response = await client.post(
+        "/api/assistant/actions",
+        json={
+            "type": "create_ledger",
+            "person": "查无此人",
+            "direction": "in",
+            "amount": 500,
+            "kind": "order",
+        },
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["ok"] is False
+    assert data["reason"]
+    async with rls_session(assistant_as.id) as session:
+        assert list((await session.execute(select(Ledger))).scalars().all()) == []
+
+
+@pytest.mark.parametrize("bad_amount", [0, -5, "看不懂"])
+async def test_create_ledger_rejects_bad_amount(
+    client: httpx.AsyncClient, assistant_as: Account, bad_amount: object
+) -> None:
+    """金额非正或解析不出来 → ok=false + 原因，不落库。"""
+    await _person(assistant_as, "王姐")
+
+    response = await client.post(
+        "/api/assistant/actions",
+        json={
+            "type": "create_ledger",
+            "person": "王姐",
+            "direction": "in",
+            "amount": bad_amount,
+            "kind": "order",
+        },
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["ok"] is False
+    assert data["reason"]
+    async with rls_session(assistant_as.id) as session:
+        assert list((await session.execute(select(Ledger))).scalars().all()) == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("direction", "sideways"), ("kind", "不明类型"), ("direction", "")],
+)
+async def test_create_ledger_rejects_bad_direction_or_kind(
+    client: httpx.AsyncClient, assistant_as: Account, field: str, value: str
+) -> None:
+    """方向 / 类型不在白名单 → ok=false + 原因，不落库。"""
+    await _person(assistant_as, "王姐")
+    payload: dict[str, object] = {
+        "type": "create_ledger",
+        "person": "王姐",
+        "direction": "in",
+        "amount": 500,
+        "kind": "order",
+    }
+    payload[field] = value
+
+    response = await client.post("/api/assistant/actions", json=payload, headers=_headers())
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["ok"] is False
+    assert data["reason"]
+    async with rls_session(assistant_as.id) as session:
+        assert list((await session.execute(select(Ledger))).scalars().all()) == []
+
+
+# ── 幂等 / 人名模糊（docs/37 T2/T4/T5，2026-11-05）──────────
+
+
+async def _action(client: httpx.AsyncClient, payload: dict[str, Any]) -> dict[str, Any]:
+    response = await client.post("/api/assistant/actions", json=payload, headers=_headers())
+    assert response.status_code == 200
+    return response.json()["data"]
+
+
+async def test_repeated_action_is_idempotent(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """同一句话手抖重发：只落一条，第二次明确说"未重复创建"。"""
+    await _person(assistant_as, "王姐")
+    payload = {"type": "create_todo", "title": "寄样品", "person": "王姐"}
+
+    first = await _action(client, payload)
+    second = await _action(client, payload)
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert "未重复创建" in second["summary"]
+    async with rls_session(assistant_as.id) as session:
+        assert len(list((await session.execute(select(Todo))).scalars().all())) == 1
+
+
+async def test_failed_action_is_not_cached(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """失败不进缓存：用户把人建好后，原样重发要能成功。"""
+    payload = {"type": "create_todo", "title": "寄样品", "person": "王姐"}
+
+    failed = await _action(client, payload)
+    assert failed["ok"] is False
+    assert failed["reason"]
+
+    await _person(assistant_as, "王姐")
+    retried = await _action(client, payload)
+    assert retried["ok"] is True
+    async with rls_session(assistant_as.id) as session:
+        assert len(list((await session.execute(select(Todo))).scalars().all())) == 1
+
+
+async def test_different_args_are_not_deduplicated(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """参数不同就是两件事，不能被幂等误拦。"""
+    await _person(assistant_as, "王姐")
+    await _action(client, {"type": "create_todo", "title": "寄样品", "person": "王姐"})
+    await _action(client, {"type": "create_todo", "title": "寄合同", "person": "王姐"})
+    async with rls_session(assistant_as.id) as session:
+        assert len(list((await session.execute(select(Todo))).scalars().all())) == 2
+
+
+async def test_idempotency_window_expires(
+    client: httpx.AsyncClient, assistant_as: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """窗口过了就当新请求：10 分钟是上限，不是永久去重。"""
+    await _person(assistant_as, "王姐")
+    monkeypatch.setattr(idempotency, "_WINDOW_S", 0.0)
+    payload = {"type": "create_todo", "title": "寄样品", "person": "王姐"}
+    await _action(client, payload)
+    await _action(client, payload)
+    async with rls_session(assistant_as.id) as session:
+        assert len(list((await session.execute(select(Todo))).scalars().all())) == 2
+
+
+async def test_fuzzy_person_unique_match(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """用户写简称"王姐"，库里是"王姐（抖音）"——唯一命中就认出来。"""
+    await _person(assistant_as, "王姐（抖音）")
+    data = await _action(client, {"type": "create_todo", "title": "寄样品", "person": "王姐"})
+    assert data["ok"] is True
+    async with rls_session(assistant_as.id) as session:
+        todos = list((await session.execute(select(Todo))).scalars().all())
+    assert len(todos) == 1
+    assert todos[0].person_id is not None
+
+
+async def test_ambiguous_person_returns_candidates(
+    client: httpx.AsyncClient, assistant_as: Account
+) -> None:
+    """模糊命中多个人不替用户猜，reason 把候选摆出来让他改一句。"""
+    await _person(assistant_as, "王姐（抖音）")
+    await _person(assistant_as, "王姐（快手）")
+    data = await _action(client, {"type": "create_todo", "title": "寄样品", "person": "王姐"})
+    assert data["ok"] is False
+    assert "王姐（抖音）" in data["reason"]
+    assert "王姐（快手）" in data["reason"]
+    async with rls_session(assistant_as.id) as session:
+        assert list((await session.execute(select(Todo))).scalars().all()) == []

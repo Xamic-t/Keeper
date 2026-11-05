@@ -8,7 +8,7 @@
 
 四条设计约束：
   ① **模型不许直接改档案**：`add_fact` 只落 `pending`，用户在确认页点过才算数
-  ② **动作走白名单**：只允许建待办 / 建事件 / 记事实，删改一律不做；
+  ② **动作走白名单**：只允许建待办 / 建事件 / 记事实 / 记往来，删改一律不做；
      一轮最多 3 个（`MAX_ACTIONS_PER_TURN`），防"一口气建 20 条"
   ③ **上下文用快照 + 最近 N 轮**，不做全量历史：20 人规模够用，也不会把 token 烧光
   ④ **模型失败要可重试**：用户消息先落库再调模型，失败时那条消息还在，
@@ -19,6 +19,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,9 @@ from app.models.person import Person
 from app.models.todo import Todo
 from app.services import event as event_service
 from app.services import extract as extract_service
+from app.services import idempotency
 from app.services import ingest as ingest_service
+from app.services import ledger as ledger_service
 from app.services import todo as todo_service
 from app.services.ingest import UploadItem
 from app.services.vision import vision
@@ -58,8 +61,11 @@ SNAPSHOT_LIMIT = 20
 # 给多了 prompt 会膨胀（20 人 × 10 条），给少了模型只会说"没记着"——3 条是甜点。
 FACTS_PER_PERSON = 3
 TAGS_PER_PERSON = 3
+# 本轮点名的人多给这些（docs/37 F4）；没点名的人只留名字
+FOCUS_FACTS_PER_PERSON = 5
+FOCUS_TAGS_PER_PERSON = 5
 
-ALLOWED_ACTIONS = {"create_todo", "create_event", "add_fact"}
+ALLOWED_ACTIONS = {"create_todo", "create_event", "add_fact", "create_ledger"}
 
 # 纯应答词。用户只回了这些，说明他在确认/让我们继续，**不是在提新要求**。
 # 模型有时会顺着上一轮的历史再执行一遍动作（实测"嗯"会重复建待办），
@@ -121,50 +127,77 @@ class TurnResult:
 # ── 上下文快照 ────────────────────────────────────────────
 
 
-async def _facts_by_person(session: AsyncSession) -> dict[int, list[str]]:
-    """每个已确认事实的短句，按人分组，每人最多 FACTS_PER_PERSON 条。
+async def _facts_by_person(
+    session: AsyncSession,
+    focused_ids: set[int] | None = None,
+    limit: int = FACTS_PER_PERSON,
+) -> dict[int, list[str]]:
+    """每个已确认事实的短句，按人分组，每人最多 `limit` 条。
 
+    `focused_ids` 不为 None 时只查这些人（本轮点名的）；空集合直接返回空，
+    谁都不点名就由调用方决定要不要退回全量。
     为什么不带 evidence：模型的回答里引用出处靠不住（容易编），
     而事实本身是用户点过确认的。要看出处回档案页看。
     """
-    rows = (
-        await session.execute(
-            select(Fact.person_id, Fact.content)
-            .where(Fact.status == "confirmed")
-            .order_by(Fact.person_id, Fact.weight.desc(), Fact.created_at.desc())
-        )
-    ).all()
+    if focused_ids is not None and not focused_ids:
+        return {}
+    stmt = (
+        select(Fact.person_id, Fact.content)
+        .where(Fact.status == "confirmed")
+        .order_by(Fact.person_id, Fact.weight.desc(), Fact.created_at.desc())
+    )
+    if focused_ids is not None:
+        stmt = stmt.where(Fact.person_id.in_(focused_ids))
+    rows = (await session.execute(stmt)).all()
 
     grouped: dict[int, list[str]] = {}
     for person_id, content in rows:
         bucket = grouped.setdefault(person_id, [])
-        if len(bucket) < FACTS_PER_PERSON:
+        if len(bucket) < limit:
             bucket.append(str(content)[:60])
     return grouped
 
 
-async def _tags_by_person(session: AsyncSession) -> dict[int, list[str]]:
-    """标签按 "key:value" 给人看，每人最多 TAGS_PER_PERSON 个。"""
-    rows = (
-        await session.execute(select(Tag.person_id, Tag.key, Tag.value).order_by(Tag.person_id))
-    ).all()
+async def _tags_by_person(
+    session: AsyncSession,
+    focused_ids: set[int] | None = None,
+    limit: int = TAGS_PER_PERSON,
+) -> dict[int, list[str]]:
+    """标签按 "key:value" 给人看，每人最多 `limit` 个。"""
+    if focused_ids is not None and not focused_ids:
+        return {}
+    stmt = select(Tag.person_id, Tag.key, Tag.value).order_by(Tag.person_id)
+    if focused_ids is not None:
+        stmt = stmt.where(Tag.person_id.in_(focused_ids))
+    rows = (await session.execute(stmt)).all()
 
     grouped: dict[int, list[str]] = {}
     for person_id, key, value in rows:
         bucket = grouped.setdefault(person_id, [])
-        if len(bucket) < TAGS_PER_PERSON:
+        if len(bucket) < limit:
             bucket.append(f"{key}:{value}")
     return grouped
 
 
-async def build_snapshot(session: AsyncSession) -> dict[str, Any]:
-    """给模型看的最小上下文。
+def _focused_person_ids(persons: list[Person], text: str) -> set[int]:
+    """本轮原话里点名了谁：昵称或任一别名出现在文本里就算（docs/37 F4）。"""
+    cleaned = text or ""
+    if not cleaned:
+        return set()
+    focused: set[int] = set()
+    for person in persons:
+        names = [person.nickname, *(str(item) for item in (person.aliases or []))]
+        if any(name and name in cleaned for name in names) and person.id is not None:
+            focused.add(person.id)
+    return focused
 
-    故意**不带**事实原文：事实可能几十条，塞进去既费 token 又容易让模型拿旧信息
-    瞎答。要具体某人的事实，让模型用 `ask` 的方式不行——V1 就是靠这份快照答。
-    所以这里给的是"人名 + 别名 + 未来 7 天的日子 + 今天该做的待办"。
-    用户问某个人具体喜好时，模型只能说"我这儿没记着"——这是刻意的：
-    宁可说不知道，也不要把 20 个人的几十条事实全塞进上下文让它自由发挥。
+
+async def build_snapshot(session: AsyncSession, *, focus_text: str = "") -> dict[str, Any]:
+    """给模型看的最小上下文：人名 + 别名 + 未来 7 天的日子 + 今天该做的待办。
+
+    **动态上下文（docs/37 F4）**：本轮原话点名了谁，就只给谁多加载事实/标签
+    （上限 FOCUS_*），没点名的人只留名字 —— 更准，也更省 token。
+    一个都没点名（泛问"大家最近怎么样"）时退回全量：那种问题不该被掏空上下文。
     """
     today = local_today()
 
@@ -203,8 +236,14 @@ async def build_snapshot(session: AsyncSession) -> dict[str, Any]:
     )
 
     person_names = {person.id: person.nickname for person in persons}
-    facts_by_person = await _facts_by_person(session)
-    tags_by_person = await _tags_by_person(session)
+    focused_ids = _focused_person_ids(persons, focus_text)
+    focused = focused_ids or None  # 没点名 → 保持全量，不裁剪
+    facts_by_person = await _facts_by_person(
+        session, focused, limit=FOCUS_FACTS_PER_PERSON if focused else FACTS_PER_PERSON
+    )
+    tags_by_person = await _tags_by_person(
+        session, focused, limit=FOCUS_TAGS_PER_PERSON if focused else TAGS_PER_PERSON
+    )
 
     return {
         "今天": today.isoformat(),
@@ -274,7 +313,11 @@ def build_messages(
 
 
 async def _resolve_person(session: AsyncSession, name: str | None) -> Person | None:
-    """按昵称/别名找一个人。找不到返回 None（调用方决定是报错还是忽略）。"""
+    """按昵称/别名找一个人：精确 → 别名包含 → LIKE 模糊（**唯一命中**才算）。
+
+    docs/37 T2：用户常写简称（"王姐"），库里可能是"王姐（抖音）"。
+    模糊命中多个时不替用户猜，返回 None，由 `_unknown_person_reason` 把候选摆出来。
+    """
     if not name:
         return None
     cleaned = name.strip()
@@ -289,7 +332,55 @@ async def _resolve_person(session: AsyncSession, name: str | None) -> Person | N
     person = (
         await session.execute(select(Person).where(Person.aliases.contains([cleaned])))
     ).scalar_one_or_none()
-    return person
+    if person is not None:
+        return person
+    # contains(autoescape=True) 自己转义 % / _，模型给的名字带通配符也安全。
+    # 只取 2 条：够判断"是不是唯一"，不用把全表拉回来。
+    matches = list(
+        (
+            await session.execute(
+                select(Person).where(Person.nickname.contains(cleaned, autoescape=True)).limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _person_candidates(
+    session: AsyncSession, name: str | None, limit: int = 3
+) -> list[str]:
+    """和输入沾边的人名，给失败 reason 用（docs/37 T5）。"""
+    if not name:
+        return []
+    cleaned = name.strip()
+    if not cleaned:
+        return []
+    rows = list(
+        (
+            await session.execute(
+                select(Person.nickname)
+                .where(Person.nickname.contains(cleaned, autoescape=True))
+                .order_by(Person.nickname)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [str(row) for row in rows]
+
+
+async def _unknown_person_reason(session: AsyncSession, name: str | None) -> str:
+    """把"没认出人"写成一句能行动的话：带上候选，用户改一句就能重试。"""
+    wanted = (name or "").strip()
+    candidates = await _person_candidates(session, wanted)
+    if candidates:
+        return f"没认出「{wanted}」，是不是：{'、'.join(candidates)}？确认一下再记"
+    if not wanted:
+        return "没说是谁，先确认是哪个人"
+    return f"没认出「{wanted}」，先确认是哪个人"
 
 
 def _parse_date(value: Any) -> date | None:
@@ -318,7 +409,7 @@ async def _create_todo(
             "create_todo",
             False,
             "建待办失败",
-            reason=f"没认出「{wanted}」，先确认是哪个人",
+            reason=await _unknown_person_reason(session, wanted),
         )
     due_on = _parse_date(payload.get("due_on"))
     todo = await todo_service.create_todo(
@@ -361,7 +452,12 @@ async def _create_event(
     person = await _resolve_person(session, payload.get("person"))
     if person is None and event_type in {"birthday", "payment_due"}:
         # 生日/结款必须挂在人身上，否则日历上就是一条"某人的生日"但不知道是谁
-        return ActionResult("create_event", False, "建事件失败", reason="没认出是哪个人")
+        return ActionResult(
+            "create_event",
+            False,
+            "建事件失败",
+            reason=await _unknown_person_reason(session, payload.get("person")),
+        )
 
     event = await event_service.create_event(
         session,
@@ -395,7 +491,12 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
 
     person = await _resolve_person(session, payload.get("person"))
     if person is None:
-        return ActionResult("add_fact", False, "记事实失败", reason="没认出是哪个人")
+        return ActionResult(
+            "add_fact",
+            False,
+            "记事实失败",
+            reason=await _unknown_person_reason(session, payload.get("person")),
+        )
 
     fact = Fact(
         user_id=user_id,
@@ -416,13 +517,89 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
     )
 
 
+async def _create_ledger(
+    session: AsyncSession, user_id: int, payload: dict[str, Any]
+) -> ActionResult:
+    """记一笔往来（V2 清单 A3 的第 4 个写工具，2026-11-05 补齐）。
+
+    和 `_create_todo` 同一条纪律：**认不出人、金额/方向/类型不对，一律不建**，
+    返回 ok=false + 人话原因，让模型反问用户。
+    校验自己做完后才调 `ledger_service.create_ledger`——它内部会抛 AppError，
+    那样会被侧车当成"工具调用失败"，用户就看不到"金额不对"这种能改的提示了。
+    """
+    person = await _resolve_person(session, payload.get("person"))
+    wanted = str(payload.get("person") or "").strip()
+    if person is None:
+        return ActionResult(
+            "create_ledger",
+            False,
+            "记往来失败",
+            reason=await _unknown_person_reason(session, wanted),
+        )
+
+    direction = str(payload.get("direction") or "").strip()
+    if direction not in {"in", "out"}:
+        return ActionResult(
+            "create_ledger",
+            False,
+            "记往来失败",
+            reason="方向只能是 in（对方给我）/ out（我给对方）",
+        )
+
+    kind = str(payload.get("kind") or "").strip()
+    if kind not in ledger_service.LEDGER_KINDS:
+        return ActionResult(
+            "create_ledger",
+            False,
+            "记往来失败",
+            reason=f"不支持的往来类型 {kind or '（没填）'}",
+        )
+
+    try:
+        amount = Decimal(str(payload.get("amount") or "").strip())
+    except (InvalidOperation, ValueError):
+        return ActionResult("create_ledger", False, "记往来失败", reason="金额看不懂")
+    if amount <= 0:
+        return ActionResult("create_ledger", False, "记往来失败", reason="金额必须大于 0")
+
+    occurred_on = _parse_date(payload.get("occurred_on")) or local_today()
+    note = str(payload.get("note") or "").strip()[:200] or None
+
+    # 结款日不开放给模型：那是要在往来页确认的事，让它猜只会写出错的日历事件
+    ledger = await ledger_service.create_ledger(
+        session,
+        user_id,
+        person_id=int(person.id),
+        direction=direction,
+        kind=kind,
+        amount=amount,
+        occurred_at=occurred_on,
+        note=note,
+    )
+    arrow = "收" if direction == "in" else "给"
+    return ActionResult(
+        "create_ledger",
+        True,
+        f"记下了：{arrow}{person.nickname} {amount} 元 · {kind} · {occurred_on.isoformat()}",
+        ref_id=ledger.id,
+    )
+
+
 async def execute_actions(
-    session: AsyncSession, user_id: int, actions: list[Any]
+    session: AsyncSession,
+    user_id: int,
+    actions: list[Any],
+    *,
+    idempotency_text: str = "",
 ) -> tuple[list[ActionResult], list[dict[str, Any]]]:
     """执行模型给的动作。返回 (结果, 被拒绝的动作原文)。
 
     单个动作失败不影响其它动作：模型可能一口气给 3 个，其中一个认不出人，
     另外两个该成还得成。
+
+    `idempotency_text` 是这一轮的用户原话（docs/37 T4）。原生对话有，
+    Harness 工具路径没有（走 `run_single_action`，留空），键退化为
+    「用户 + 动作 + 参数」。只缓存成功的动作：失败要留给用户改一句话重试。
     """
     results: list[ActionResult] = []
     rejected: list[dict[str, Any]] = []
@@ -436,14 +613,27 @@ async def execute_actions(
             logger.warning("assistant rejected action type=%s", action_type)
             continue
 
+        key = idempotency.make_key(user_id, idempotency_text, action_type, raw)
+        cached = idempotency.get(key)
+        if cached is not None:
+            # 命中：把第一次的结果原样还回去，但点明"没重复建"，
+            # 否则用户会以为这句话没被听见、又发一遍。
+            cached["summary"] = f"{cached['summary']}（10 分钟内已记过，未重复创建）"
+            results.append(ActionResult(**cached))
+            logger.info("assistant idempotent hit user_id=%s type=%s", user_id, action_type)
+            continue
+
         handler = {
             "create_todo": _create_todo,
             "create_event": _create_event,
             "add_fact": _add_fact,
+            "create_ledger": _create_ledger,
         }[action_type]
         result = await handler(session, user_id, raw)
         results.append(result)
-        if not result.ok:
+        if result.ok:
+            idempotency.put(key, result.as_dict())
+        else:
             rejected.append(raw)
 
     return results, rejected
@@ -457,8 +647,13 @@ async def run_single_action(
     为什么不直接让 API 调 `execute_actions`：架构规定 api 层不许碰事务
     （`tests/test_architecture.py::test_api_does_not_access_database`）。
     这里既执行又提交，API 只负责把结果转成响应。
+
+    侧车只有工具参数、没有用户原话，所以 `idempotency_text` 留空：
+    幂等键退化成「用户 + 动作 + 参数」，见 `services/idempotency.py`。
     """
-    results, _rejected = await execute_actions(session, user_id, [payload])
+    results, _rejected = await execute_actions(
+        session, user_id, [payload], idempotency_text=""
+    )
     if not results:
         raise AppError(
             ErrorCode.INVALID_STATE,
@@ -540,7 +735,7 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
     if user_message is None or user_message.role != "user":
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条消息，重新发一条吧", status_code=404)
 
-    snapshot = await build_snapshot(session)
+    snapshot = await build_snapshot(session, focus_text=user_message.content or "")
     history = [item for item in await _history(session) if item.id != user_message.id]
     messages = build_messages(render_prompt(snapshot), history, user_message.content or "")
 
@@ -568,7 +763,9 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
     actions = raw_actions if isinstance(raw_actions, list) else []
     if is_acknowledgement(user_message.content or ""):
         actions = []
-    results, _rejected = await execute_actions(session, user_id, actions)
+    results, _rejected = await execute_actions(
+        session, user_id, actions, idempotency_text=user_message.content or ""
+    )
 
     assistant_message = ChatMessage(
         user_id=user_id,
@@ -625,7 +822,7 @@ async def run_turn(
     session.add(user_message)
     await session.commit()
 
-    snapshot = await build_snapshot(session)
+    snapshot = await build_snapshot(session, focus_text=user_text)
     history = await _history(session)
     # _history 已经把刚落的这条捞进来，拼 messages 时别重复加
     history = [item for item in history if item.id != user_message.id]
@@ -660,7 +857,9 @@ async def run_turn(
         if actions:
             logger.warning("assistant dropped actions on acknowledgement user_id=%s", user_id)
         actions = []
-    results, _rejected = await execute_actions(session, user_id, actions)
+    results, _rejected = await execute_actions(
+        session, user_id, actions, idempotency_text=cleaned
+    )
 
     assistant_message = ChatMessage(
         user_id=user_id,
