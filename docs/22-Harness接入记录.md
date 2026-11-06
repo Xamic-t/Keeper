@@ -1,5 +1,20 @@
-# 22 · Harness 接入记录（W16）
+# 22 · Harness 接入记录（W16，**初版形态，认证与拓扑已被推翻**）
 
+> ⚠️ **历史快照，不是现状说明书**（2026-11-06 标注）。
+> 本文记录的 W16 初版是：独立侧车容器 + `dsh web` / `dsh headless` + 3080 Web UI +
+> 静态 `ASSISTANT_TOKEN` / `ASSISTANT_USERNAME` + **5 个只读接口、没有写接口**。
+> 这些**全部已被 V2 推翻**（`docs/40` H1 把静态 token 路径判定为越权并删除）。
+> 现状：主服务按用户孵化 `dsh --profile sdk` 常驻 stdio 子进程，用户级签名令牌
+> `v1.<uid>.<exp>.<hmac32>`，6 读 + 4 写。见 `ARCHITECTURE` 19.7.12、`docs/07`。
+>
+> **已作废的具体段落**：2.1 的认证段与「没有写接口」断言、2.2 的 `run.sh` /
+> `.env` / compose `assistant` profile、第五节「想用 Web UI 的话」两条启动命令、
+> 第六节改动清单里的 `assistant_token` / `assistant_username`。
+>
+> **仍成立、保留价值的部分**：第三节两个配置格式坑（`insert` 列表不能带顶层 `id`、
+> `pnpm` 装不上要用 `npm`，以及 `--dump-config` 自查命令）、第四节实跑结果
+> （模型自己调工具查库、如实说「王姐档案是空的」）——这两处是排障与演示素材。
+>
 > **来源**：`HANDOFF2` W16 / `docs/16-Harness接入方案.md` / `docs/ARCHITECTURE.md` 19.7
 > **格式**：照 `docs/17` 的「现象 → 根因 → 修复 → 验证」。
 > **时间**：2026-11-02
