@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { NButton, NCard, NInput, useDialog } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { RawInputOut } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
+const dialog = useDialog()
 const items = ref<RawInputOut[]>([])
 const text = ref('')
 const uploading = ref(false)
+// 一句话投喂的提交中标志：防止连点产生重复 raw_input 与重复抽取
+const sendingText = ref(false)
 const message = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
 
 // 轮询：识别是后台跑的，界面不主动问就永远停在「识别中…」。
 // 上限 20 次 × 1.5s ≈ 30 秒：够跑完一张图，也不会因为接口异常一直打。
@@ -58,6 +63,10 @@ async function load() {
   items.value = await api.get<RawInputOut[]>('/raw-inputs', { limit: 20 })
 }
 
+function pickFiles() {
+  fileInput.value?.click()
+}
+
 async function uploadImages(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
@@ -85,6 +94,10 @@ async function uploadImages(event: Event) {
 
 async function sendText() {
   if (!text.value.trim()) return
+  // 没有任何 busy 守卫：请求期间按钮照样能点，连点两下就是两条 raw_input + 两次抽取。
+  // 「抽错比不抽更糟」，重复投喂直接把错误量翻倍（2026-12-07，R4-04）。
+  if (sendingText.value) return
+  sendingText.value = true
   try {
     await api.post('/ingest/text', { text: text.value.trim() })
     text.value = ''
@@ -93,6 +106,8 @@ async function sendText() {
     startPolling()
   } catch (err) {
     message.value = err instanceof Error ? err.message : '提交失败'
+  } finally {
+    sendingText.value = false
   }
 }
 
@@ -136,15 +151,22 @@ function canDismiss(item: RawInputOut) {
   return item.status === 'done' && item.person_id === null
 }
 
-async function dismiss(item: RawInputOut) {
-  if (!confirm('忽略这条材料？它下面待确认的内容会一起驳回。')) return
-  try {
-    await api.post(`/raw-inputs/${item.id}/dismiss`)
-    message.value = '已忽略'
-    await load()
-  } catch (err) {
-    message.value = err instanceof Error ? err.message : '没忽略掉'
-  }
+function dismiss(item: RawInputOut) {
+  dialog.warning({
+    title: '忽略材料',
+    content: '忽略这条材料？它下面待确认的内容会一起驳回。',
+    positiveText: '确认',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await api.post(`/raw-inputs/${item.id}/dismiss`)
+        message.value = '已忽略'
+        await load()
+      } catch (err) {
+        message.value = err instanceof Error ? err.message : '没忽略掉'
+      }
+    },
+  })
 }
 
 onMounted(async () => {
@@ -170,34 +192,45 @@ onUnmounted(stopPolling)
       @action="router.push({ name: 'chat' })"
     />
 
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">批量上传截图</h2>
       <p class="mb-3 text-xs text-ink-soft">
         一次最多 10 张，单张不超过 8MB，支持 jpg / png / webp。同一张图不会重复处理。
       </p>
-      <label class="btn btn-primary inline-flex">
+      <NButton type="primary" :loading="uploading" @click="pickFiles">
         {{ uploading ? '上传中…' : '选择图片' }}
-        <input
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          multiple
-          class="hidden"
-          :disabled="uploading"
-          @change="uploadImages"
-        />
-      </label>
-    </section>
+      </NButton>
+      <input
+        ref="fileInput"
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        class="hidden"
+        :disabled="uploading"
+        @change="uploadImages"
+      />
+    </NCard>
 
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">或者直接说一句话</h2>
-      <textarea
-        v-model="text"
-        class="input h-24 resize-none"
+      <NInput
+        v-model:value="text"
+        type="textarea"
+        :autosize="{ minRows: 4, maxRows: 8 }"
         placeholder="比如：今天王姐说她女儿模考进了前二十"
         maxlength="2000"
-      ></textarea>
-      <button class="btn btn-primary mt-3" @click="sendText">提交</button>
-    </section>
+        class="w-full"
+      />
+      <NButton
+        type="primary"
+        class="mt-3"
+        :loading="sendingText"
+        :disabled="sendingText"
+        @click="sendText"
+      >
+        提交
+      </NButton>
+    </NCard>
 
     <p v-if="message" class="mb-4 text-sm text-ink-soft">{{ message }}</p>
 
@@ -206,50 +239,56 @@ onUnmounted(stopPolling)
     </p>
 
     <ul v-if="items.length" class="mt-4 space-y-2">
-      <li v-for="item in items" :key="item.id" class="card flex items-center gap-3 px-3 py-3">
-        <!-- 截图直接给缩略图，点开看原图 -->
-        <a
-          v-if="thumbUrl(item)"
-          :href="thumbUrl(item)"
-          target="_blank"
-          class="block h-16 w-12 shrink-0 overflow-hidden rounded-md bg-bg-alt"
-        >
-          <img
-            :src="thumbUrl(item)"
-            alt=""
-            loading="lazy"
-            class="h-full w-full object-cover"
-          />
-        </a>
-        <div
-          v-else
-          class="flex h-16 w-12 shrink-0 items-center justify-center rounded-md bg-bg-alt text-lg text-ink-soft"
-        >
-          ✎
-        </div>
+      <li v-for="item in items" :key="item.id">
+        <NCard class="px-3 py-3" :content-style="{ padding: 0 }">
+          <div class="flex items-center gap-3">
+            <!-- 截图直接给缩略图，点开看原图 -->
+            <a
+              v-if="thumbUrl(item)"
+              :href="thumbUrl(item)"
+              target="_blank"
+              class="block h-16 w-12 shrink-0 overflow-hidden rounded-md bg-bg-alt"
+            >
+              <img
+                :src="thumbUrl(item)"
+                alt=""
+                loading="lazy"
+                class="h-full w-full object-cover"
+              />
+            </a>
+            <div
+              v-else
+              class="flex h-16 w-12 shrink-0 items-center justify-center rounded-md bg-bg-alt text-lg text-ink-soft"
+            >
+              ✎
+            </div>
 
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-sm">{{ displayName(item) }}</div>
-          <div class="mt-0.5 text-xs text-ink-soft">{{ formatTime(item.created_at) }}</div>
-          <div v-if="statusHint(item)" class="mt-1 text-xs text-warn">{{ statusHint(item) }}</div>
-        </div>
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-sm">{{ displayName(item) }}</div>
+              <div class="mt-0.5 text-xs text-ink-soft">{{ formatTime(item.created_at) }}</div>
+              <div v-if="statusHint(item)" class="mt-1 text-xs text-warn">{{ statusHint(item) }}</div>
+            </div>
 
-        <a
-          v-if="thumbUrl(item)"
-          :href="thumbUrl(item)"
-          target="_blank"
-          class="shrink-0 text-xs text-ink-soft hover:text-accent"
-        >
-          原图
-        </a>
+            <a
+              v-if="thumbUrl(item)"
+              :href="thumbUrl(item)"
+              target="_blank"
+              class="shrink-0 text-xs text-ink-soft hover:text-accent"
+            >
+              原图
+            </a>
 
-        <button
-          v-if="canDismiss(item)"
-          class="shrink-0 text-xs text-ink-soft hover:text-danger"
-          @click="dismiss(item)"
-        >
-          忽略
-        </button>
+            <NButton
+              v-if="canDismiss(item)"
+              quaternary
+              size="tiny"
+              class="shrink-0 text-xs text-ink-soft hover:text-danger"
+              @click="dismiss(item)"
+            >
+              忽略
+            </NButton>
+          </div>
+        </NCard>
       </li>
     </ul>
   </div>

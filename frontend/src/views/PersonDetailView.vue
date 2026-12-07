@@ -1,6 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDatePicker,
+  NInput,
+  NSelect,
+  NSlider,
+  NSpin,
+  NTag,
+  NTimeline,
+  NTimelineItem,
+  useDialog,
+} from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { FactOut, LedgerOut, PersonDetail } from '@/api/types'
@@ -19,6 +33,7 @@ interface TimelineItem {
 
 const route = useRoute()
 const router = useRouter()
+const dialog = useDialog()
 
 const personId = Number(route.params.id)
 const detail = ref<PersonDetail | null>(null)
@@ -121,6 +136,30 @@ function pad(n: number) {
   return String(n).padStart(2, '0')
 }
 
+/** NDatePicker 用时间戳受控，桥接回 YYYY-MM-DD 字符串（本地时间，不用 toISOString）。 */
+function localDay(value: number) {
+  const at = new Date(value)
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+}
+
+/** 关系生日 / 往来日期：值格式 YYYY-MM-DD 不变，只把 NDatePicker 的时间戳桥接回来。 */
+const birthdaySolarModel = computed<number | null>({
+  get: () =>
+    relationForm.birthday_solar
+      ? new Date(`${relationForm.birthday_solar}T00:00:00`).getTime()
+      : null,
+  set: (value) => {
+    relationForm.birthday_solar = value === null ? '' : localDay(value)
+  },
+})
+const occurredAtModel = computed<number | null>({
+  get: () =>
+    ledgerForm.occurred_at ? new Date(`${ledgerForm.occurred_at}T00:00:00`).getTime() : null,
+  set: (value) => {
+    ledgerForm.occurred_at = value === null ? '' : localDay(value)
+  },
+})
+
 /** 时间线上的一格：能到分钟就显示分钟，只有日期的就只显示日期 */
 function formatAt(item: TimelineItem) {
   const at = new Date(item.at)
@@ -155,6 +194,11 @@ function kindLabel(kind: string) {
 
 function fail(err: unknown, fallback: string) {
   message.value = err instanceof Error ? err.message : fallback
+}
+
+/** NSlider 的 update:value 是 number | [number, number]，单值滑块只取 number。 */
+function onWeightChange(value: number | [number, number]) {
+  if (typeof value === 'number') factForm.weight = value
 }
 
 // ── 改基本信息 ──────────────────────────────────────────
@@ -210,10 +254,22 @@ async function saveRelation() {
         .map((item) => item.trim())
         .filter(Boolean),
     }
-    if (relationForm.birthday_solar) {
-      // 类型和值必须配套，后端有校验
-      body.birthday_type = 'solar'
-      body.birthday_solar = relationForm.birthday_solar
+    // 生日只在「改了」时才发，但清空也必须发。
+    // 原来写的是 `if (relationForm.birthday_solar)`：用户点叉清空后这段被整段跳过，
+    // 后端收不到任何东西，界面却提示「关系状态已更新」——刷新后生日还在，假成功
+    // （2026-12-07，R4-01）。
+    const originalBirthday = detail.value?.relationship.birthday_solar ?? ''
+    if (relationForm.birthday_solar !== originalBirthday) {
+      if (relationForm.birthday_solar) {
+        // 类型和值必须配套，后端有校验
+        body.birthday_type = 'solar'
+        body.birthday_solar = relationForm.birthday_solar
+      } else {
+        // 清空：三个字段一起清，别留下「类型没了但阴历生日还在」的半截状态
+        body.birthday_type = null
+        body.birthday_solar = null
+        body.birthday_lunar = null
+      }
     }
     await api.patch(`/persons/${personId}/relationship`, body)
     editingRelation.value = false
@@ -255,18 +311,25 @@ async function saveFact(id: number) {
   }
 }
 
-async function deleteFact(fact: FactOut) {
-  if (!confirm(`删掉这条事实？\n\n${fact.content}`)) return
-  saving.value = true
-  try {
-    await api.delete(`/facts/${fact.id}`)
-    message.value = '已删除'
-    await load()
-  } catch (err) {
-    fail(err, '没删掉')
-  } finally {
-    saving.value = false
-  }
+function deleteFact(fact: FactOut) {
+  dialog.warning({
+    title: '删除事实',
+    content: `删掉这条事实？\n\n${fact.content}`,
+    positiveText: '确认',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      saving.value = true
+      try {
+        await api.delete(`/facts/${fact.id}`)
+        message.value = '已删除'
+        await load()
+      } catch (err) {
+        fail(err, '没删掉')
+      } finally {
+        saving.value = false
+      }
+    },
+  })
 }
 
 // ── 往来 ────────────────────────────────────────────────
@@ -298,18 +361,25 @@ async function addLedger() {
   }
 }
 
-async function deleteLedger(item: LedgerOut) {
-  if (!confirm(`删掉这笔往来？${item.direction === 'in' ? '+' : '-'}${item.amount}`)) return
-  saving.value = true
-  try {
-    await api.delete(`/ledger/${item.id}`)
-    message.value = '已删除'
-    await load()
-  } catch (err) {
-    fail(err, '没删掉')
-  } finally {
-    saving.value = false
-  }
+function deleteLedger(item: LedgerOut) {
+  dialog.warning({
+    title: '删除往来',
+    content: `删掉这笔往来？${item.direction === 'in' ? '+' : '-'}${item.amount}`,
+    positiveText: '确认',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      saving.value = true
+      try {
+        await api.delete(`/ledger/${item.id}`)
+        message.value = '已删除'
+        await load()
+      } catch (err) {
+        fail(err, '没删掉')
+      } finally {
+        saving.value = false
+      }
+    },
+  })
 }
 
 // ── 其它 ────────────────────────────────────────────────
@@ -343,14 +413,21 @@ async function exportJson() {
   }
 }
 
-async function removePerson() {
-  if (!confirm('删掉这个人？相关数据会全部清除，且不可恢复。')) return
-  try {
-    await api.delete(`/persons/${personId}`)
-    router.push({ name: 'persons' })
-  } catch (err) {
-    fail(err, '没删掉')
-  }
+function removePerson() {
+  dialog.warning({
+    title: '删除这个人',
+    content: '删掉这个人？相关数据会全部清除，且不可恢复。',
+    positiveText: '确认',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await api.delete(`/persons/${personId}`)
+        router.push({ name: 'persons' })
+      } catch (err) {
+        fail(err, '没删掉')
+      }
+    },
+  })
 }
 
 onMounted(load)
@@ -359,73 +436,87 @@ onMounted(load)
 <template>
   <div class="mx-auto max-w-3xl">
     <!-- 返回：手机上原本没有任何回上层的入口 -->
-    <button
+    <NButton
+      quaternary
       class="mb-2 -ml-1 flex items-center gap-1 rounded-md px-1 py-1 text-sm text-ink-soft transition hover:text-ink"
       @click="goBack"
     >
       <span aria-hidden="true">←</span>
       <span>人</span>
-    </button>
+    </NButton>
 
-    <div v-if="loading" class="text-sm text-ink-soft">加载中…</div>
+    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+      <NSpin size="small" /> 加载中…
+    </div>
 
     <template v-else-if="detail">
       <div class="flex items-start justify-between gap-3">
         <PageHeader :title="detail.nickname" :subtitle="detail.relationship.roles.join(' / ')" />
-        <button class="btn btn-ghost shrink-0" @click="startEditInfo">编辑</button>
+        <NButton secondary class="shrink-0" @click="startEditInfo">编辑</NButton>
       </div>
 
-      <p v-if="message" class="mb-3 rounded-lg bg-bg-alt px-3 py-2 text-sm text-ink-soft">
+      <NAlert v-if="message" type="info" class="mb-3 rounded-lg bg-bg-alt px-3 py-2 text-sm text-ink-soft">
         {{ message }}
-      </p>
+      </NAlert>
 
       <!-- 改基本信息 -->
-      <section v-if="editingInfo" class="card mb-4 space-y-3 p-4">
+      <NCard v-if="editingInfo" class="mb-4 space-y-3 p-4" :content-style="{ padding: 0 }">
         <label class="block text-xs text-ink-soft">
           称呼
-          <input v-model="infoForm.nickname" class="input mt-1" maxlength="50" />
+          <NInput v-model:value="infoForm.nickname" class="mt-1" maxlength="50" />
         </label>
         <label class="block text-xs text-ink-soft">
           备注
-          <textarea
-            v-model="infoForm.note"
-            class="input mt-1 h-20 resize-none"
+          <NInput
+            v-model:value="infoForm.note"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+            class="mt-1"
             maxlength="2000"
             placeholder="怎么认识的、该注意什么"
-          ></textarea>
+          />
         </label>
         <div class="flex gap-2">
-          <button class="btn btn-primary" :disabled="saving" @click="saveInfo">保存</button>
-          <button class="btn btn-ghost" @click="editingInfo = false">取消</button>
+          <NButton type="primary" :disabled="saving" data-testid="info-save" @click="saveInfo">
+            保存
+          </NButton>
+          <NButton secondary @click="editingInfo = false">取消</NButton>
         </div>
-      </section>
+      </NCard>
 
       <!-- 综述 -->
-      <section class="card mb-4 p-4">
+      <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
         <div class="mb-2 flex items-center justify-between">
           <h2 class="text-sm font-medium text-ink-soft">人物综述</h2>
-          <button
+          <NButton
+            quaternary
+            size="tiny"
             class="text-sm text-accent hover:text-accent-deep"
             :disabled="rewriting"
             @click="rewriteSummary"
           >
             {{ rewriting ? '生成中…' : detail.summary_stale ? '重新生成' : '重写' }}
-          </button>
+          </NButton>
         </div>
         <p v-if="detail.summary" class="leading-relaxed">{{ detail.summary }}</p>
         <p v-else class="text-sm text-ink-soft">还没有综述。确认几条事实后就能生成。</p>
-      </section>
+      </NCard>
 
       <!-- 关键信息 -->
-      <section class="card mb-4 divide-y divide-border">
+      <NCard class="mb-4 divide-y divide-border" :content-style="{ padding: 0 }">
         <div class="flex items-center justify-between px-4 py-3 text-sm">
           <span class="text-ink-soft">阶段</span>
           <span class="flex items-center gap-2">
             {{ stageLabel }}
-            <span v-if="stageIsManual" class="tag">手动</span>
-            <button class="text-xs text-accent hover:text-accent-deep" @click="startEditRelation">
+            <NTag v-if="stageIsManual" size="small">手动</NTag>
+            <NButton
+              quaternary
+              size="tiny"
+              class="text-xs text-accent hover:text-accent-deep"
+              @click="startEditRelation"
+            >
               改
-            </button>
+            </NButton>
           </span>
         </div>
         <div class="flex items-center justify-between px-4 py-3 text-sm">
@@ -447,93 +538,83 @@ onMounted(load)
           <span class="text-ink-soft">已记住</span>
           <span>{{ detail.counts.facts }} 条事实 · {{ detail.counts.ledger }} 笔往来</span>
         </div>
-      </section>
+      </NCard>
 
       <!-- 改关系状态 -->
-      <section v-if="editingRelation" class="card mb-4 space-y-3 p-4">
+      <NCard v-if="editingRelation" class="mb-4 space-y-3 p-4" :content-style="{ padding: 0 }">
         <label class="block text-xs text-ink-soft">
           阶段
-          <select v-model="relationForm.stage" class="input mt-1">
-            <option v-for="item in STAGES" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </option>
-          </select>
+          <NSelect v-model:value="relationForm.stage" :options="STAGES" class="mt-1" />
         </label>
         <label class="block text-xs text-ink-soft">
           生日（公历，可留空）
-          <input v-model="relationForm.birthday_solar" type="date" class="input mt-1" />
+          <NDatePicker v-model:value="birthdaySolarModel" type="date" class="mt-1 w-full" />
         </label>
         <label class="block text-xs text-ink-soft">
           禁忌（用顿号或逗号分开）
-          <input
-            v-model="relationForm.taboo"
-            class="input mt-1"
+          <NInput
+            v-model:value="relationForm.taboo"
+            class="mt-1"
             placeholder="比如：别提体重、不吃辣"
           />
         </label>
         <div class="flex gap-2">
-          <button class="btn btn-primary" :disabled="saving" @click="saveRelation">保存</button>
-          <button class="btn btn-ghost" @click="editingRelation = false">取消</button>
+          <NButton type="primary" :disabled="saving" @click="saveRelation">保存</NButton>
+          <NButton secondary @click="editingRelation = false">取消</NButton>
         </div>
-      </section>
+      </NCard>
 
       <!-- 标签 -->
       <section v-if="detail.tags.length" class="mb-4 flex flex-wrap gap-1">
-        <span v-for="tag in detail.tags" :key="tag" class="tag">{{ tag }}</span>
+        <NTag v-for="tag in detail.tags" :key="tag" size="small">{{ tag }}</NTag>
       </section>
 
       <!-- 时间线 -->
       <section class="mb-6">
         <h2 class="mb-2 text-sm font-medium text-ink-soft">时间线</h2>
-        <div v-if="timeline.length" class="card">
-          <div
-            v-for="(item, index) in timeline"
-            :key="index"
-            class="flex gap-3 px-4 py-3"
-            :class="index > 0 ? 'border-t border-border' : ''"
-          >
-            <div class="w-24 shrink-0 pt-0.5 text-right">
+        <NCard v-if="timeline.length" :content-style="{ padding: 0 }">
+          <NTimeline class="p-4">
+            <NTimelineItem v-for="(item, index) in timeline" :key="index">
               <div class="text-xs tabular-nums text-ink-soft">{{ formatAt(item) }}</div>
               <div class="mt-0.5 text-[11px] text-ink-soft/60">{{ kindLabel(item.kind) }}</div>
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="text-sm leading-relaxed">{{ item.title }}</div>
+              <div class="mt-1 text-sm leading-relaxed">{{ item.title }}</div>
               <p v-if="item.detail" class="mt-1 text-xs text-ink-soft">{{ item.detail }}</p>
-            </div>
-          </div>
-        </div>
+            </NTimelineItem>
+          </NTimeline>
+        </NCard>
         <EmptyState v-else title="时间线还是空的" hint="确认几条事实后，这里按时间排出来" />
       </section>
 
       <!-- 事实 -->
       <section class="mb-6">
         <h2 class="mb-2 text-sm font-medium text-ink-soft">事实</h2>
-        <div v-if="facts.length" class="card divide-y divide-border">
+        <NCard v-if="facts.length" class="divide-y divide-border" :content-style="{ padding: 0 }">
           <div v-for="fact in facts" :key="fact.id" class="px-4 py-3">
             <template v-if="editingFactId === fact.id">
-              <textarea
-                v-model="factForm.content"
-                class="input h-20 resize-none"
+              <NInput
+                v-model:value="factForm.content"
+                type="textarea"
+                :autosize="{ minRows: 3, maxRows: 6 }"
                 maxlength="2000"
-              ></textarea>
+              />
               <div class="mt-2 flex items-center gap-3">
                 <label class="flex items-center gap-2 text-xs text-ink-soft">
                   权重
-                  <input
-                    v-model.number="factForm.weight"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.1"
+                  <NSlider
+                    :value="factForm.weight"
+                    :min="0"
+                    :max="1"
+                    :step="0.1"
                     class="w-28"
+                    @update:value="onWeightChange"
                   />
                   <span class="tabular-nums">{{ factForm.weight.toFixed(1) }}</span>
                 </label>
                 <div class="ml-auto flex gap-2">
-                  <button class="btn btn-primary" :disabled="saving" @click="saveFact(fact.id)">
+                  <NButton type="primary" :disabled="saving" @click="saveFact(fact.id)">
                     保存
-                  </button>
-                  <button class="btn btn-ghost" @click="editingFactId = null">取消</button>
+                  </NButton>
+                  <NButton secondary @click="editingFactId = null">取消</NButton>
                 </div>
               </div>
             </template>
@@ -541,22 +622,32 @@ onMounted(load)
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0 flex-1 text-sm">{{ fact.content }}</div>
                 <div class="flex shrink-0 gap-2 text-xs">
-                  <button class="text-ink-soft hover:text-accent" @click="startEditFact(fact)">
+                  <NButton
+                    quaternary
+                    size="tiny"
+                    class="text-ink-soft hover:text-accent"
+                    @click="startEditFact(fact)"
+                  >
                     改
-                  </button>
-                  <button class="text-ink-soft hover:text-danger" @click="deleteFact(fact)">
+                  </NButton>
+                  <NButton
+                    quaternary
+                    size="tiny"
+                    class="text-ink-soft hover:text-danger"
+                    @click="deleteFact(fact)"
+                  >
                     删
-                  </button>
+                  </NButton>
                 </div>
               </div>
               <div class="mt-1 flex items-center gap-2 text-xs text-ink-soft">
-                <span class="tag">{{ fact.category }}</span>
+                <NTag size="small">{{ fact.category }}</NTag>
                 <span>权重 {{ fact.weight.toFixed(2) }}</span>
                 <span v-if="fact.evidence" class="truncate">出处：{{ fact.evidence }}</span>
               </div>
             </template>
           </div>
-        </div>
+        </NCard>
         <EmptyState v-else title="还没有确认的事实" hint="投喂截图后，去「确认」里过一遍" />
       </section>
 
@@ -564,60 +655,63 @@ onMounted(load)
       <section class="mb-6">
         <div class="mb-2 flex items-center justify-between">
           <h2 class="text-sm font-medium text-ink-soft">往来</h2>
-          <button class="text-sm text-accent hover:text-accent-deep" @click="showLedgerForm = !showLedgerForm">
+          <NButton
+            quaternary
+            size="tiny"
+            class="text-sm text-accent hover:text-accent-deep"
+            @click="showLedgerForm = !showLedgerForm"
+          >
             {{ showLedgerForm ? '收起' : '记一笔' }}
-          </button>
+          </NButton>
         </div>
 
-        <form v-if="showLedgerForm" class="card mb-3 space-y-3 p-4" @submit.prevent="addLedger">
-          <div class="flex gap-2">
-            <select v-model="ledgerForm.direction" class="input">
-              <option v-for="item in DIRECTIONS" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-            <select v-model="ledgerForm.kind" class="input">
-              <option v-for="item in KINDS" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-          </div>
-          <div class="flex gap-2">
-            <input
-              v-model="ledgerForm.amount"
-              class="input"
-              inputmode="decimal"
-              placeholder="金额"
-            />
-            <input v-model="ledgerForm.occurred_at" type="date" class="input" />
-          </div>
-          <input v-model="ledgerForm.note" class="input" placeholder="备注（可空）" maxlength="2000" />
-          <button class="btn btn-primary" type="submit" :disabled="saving">保存</button>
-        </form>
+        <NCard v-if="showLedgerForm" class="mb-3" :content-style="{ padding: 0 }">
+          <form class="space-y-3 p-4" @submit.prevent="addLedger">
+            <div class="flex gap-2">
+              <NSelect v-model:value="ledgerForm.direction" :options="DIRECTIONS" />
+              <NSelect v-model:value="ledgerForm.kind" :options="KINDS" />
+            </div>
+            <div class="flex gap-2">
+              <NInput v-model:value="ledgerForm.amount" inputmode="decimal" placeholder="金额" />
+              <NDatePicker v-model:value="occurredAtModel" type="date" class="w-full" />
+            </div>
+            <NInput v-model:value="ledgerForm.note" placeholder="备注（可空）" maxlength="2000" />
+            <NButton type="primary" attr-type="submit" :disabled="saving" data-testid="ledger-submit">
+              保存
+            </NButton>
+          </form>
+        </NCard>
 
-        <div v-if="ledger.length" class="card divide-y divide-border">
+        <NCard v-if="ledger.length" class="divide-y divide-border" :content-style="{ padding: 0 }">
           <div
             v-for="item in ledger"
             :key="item.id"
             class="flex items-center justify-between px-4 py-3 text-sm"
+            data-testid="ledger-row"
           >
             <span>{{ item.occurred_at }} · {{ item.kind }}</span>
             <span class="flex items-center gap-3">
               <span :class="item.direction === 'in' ? 'text-success' : 'text-ink'">
                 {{ item.direction === 'in' ? '+' : '-' }}{{ item.amount }}
               </span>
-              <button class="text-xs text-ink-soft hover:text-danger" @click="deleteLedger(item)">
+              <NButton
+                quaternary
+                size="tiny"
+                class="text-xs text-ink-soft hover:text-danger"
+                data-testid="ledger-delete"
+                @click="deleteLedger(item)"
+              >
                 删
-              </button>
+              </NButton>
             </span>
           </div>
-        </div>
+        </NCard>
         <EmptyState v-else title="还没有往来记录" />
       </section>
 
       <div class="flex justify-between">
-        <button class="btn btn-ghost" @click="exportJson">导出 JSON</button>
-        <button class="btn btn-ghost text-accent-deep" @click="removePerson">删除这个人</button>
+        <NButton secondary @click="exportJson">导出 JSON</NButton>
+        <NButton secondary class="text-accent-deep" @click="removePerson">删除这个人</NButton>
       </div>
     </template>
 

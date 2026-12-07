@@ -30,6 +30,10 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout() {
     try {
       await api.post('/auth/logout')
+    } catch {
+      // 登出本来就是「清掉本地态」：cookie 已经过期（401）时后端拒绝是正常的。
+      // 不吞掉的话异常会继续往外抛，三个 signOut() 里的 router.push 永远不会执行，
+      // 用户点了没反应也跳不回登录页（2026-12-07，R4-05）。
     } finally {
       reset()
     }

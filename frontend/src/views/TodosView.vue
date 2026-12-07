@@ -1,10 +1,24 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NCollapse,
+  NCollapseItem,
+  NDatePicker,
+  NInput,
+  NSelect,
+  NSpin,
+  NTag,
+  NCheckbox,
+} from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { PersonListItem, TodoOut } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { inputTestId } from '@/lib/testid'
 
 const todos = ref<TodoOut[]>([])
 const persons = ref<PersonListItem[]>([])
@@ -19,6 +33,38 @@ const dueDate = ref('')
 const personId = ref<number | ''>('')
 const detail = ref('')
 const showMore = ref(false)
+
+/** NCollapse 用数组受控，这里把它桥接回原来的 showMore 布尔，create() 里的重置不用改。 */
+const expandedNames = computed<string[]>({
+  get: () => (showMore.value ? ['more'] : []),
+  set: (names) => {
+    showMore.value = names.includes('more')
+  },
+})
+
+/** 「不指定」保留成 value '' 的选项，personId 的 number | '' 语义完全不动。 */
+const personSelectOptions = computed(() => [
+  { label: '不指定', value: '' },
+  ...persons.value.map((person) => ({ label: person.nickname, value: person.id })),
+])
+
+/**
+ * NDatePicker 默认用时间戳受控，这里桥接回 dueDate 的 YYYY-MM-DD 字符串。
+ * 全程用本地时间 getter（不能用 toISOString，那是 UTC，晚上会差一天），
+ * 这样 dueDate 的声明、create() 里 `dueDate.value || null` 的契约都不用动。
+ */
+const dueDateModel = computed<number | null>({
+  get: () => (dueDate.value ? new Date(`${dueDate.value}T00:00:00`).getTime() : null),
+  set: (value) => {
+    if (value === null) {
+      dueDate.value = ''
+      return
+    }
+    const at = new Date(value)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    dueDate.value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+  },
+})
 
 function fail(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
@@ -118,9 +164,9 @@ function dueLabel(due: string | null) {
   return due < todayText ? `逾期 · ${due}` : due
 }
 
-function dueClass(due: string | null) {
-  if (!due) return 'tag'
-  return due < todayString() ? 'tag text-danger' : 'tag'
+/** 逾期 tag 交给 NTag 的 type 表达，不再返回拼好的 class 字符串。 */
+function dueTagType(due: string | null): 'default' | 'error' {
+  return due && due < todayString() ? 'error' : 'default'
 }
 
 onMounted(async () => {
@@ -134,77 +180,96 @@ onMounted(async () => {
 
     <form class="mb-4 space-y-2" @submit.prevent="create">
       <div class="flex gap-2">
-        <input v-model="title" class="input" placeholder="要做什么？" maxlength="200" />
-        <button class="btn btn-primary shrink-0" type="submit" :disabled="creating">添加</button>
-      </div>
-
-      <button
-        type="button"
-        class="text-xs text-ink-soft hover:text-accent"
-        @click="showMore = !showMore"
-      >
-        {{ showMore ? '收起' : '加截止日 / 挂人 / 备注' }}
-      </button>
-
-      <div v-if="showMore" class="card space-y-2 p-3">
-        <label class="block text-xs text-ink-soft">
-          截止日
-          <input v-model="dueDate" type="date" class="input mt-1" />
-        </label>
-        <label class="block text-xs text-ink-soft">
-          跟谁有关
-          <select v-model="personId" class="input mt-1">
-            <option value="">不指定</option>
-            <option v-for="person in persons" :key="person.id" :value="person.id">
-              {{ person.nickname }}
-            </option>
-          </select>
-        </label>
-        <label class="block text-xs text-ink-soft">
-          备注
-          <input v-model="detail" class="input mt-1" maxlength="2000" placeholder="可空" />
-        </label>
+        <NInput
+          v-model:value="title"
+          class="min-w-0 flex-1"
+          placeholder="要做什么？"
+          maxlength="200"
+          :input-props="inputTestId('todo-title-input')"
+        />
+        <NButton
+          type="primary"
+          attr-type="submit"
+          class="shrink-0"
+          :disabled="creating"
+          :loading="creating"
+        >
+          添加
+        </NButton>
       </div>
     </form>
 
-    <p v-if="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+    <NCollapse v-model:expanded-names="expandedNames" display-directive="if" class="mb-4">
+      <NCollapseItem :title="showMore ? '收起' : '加截止日 / 挂人 / 备注'" name="more">
+        <NCard class="space-y-2 p-3" :content-style="{ padding: 0 }">
+          <label class="block text-xs text-ink-soft">
+            截止日
+            <NDatePicker v-model:value="dueDateModel" type="date" class="mt-1 w-full" />
+          </label>
+          <label class="block text-xs text-ink-soft">
+            跟谁有关
+            <NSelect v-model:value="personId" :options="personSelectOptions" class="mt-1" />
+          </label>
+          <label class="block text-xs text-ink-soft">
+            备注
+            <NInput v-model:value="detail" class="mt-1 w-full" maxlength="2000" placeholder="可空" />
+          </label>
+        </NCard>
+      </NCollapseItem>
+    </NCollapse>
+
+    <NAlert v-if="error" type="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
       {{ error }}
-    </p>
+    </NAlert>
 
-    <div v-if="loading" class="text-sm text-ink-soft">加载中…</div>
-
-    <div v-else-if="todos.length" class="card divide-y divide-border">
-      <div v-for="todo in todos" :key="todo.id" class="flex items-center gap-3 px-4 py-3">
-        <button
-          class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-strong text-[11px] text-transparent hover:border-success hover:text-success"
-          @click="toggle(todo)"
-        >
-          ✓
-        </button>
-        <div class="min-w-0 flex-1">
-          <div class="text-sm">{{ todo.title }}</div>
-          <div v-if="todo.detail" class="truncate text-xs text-ink-soft">{{ todo.detail }}</div>
-          <div v-if="todo.ai_reason" class="truncate text-xs text-ink-soft">
-            依据：{{ todo.ai_reason }}
-          </div>
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span v-if="todo.due_date" :class="dueClass(todo.due_date)">
-              {{ dueLabel(todo.due_date) }}
-            </span>
-            <RouterLink
-              v-if="todo.person_id"
-              :to="{ name: 'person', params: { id: todo.person_id } }"
-              class="tag hover:text-accent"
-            >
-              {{ personName(todo.person_id) || '看档案' }}
-            </RouterLink>
-          </div>
-        </div>
-        <button class="text-xs text-ink-soft hover:text-accent-deep" @click="remove(todo)">
-          删除
-        </button>
-      </div>
+    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+      <NSpin size="small" /> 加载中…
     </div>
+
+    <NCard v-else-if="todos.length" :content-style="{ padding: 0 }">
+      <div class="divide-y divide-border">
+        <div
+          v-for="todo in todos"
+          :key="todo.id"
+          class="flex items-center gap-3 px-4 py-3"
+          data-testid="todo-row"
+        >
+          <NCheckbox
+            class="shrink-0"
+            :checked="false"
+            :aria-label="`完成：${todo.title}`"
+            @update:checked="toggle(todo)"
+          />
+          <div class="min-w-0 flex-1">
+            <div class="text-sm">{{ todo.title }}</div>
+            <div v-if="todo.detail" class="truncate text-xs text-ink-soft">{{ todo.detail }}</div>
+            <div v-if="todo.ai_reason" class="truncate text-xs text-ink-soft">
+              依据：{{ todo.ai_reason }}
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-2">
+              <NTag v-if="todo.due_date" size="small" :type="dueTagType(todo.due_date)">
+                {{ dueLabel(todo.due_date) }}
+              </NTag>
+              <RouterLink
+                v-if="todo.person_id"
+                :to="{ name: 'person', params: { id: todo.person_id } }"
+                class="hover:text-accent"
+              >
+                <NTag size="small">{{ personName(todo.person_id) || '看档案' }}</NTag>
+              </RouterLink>
+            </div>
+          </div>
+          <NButton
+            quaternary
+            size="tiny"
+            class="text-xs text-ink-soft hover:text-accent-deep"
+            @click="remove(todo)"
+          >
+            删除
+          </NButton>
+        </div>
+      </div>
+    </NCard>
 
     <EmptyState v-else title="没有待办" hint="今天的事都做完了" />
   </div>

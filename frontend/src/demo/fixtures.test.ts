@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { demoEnabled, demoEnvelope, disableDemo, enableDemo } from './fixtures'
+import { demoEnvelope } from './fixtures'
+import { demoEnabled, disableDemo, enableDemo } from './flag'
 
 describe('离线演示 fixture', () => {
   beforeEach(() => {

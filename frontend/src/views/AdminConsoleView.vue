@@ -13,8 +13,19 @@
  * 想看内容得登录那个账号——管理员的权力止于"知道有没有在用"。
  */
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, h, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+  NAlert,
+  NButton,
+  NDataTable,
+  NInput,
+  NSelect,
+  NSpin,
+  NTabPane,
+  NTabs,
+  type DataTableColumns,
+} from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { AdminOverview, AdminUserOut, AdminUserStats } from '@/api/types'
@@ -38,6 +49,11 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
   { key: 'accounts', label: '账号', hint: '建号 / 停用 / 重置密码' },
   { key: 'behavior', label: '行为', hint: '每个账号用了多少' },
   { key: 'system', label: '系统', hint: '版本与环境' },
+]
+
+const ROLE_OPTIONS = [
+  { label: '成员', value: 'member' },
+  { label: '管理员', value: 'owner' },
 ]
 
 const overview = ref<AdminOverview | null>(null)
@@ -166,6 +182,154 @@ async function signOut() {
   router.push({ name: 'login' })
 }
 
+/** NTabs 的 value 是 string | number | null，桥接回 tab 的 Tab 联合类型。 */
+function onTabChange(value: string | number | null) {
+  if (typeof value === 'string') tab.value = value as Tab
+}
+
+/**
+ * 账号表列定义。resetId / busyId / newPassword 是行内编辑态：
+ * 在 computed getter 里显式读取它们，变化时 columns 引用才会跟着变，
+ * NDataTable 才会重渲染操作单元格（含受控的 NInput）。
+ */
+const accountColumns = computed<DataTableColumns<AdminUserOut>>(() => {
+  const editing = resetId.value
+  const busy = busyId.value
+  const pwd = newPassword.value
+  return [
+    {
+      title: '账号',
+      key: 'username',
+      render(row) {
+        return h('div', {}, [
+          h('div', {}, row.display_name || row.username),
+          h('div', { class: 'text-xs text-ink-soft' }, row.username),
+        ])
+      },
+    },
+    {
+      title: '角色',
+      key: 'role',
+      render: (row) => h('span', { class: 'text-ink-soft' }, roleLabel(row.role)),
+    },
+    {
+      title: '状态',
+      key: 'status',
+      render: (row) =>
+        h('span', { class: row.is_active ? '' : 'text-ink-soft' }, statusLabel(row.is_active)),
+    },
+    {
+      title: '最后登录',
+      key: 'last_login_at',
+      render: (row) => h('span', { class: 'text-ink-soft' }, formatRelative(row.last_login_at)),
+    },
+    {
+      title: '创建',
+      key: 'created_at',
+      render: (row) => h('span', { class: 'text-xs text-ink-soft' }, formatRelative(row.created_at)),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      align: 'right',
+      render(row) {
+        if (editing === row.id) {
+          return h('div', { class: 'flex items-center justify-end gap-2' }, [
+            h(NInput, {
+              value: pwd,
+              type: 'password',
+              placeholder: '新密码 ≥8 位',
+              class: 'w-36',
+              'onUpdate:value': (value: string) => { newPassword.value = value },
+            }),
+            h(
+              NButton,
+              {
+                quaternary: true,
+                size: 'tiny',
+                disabled: busy === row.id,
+                onClick: () => resetPassword(row),
+              },
+              { default: () => '保存' },
+            ),
+            h(
+              NButton,
+              {
+                quaternary: true,
+                size: 'tiny',
+                onClick: () => { resetId.value = null },
+              },
+              { default: () => '取消' },
+            ),
+          ])
+        }
+        return h('div', { class: 'flex items-center justify-end gap-2' }, [
+          h(
+            NButton,
+            {
+              quaternary: true,
+              size: 'tiny',
+              onClick: () => { resetId.value = row.id },
+            },
+            { default: () => '重置密码' },
+          ),
+          h(
+            NButton,
+            {
+              quaternary: true,
+              size: 'tiny',
+              disabled: busy === row.id,
+              onClick: () => toggleActive(row),
+            },
+            { default: () => (row.is_active ? '停用' : '启用') },
+          ),
+        ])
+      },
+    },
+  ]
+})
+
+const behaviorColumns: DataTableColumns<AdminUserStats> = [
+  {
+    title: '账号',
+    key: 'username',
+    render(row) {
+      return h('span', {}, [
+        row.username,
+        row.is_active ? null : h('span', { class: 'ml-1 text-xs text-ink-soft' }, '（停用）'),
+      ])
+    },
+  },
+  { title: '联系人', key: 'persons', align: 'right', render: (row) => formatNumber(row.persons) },
+  { title: '事实', key: 'facts', align: 'right', render: (row) => formatNumber(row.facts) },
+  {
+    title: '待确认',
+    key: 'pending_confirmations',
+    align: 'right',
+    render: (row) => formatNumber(row.pending_confirmations),
+  },
+  { title: '待办', key: 'todos_open', align: 'right', render: (row) => formatNumber(row.todos_open) },
+  { title: '往来', key: 'ledger', align: 'right', render: (row) => formatNumber(row.ledger) },
+  {
+    title: '提醒已发',
+    key: 'reminders_sent',
+    align: 'right',
+    render: (row) => formatNumber(row.reminders_sent),
+  },
+  { title: '投喂', key: 'raw_inputs', align: 'right', render: (row) => formatNumber(row.raw_inputs) },
+  {
+    title: '对话',
+    key: 'chat_messages',
+    align: 'right',
+    render: (row) => formatNumber(row.chat_messages),
+  },
+  {
+    title: '最近活跃',
+    key: 'last_active_at',
+    render: (row) => h('span', { class: 'text-xs text-ink-soft' }, formatRelative(row.last_active_at)),
+  },
+]
+
 onMounted(loadAll)
 </script>
 
@@ -182,22 +346,29 @@ onMounted(loadAll)
         </div>
 
         <nav class="mt-7 flex flex-col gap-1">
-          <button
+          <NButton
             v-for="item in TABS"
             :key="item.key"
-            class="rounded-xl px-3 py-2 text-left text-sm transition hover:bg-surface"
+            quaternary
+            class="h-auto justify-start rounded-xl px-3 py-2 text-left text-sm transition hover:bg-surface"
             :class="tab === item.key ? 'bg-surface font-medium shadow-sm' : 'text-ink-soft'"
             @click="tab = item.key"
           >
-            <div>{{ item.label }}</div>
-            <div class="mt-0.5 text-[11px] text-ink-soft">{{ item.hint }}</div>
-          </button>
+            <span class="flex flex-col items-start">
+              <span>{{ item.label }}</span>
+              <span class="mt-0.5 text-[11px] text-ink-soft">{{ item.hint }}</span>
+            </span>
+          </NButton>
         </nav>
 
         <div class="mt-auto space-y-2 px-2 pt-6 text-sm">
           <div class="text-xs text-ink-soft">{{ auth.user?.display_name || auth.user?.username }}</div>
-          <button class="block text-ink-soft hover:text-ink" @click="backToApp">← 返回应用</button>
-          <button class="block text-ink-soft hover:text-ink" @click="signOut">退出登录</button>
+          <NButton quaternary class="block text-ink-soft hover:text-ink" @click="backToApp">
+            ← 返回应用
+          </NButton>
+          <NButton quaternary class="block text-ink-soft hover:text-ink" @click="signOut">
+            退出登录
+          </NButton>
         </div>
       </aside>
 
@@ -206,220 +377,182 @@ onMounted(loadAll)
         <header class="mb-4 flex items-center justify-between lg:hidden">
           <div class="text-base font-semibold">管理后台</div>
           <div class="flex gap-3 text-sm">
-            <button class="text-ink-soft" @click="backToApp">返回应用</button>
-            <button class="text-ink-soft" @click="signOut">退出</button>
+            <NButton quaternary class="text-ink-soft" @click="backToApp">返回应用</NButton>
+            <NButton quaternary class="text-ink-soft" @click="signOut">退出</NButton>
           </div>
         </header>
         <div class="mb-4 flex gap-2 overflow-x-auto lg:hidden">
-          <button
+          <NButton
             v-for="item in TABS"
             :key="item.key"
+            quaternary
+            size="tiny"
             class="shrink-0 rounded-full border border-border px-3 py-1 text-xs"
             :class="tab === item.key ? 'bg-surface font-medium' : 'text-ink-soft'"
             @click="tab = item.key"
           >
             {{ item.label }}
-          </button>
+          </NButton>
         </div>
 
-        <p v-if="error" class="mb-3 rounded-xl bg-surface px-3 py-2 text-sm text-accent">{{ error }}</p>
-        <p v-if="message" class="mb-3 rounded-xl bg-surface px-3 py-2 text-sm">{{ message }}</p>
-        <p v-if="loading" class="text-sm text-ink-soft">正在读数据…</p>
+        <NAlert v-if="error" type="error" class="mb-3 rounded-xl bg-surface px-3 py-2 text-sm text-accent">
+          {{ error }}
+        </NAlert>
+        <NAlert v-if="message" type="info" class="mb-3 rounded-xl bg-surface px-3 py-2 text-sm">
+          {{ message }}
+        </NAlert>
+        <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+          <NSpin size="small" /> 正在读数据…
+        </div>
 
-        <template v-else-if="overview">
+        <NTabs v-else-if="overview" :value="tab" type="line" @update:value="onTabChange">
           <!-- 概览 -->
-          <section v-show="tab === 'overview'" class="space-y-5">
-            <h1 class="text-xl font-semibold tracking-tight">概览</h1>
-            <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div class="rounded-2xl border border-border bg-surface p-4">
-                <div class="text-xs text-ink-soft">账号</div>
-                <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.accounts.total) }}</div>
-                <div class="mt-1 text-xs text-ink-soft">
-                  管理员 {{ overview.accounts.owners }} · 停用 {{ overview.accounts.disabled }}
+          <NTabPane name="overview" tab="概览">
+            <div class="space-y-5 pt-4">
+              <div>
+                <h1 class="text-xl font-semibold tracking-tight">概览</h1>
+                <p class="text-xs text-ink-soft">系统与总量</p>
+              </div>
+              <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div class="rounded-2xl border border-border bg-surface p-4">
+                  <div class="text-xs text-ink-soft">账号</div>
+                  <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.accounts.total) }}</div>
+                  <div class="mt-1 text-xs text-ink-soft">
+                    管理员 {{ overview.accounts.owners }} · 停用 {{ overview.accounts.disabled }}
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-border bg-surface p-4">
+                  <div class="text-xs text-ink-soft">联系人</div>
+                  <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.persons) }}</div>
+                  <div class="mt-1 text-xs text-ink-soft">全站合计</div>
+                </div>
+                <div class="rounded-2xl border border-border bg-surface p-4">
+                  <div class="text-xs text-ink-soft">已确认事实</div>
+                  <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.facts) }}</div>
+                  <div class="mt-1 text-xs text-ink-soft">
+                    待确认 {{ formatNumber(overview.totals.pending_confirmations) }}
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-border bg-surface p-4">
+                  <div class="text-xs text-ink-soft">未完成待办</div>
+                  <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.todos_open) }}</div>
+                  <div class="mt-1 text-xs text-ink-soft">
+                    投喂 {{ formatNumber(overview.totals.raw_inputs) }}
+                  </div>
                 </div>
               </div>
-              <div class="rounded-2xl border border-border bg-surface p-4">
-                <div class="text-xs text-ink-soft">联系人</div>
-                <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.persons) }}</div>
-                <div class="mt-1 text-xs text-ink-soft">全站合计</div>
-              </div>
-              <div class="rounded-2xl border border-border bg-surface p-4">
-                <div class="text-xs text-ink-soft">已确认事实</div>
-                <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.facts) }}</div>
-                <div class="mt-1 text-xs text-ink-soft">
-                  待确认 {{ formatNumber(overview.totals.pending_confirmations) }}
-                </div>
-              </div>
-              <div class="rounded-2xl border border-border bg-surface p-4">
-                <div class="text-xs text-ink-soft">未完成待办</div>
-                <div class="mt-1 text-2xl font-semibold">{{ formatNumber(overview.totals.todos_open) }}</div>
-                <div class="mt-1 text-xs text-ink-soft">
-                  投喂 {{ formatNumber(overview.totals.raw_inputs) }}
-                </div>
-              </div>
-            </div>
 
-            <div class="rounded-2xl border border-border bg-surface p-4">
-              <div class="text-sm font-medium">谁在用</div>
-              <p v-if="emptyAccounts.length" class="mt-1 text-xs text-ink-soft">
-                有 {{ emptyAccounts.length }} 个账号建了但一条数据都没有：
-                {{ emptyAccounts.map((item) => item.username).join('、') }}
-              </p>
-              <ul class="mt-3 space-y-2">
-                <li
-                  v-for="row in behaviorRows.slice(0, 5)"
-                  :key="row.id ?? row.username"
-                  class="flex items-center justify-between text-sm"
-                >
-                  <span>
-                    {{ row.username }}
-                    <span class="ml-1 text-xs text-ink-soft">{{ roleLabel(row.role) }}</span>
-                  </span>
-                  <span class="text-xs text-ink-soft">{{ formatRelative(row.last_active_at) }}</span>
-                </li>
-              </ul>
+              <div class="rounded-2xl border border-border bg-surface p-4">
+                <div class="text-sm font-medium">谁在用</div>
+                <p v-if="emptyAccounts.length" class="mt-1 text-xs text-ink-soft">
+                  有 {{ emptyAccounts.length }} 个账号建了但一条数据都没有：
+                  {{ emptyAccounts.map((item) => item.username).join('、') }}
+                </p>
+                <ul class="mt-3 space-y-2">
+                  <li
+                    v-for="row in behaviorRows.slice(0, 5)"
+                    :key="row.id ?? row.username"
+                    class="flex items-center justify-between text-sm"
+                  >
+                    <span>
+                      {{ row.username }}
+                      <span class="ml-1 text-xs text-ink-soft">{{ roleLabel(row.role) }}</span>
+                    </span>
+                    <span class="text-xs text-ink-soft">{{ formatRelative(row.last_active_at) }}</span>
+                  </li>
+                </ul>
+              </div>
             </div>
-          </section>
+          </NTabPane>
 
           <!-- 账号 -->
-          <section v-show="tab === 'accounts'" class="space-y-5">
-            <h1 class="text-xl font-semibold tracking-tight">账号</h1>
-
-            <div class="rounded-2xl border border-border bg-surface p-4">
-              <div class="text-sm font-medium">新建账号</div>
-              <p class="mt-1 text-xs text-ink-soft">
-                系统是邀请制，没有注册入口。初始密码必须由你指定，仓库里不留默认口令。
-              </p>
-              <div class="mt-3 grid gap-2 lg:grid-cols-4">
-                <input v-model="form.username" class="input" placeholder="登录名" />
-                <input v-model="form.displayName" class="input" placeholder="显示名（可空）" />
-                <input v-model="form.password" class="input" type="password" placeholder="初始密码 ≥8 位" />
-                <select v-model="form.role" class="input">
-                  <option value="member">成员</option>
-                  <option value="owner">管理员</option>
-                </select>
+          <NTabPane name="accounts" tab="账号">
+            <div class="space-y-5 pt-4">
+              <div>
+                <h1 class="text-xl font-semibold tracking-tight">账号</h1>
+                <p class="text-xs text-ink-soft">建号 / 停用 / 重置密码</p>
               </div>
-              <button class="btn btn-primary mt-3" :disabled="creating" @click="createUser">
-                {{ creating ? '创建中…' : '创建' }}
-              </button>
-            </div>
 
-            <div class="overflow-x-auto rounded-2xl border border-border">
-              <table class="w-full min-w-[640px] text-sm">
-                <thead class="bg-surface text-xs text-ink-soft">
-                  <tr>
-                    <th class="px-3 py-2 text-left">账号</th>
-                    <th class="px-3 py-2 text-left">角色</th>
-                    <th class="px-3 py-2 text-left">状态</th>
-                    <th class="px-3 py-2 text-left">最后登录</th>
-                    <th class="px-3 py-2 text-left">创建</th>
-                    <th class="px-3 py-2 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="user in users" :key="user.id" class="border-t border-border">
-                    <td class="px-3 py-2">
-                      <div>{{ user.display_name || user.username }}</div>
-                      <div class="text-xs text-ink-soft">{{ user.username }}</div>
-                    </td>
-                    <td class="px-3 py-2 text-ink-soft">{{ roleLabel(user.role) }}</td>
-                    <td class="px-3 py-2">
-                      <span :class="user.is_active ? '' : 'text-ink-soft'">{{ statusLabel(user.is_active) }}</span>
-                    </td>
-                    <td class="px-3 py-2 text-ink-soft">{{ formatRelative(user.last_login_at) }}</td>
-                    <td class="px-3 py-2 text-xs text-ink-soft">{{ formatRelative(user.created_at) }}</td>
-                    <td class="px-3 py-2 text-right">
-                      <template v-if="resetId === user.id">
-                        <input v-model="newPassword" class="input mr-2 inline-block w-36" type="password" placeholder="新密码 ≥8 位" />
-                        <button class="text-accent" :disabled="busyId === user.id" @click="resetPassword(user)">保存</button>
-                        <button class="ml-2 text-ink-soft" @click="resetId = null">取消</button>
-                      </template>
-                      <template v-else>
-                        <button class="text-ink-soft hover:text-ink" @click="resetId = user.id">重置密码</button>
-                        <button
-                          class="ml-3"
-                          :class="user.is_active ? 'text-accent' : 'text-ink-soft hover:text-ink'"
-                          :disabled="busyId === user.id"
-                          @click="toggleActive(user)"
-                        >
-                          {{ user.is_active ? '停用' : '启用' }}
-                        </button>
-                      </template>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <div class="rounded-2xl border border-border bg-surface p-4">
+                <div class="text-sm font-medium">新建账号</div>
+                <p class="mt-1 text-xs text-ink-soft">
+                  系统是邀请制，没有注册入口。初始密码必须由你指定，仓库里不留默认口令。
+                </p>
+                <div class="mt-3 grid gap-2 lg:grid-cols-4">
+                  <NInput v-model:value="form.username" placeholder="登录名" />
+                  <NInput v-model:value="form.displayName" placeholder="显示名（可空）" />
+                  <NInput v-model:value="form.password" type="password" placeholder="初始密码 ≥8 位" />
+                  <NSelect v-model:value="form.role" :options="ROLE_OPTIONS" />
+                </div>
+                <NButton
+                  type="primary"
+                  class="mt-3"
+                  :disabled="creating"
+                  :loading="creating"
+                  @click="createUser"
+                >
+                  {{ creating ? '创建中…' : '创建' }}
+                </NButton>
+              </div>
+
+              <NDataTable
+                :columns="accountColumns"
+                :data="users"
+                :scroll-x="720"
+                class="rounded-2xl"
+              />
             </div>
-          </section>
+          </NTabPane>
 
           <!-- 行为 -->
-          <section v-show="tab === 'behavior'" class="space-y-4">
-            <h1 class="text-xl font-semibold tracking-tight">用户行为</h1>
-            <p class="text-xs text-ink-soft">
-              只有数量，没有内容——想看某人记了什么，用他的账号登录。后台的边界到此为止。
-            </p>
-            <div class="overflow-x-auto rounded-2xl border border-border">
-              <table class="w-full min-w-[860px] text-sm">
-                <thead class="bg-surface text-xs text-ink-soft">
-                  <tr>
-                    <th class="px-3 py-2 text-left">账号</th>
-                    <th class="px-3 py-2 text-right">联系人</th>
-                    <th class="px-3 py-2 text-right">事实</th>
-                    <th class="px-3 py-2 text-right">待确认</th>
-                    <th class="px-3 py-2 text-right">待办</th>
-                    <th class="px-3 py-2 text-right">往来</th>
-                    <th class="px-3 py-2 text-right">提醒已发</th>
-                    <th class="px-3 py-2 text-right">投喂</th>
-                    <th class="px-3 py-2 text-right">对话</th>
-                    <th class="px-3 py-2 text-left">最近活跃</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in behaviorRows" :key="row.id ?? row.username" class="border-t border-border">
-                    <td class="px-3 py-2">
-                      {{ row.username }}
-                      <span v-if="!row.is_active" class="ml-1 text-xs text-ink-soft">（停用）</span>
-                    </td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.persons) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.facts) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.pending_confirmations) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.todos_open) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.ledger) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.reminders_sent) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.raw_inputs) }}</td>
-                    <td class="px-3 py-2 text-right">{{ formatNumber(row.chat_messages) }}</td>
-                    <td class="px-3 py-2 text-xs text-ink-soft">{{ formatRelative(row.last_active_at) }}</td>
-                  </tr>
-                </tbody>
-              </table>
+          <NTabPane name="behavior" tab="行为">
+            <div class="space-y-4 pt-4">
+              <div>
+                <h1 class="text-xl font-semibold tracking-tight">用户行为</h1>
+                <p class="text-xs text-ink-soft">每个账号用了多少</p>
+              </div>
+              <p class="text-xs text-ink-soft">
+                只有数量，没有内容——想看某人记了什么，用他的账号登录。后台的边界到此为止。
+              </p>
+              <NDataTable
+                :columns="behaviorColumns"
+                :data="behaviorRows"
+                :scroll-x="860"
+                class="rounded-2xl"
+              />
             </div>
-          </section>
+          </NTabPane>
 
           <!-- 系统 -->
-          <section v-show="tab === 'system'" class="space-y-4">
-            <h1 class="text-xl font-semibold tracking-tight">系统</h1>
-            <div class="grid gap-3 lg:grid-cols-2">
-              <div class="rounded-2xl border border-border bg-surface p-4 text-sm">
-                <div class="mb-2 font-medium">运行环境</div>
-                <dl class="space-y-1 text-ink-soft">
-                  <div class="flex justify-between"><dt>环境</dt><dd>{{ overview.system.app_env }}</dd></div>
-                  <div class="flex justify-between"><dt>版本</dt><dd>{{ overview.system.app_version }}</dd></div>
-                  <div class="flex justify-between"><dt>业务日期</dt><dd>{{ overview.system.today }}</dd></div>
-                  <div class="flex justify-between"><dt>数据库</dt><dd>{{ health }}</dd></div>
-                </dl>
+          <NTabPane name="system" tab="系统">
+            <div class="space-y-4 pt-4">
+              <div>
+                <h1 class="text-xl font-semibold tracking-tight">系统</h1>
+                <p class="text-xs text-ink-soft">版本与环境</p>
               </div>
-              <div class="rounded-2xl border border-border bg-surface p-4 text-sm">
-                <div class="mb-2 font-medium">数据库迁移</div>
-                <p class="text-ink-soft">
-                  当前版本 <span class="text-ink">{{ overview.system.migration || '未知' }}</span>
-                </p>
-                <p class="mt-2 text-xs text-ink-soft">
-                  部署或升级后先看这里：和代码里的迁移不一致，说明升级没跑完。
-                </p>
+              <div class="grid gap-3 lg:grid-cols-2">
+                <div class="rounded-2xl border border-border bg-surface p-4 text-sm">
+                  <div class="mb-2 font-medium">运行环境</div>
+                  <dl class="space-y-1 text-ink-soft">
+                    <div class="flex justify-between"><dt>环境</dt><dd>{{ overview.system.app_env }}</dd></div>
+                    <div class="flex justify-between"><dt>版本</dt><dd>{{ overview.system.app_version }}</dd></div>
+                    <div class="flex justify-between"><dt>业务日期</dt><dd>{{ overview.system.today }}</dd></div>
+                    <div class="flex justify-between"><dt>数据库</dt><dd>{{ health }}</dd></div>
+                  </dl>
+                </div>
+                <div class="rounded-2xl border border-border bg-surface p-4 text-sm">
+                  <div class="mb-2 font-medium">数据库迁移</div>
+                  <p class="text-ink-soft">
+                    当前版本 <span class="text-ink">{{ overview.system.migration || '未知' }}</span>
+                  </p>
+                  <p class="mt-2 text-xs text-ink-soft">
+                    部署或升级后先看这里：和代码里的迁移不一致，说明升级没跑完。
+                  </p>
+                </div>
               </div>
             </div>
-          </section>
-        </template>
+          </NTabPane>
+        </NTabs>
       </main>
     </div>
   </div>

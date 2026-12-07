@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { NButton } from 'naive-ui'
+
 withDefaults(
   defineProps<{
     title: string
@@ -17,8 +19,8 @@ const emit = defineEmits<{ (event: 'action'): void }>()
       <h1 class="text-xl font-semibold tracking-tight">{{ title }}</h1>
       <p v-if="subtitle" class="mt-0.5 text-sm text-ink-soft">{{ subtitle }}</p>
     </div>
-    <button v-if="actionLabel" class="btn btn-primary" @click="emit('action')">
+    <NButton v-if="actionLabel" type="primary" @click="emit('action')">
       {{ actionLabel }}
-    </button>
+    </NButton>
   </header>
 </template>

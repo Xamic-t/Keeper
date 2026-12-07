@@ -13,14 +13,29 @@ import zhCn from '@fullcalendar/core/locales/zh-cn'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin from '@fullcalendar/interaction'
 import FullCalendar from '@fullcalendar/vue3'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+  NAlert,
+  NButton,
+  NDatePicker,
+  NInput,
+  NModal,
+  NSelect,
+  NSpin,
+  NTag,
+  useDialog,
+  useMessage,
+} from 'naive-ui'
 
 import PageHeader from '@/components/PageHeader.vue'
+import { inputTestId } from '@/lib/testid'
 import { useCalendarStore, type CalendarEvent, type Tone } from '@/stores/calendar'
 
 const router = useRouter()
 const store = useCalendarStore()
+const dialog = useDialog()
+const message = useMessage()
 
 /** 触屏设备拖拽要长按，体验很差。这类设备上关掉拖拽，改成点开条目改日期。 */
 const coarsePointer = window.matchMedia('(pointer: coarse)').matches
@@ -49,15 +64,10 @@ function dayOf(value: Date): string {
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
 }
 
-/** 轻提示。项目里没有全局 toast，这里只解决本页的一句话反馈。 */
-const notice = ref('')
-let noticeTimer: number | undefined
+/** 轻提示。原来手写的 2600ms 定时器交给 useMessage 自动收口，调用点全部不变。 */
 function say(text: string) {
-  notice.value = text
-  window.clearTimeout(noticeTimer)
-  noticeTimer = window.setTimeout(() => (notice.value = ''), 2600)
+  message.info(text)
 }
-onBeforeUnmount(() => window.clearTimeout(noticeTimer))
 
 // ── 数据加载 ─────────────────────────────────────────────
 // datesSet 在每次日期范围变化时触发（含首次渲染），正好是我们要的加载时机。
@@ -173,20 +183,27 @@ async function saveCreate() {
   }
 }
 
-async function deleteEvent() {
+function deleteEvent() {
   const target = eventTarget.value
   if (!target) return
-  if (!confirm(`删掉「${target.title}」？`)) return
-  eventBusy.value = true
-  try {
-    await store.deleteEvent(target.id)
-    eventTarget.value = null
-    say('已删除')
-  } catch (err) {
-    say(err instanceof Error ? err.message : '没删掉')
-  } finally {
-    eventBusy.value = false
-  }
+  dialog.warning({
+    title: '删除事件',
+    content: `删掉「${target.title}」？`,
+    positiveText: '确认',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      eventBusy.value = true
+      try {
+        await store.deleteEvent(target.id)
+        eventTarget.value = null
+        say('已删除')
+      } catch (err) {
+        say(err instanceof Error ? err.message : '没删掉')
+      } finally {
+        eventBusy.value = false
+      }
+    },
+  })
 }
 
 function closeSheet() {
@@ -212,6 +229,34 @@ async function saveSheet(clear = false) {
   } finally {
     sheetSaving.value = false
   }
+}
+
+/**
+ * NDatePicker 用时间戳受控，桥接回 YYYY-MM-DD 字符串；
+ * sheetDeadline / createForm.occurs_on 的字符串契约不变，saveSheet/saveCreate 不用改。
+ */
+const sheetDeadlineModel = computed<number | null>({
+  get: () => (sheetDeadline.value ? new Date(`${sheetDeadline.value}T00:00:00`).getTime() : null),
+  set: (value) => {
+    sheetDeadline.value = value === null ? '' : dayOf(new Date(value))
+  },
+})
+const occursOnModel = computed<number | null>({
+  get: () => (createForm.occurs_on ? new Date(`${createForm.occurs_on}T00:00:00`).getTime() : null),
+  set: (value) => {
+    createForm.occurs_on = value === null ? '' : dayOf(new Date(value))
+  },
+})
+
+/** 原来 @click.self 的点遮罩关闭，等价交给 NModal 的 update:show(false)。 */
+function onSheetShow(value: boolean) {
+  if (!value) closeSheet()
+}
+function onCreateShow(value: boolean) {
+  if (!value) createOpen.value = false
+}
+function onEventShow(value: boolean) {
+  if (!value) eventTarget.value = null
 }
 
 // ── FullCalendar 配置 ────────────────────────────────────
@@ -255,14 +300,17 @@ const errorText = computed(() => store.error ?? '')
     />
 
     <div class="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-      <span v-if="store.loading">加载中…</span>
-      <span v-if="errorText" class="text-danger">{{ errorText }}</span>
-      <span v-if="store.overdueCount" class="tag bg-danger-soft text-danger">
-        {{ store.overdueCount }} 条逾期
+      <span v-if="store.loading" class="flex items-center gap-1">
+        <NSpin size="small" /> 加载中…
       </span>
-      <span v-if="store.undatedCount" class="tag">{{ store.undatedCount }} 条待办没填日期</span>
-      <span v-if="coarsePointer" class="tag">点小圆点看条目</span>
+      <NTag v-if="store.overdueCount" size="small" type="error" class="bg-danger-soft text-danger">
+        {{ store.overdueCount }} 条逾期
+      </NTag>
+      <NTag v-if="store.undatedCount" size="small">{{ store.undatedCount }} 条待办没填日期</NTag>
+      <NTag v-if="coarsePointer" size="small">点小圆点看条目</NTag>
     </div>
+
+    <NAlert v-if="errorText" type="error" class="mb-3 text-xs text-danger">{{ errorText }}</NAlert>
 
     <div class="card overflow-hidden p-2 sm:p-3">
       <FullCalendar :options="calendarOptions">
@@ -310,89 +358,75 @@ const errorText = computed(() => store.error ?? '')
     </p>
 
     <!-- 点开待办：改日期 / 去待办页 -->
-    <div
-      v-if="sheetOpen && sheetTarget"
-      class="fixed inset-0 z-30 flex items-end justify-center bg-ink/25 sm:items-center"
-      @click.self="closeSheet"
+    <NModal
+      :show="sheetOpen && !!sheetTarget"
+      preset="card"
+      class="w-full max-w-sm"
+      :style="{ width: 'min(24rem, calc(100vw - 2rem))' }"
+      :title="sheetTarget?.title ?? ''"
+      @update:show="onSheetShow"
     >
-      <div class="card w-full max-w-sm rounded-b-none p-4 sm:rounded-b-[14px]">
-        <div class="mb-1 text-sm font-medium">{{ sheetTarget.title }}</div>
-        <div class="mb-3 text-xs text-ink-soft">改一下这条待办的日子</div>
-
-        <input v-model="sheetDeadline" type="date" class="input" />
-
-        <div class="mt-4 flex items-center gap-2">
-          <button class="btn btn-primary flex-1" :disabled="sheetSaving" @click="saveSheet(false)">
-            保存
-          </button>
-          <button class="btn btn-ghost" :disabled="sheetSaving" @click="saveSheet(true)">
-            清掉日期
-          </button>
-        </div>
-
-        <div class="mt-3 flex items-center justify-between text-xs">
-          <RouterLink :to="{ name: 'todos' }" class="text-ink-soft hover:text-ink">
-            去待办页看全部
-          </RouterLink>
-          <button class="text-ink-soft hover:text-ink" @click="closeSheet">关闭</button>
-        </div>
+      <div class="mb-3 text-xs text-ink-soft">改一下这条待办的日子</div>
+      <NDatePicker v-model:value="sheetDeadlineModel" type="date" class="w-full" />
+      <div class="mt-4 flex items-center gap-2">
+        <NButton type="primary" class="flex-1" :disabled="sheetSaving" @click="saveSheet(false)">
+          保存
+        </NButton>
+        <NButton secondary :disabled="sheetSaving" @click="saveSheet(true)">清掉日期</NButton>
       </div>
-    </div>
+      <div class="mt-3 flex items-center justify-between text-xs">
+        <RouterLink :to="{ name: 'todos' }" class="text-ink-soft hover:text-ink">
+          去待办页看全部
+        </RouterLink>
+        <NButton quaternary size="tiny" @click="closeSheet">关闭</NButton>
+      </div>
+    </NModal>
 
     <!-- 新建事件 -->
-    <div
-      v-if="createOpen"
-      class="fixed inset-0 z-30 flex items-end justify-center bg-ink/25 sm:items-center"
-      @click.self="createOpen = false"
+    <NModal
+      :show="createOpen"
+      preset="card"
+      class="w-full max-w-sm"
+      :style="{ width: 'min(24rem, calc(100vw - 2rem))' }"
+      title="新建一个日子"
+      data-testid="calendar-create-modal"
+      @update:show="onCreateShow"
     >
-      <div class="card w-full max-w-sm rounded-b-none p-4 sm:rounded-b-[14px]">
-        <div class="mb-3 text-sm font-medium">新建一个日子</div>
-        <div class="space-y-3">
-          <input v-model="createForm.title" class="input" placeholder="比如：给王姐送茶" maxlength="100" />
-          <input v-model="createForm.occurs_on" type="date" class="input" />
-          <select v-model="createForm.type" class="input">
-            <option v-for="item in EVENT_TYPES" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </option>
-          </select>
-        </div>
-        <div class="mt-4 flex gap-2">
-          <button class="btn btn-primary flex-1" :disabled="eventBusy" @click="saveCreate">
-            保存
-          </button>
-          <button class="btn btn-ghost" :disabled="eventBusy" @click="createOpen = false">
-            取消
-          </button>
-        </div>
+      <div class="space-y-3">
+        <NInput
+          v-model:value="createForm.title"
+          placeholder="比如：给王姐送茶"
+          maxlength="100"
+          :input-props="inputTestId('calendar-event-title-input')"
+        />
+        <NDatePicker v-model:value="occursOnModel" type="date" class="w-full" />
+        <NSelect v-model:value="createForm.type" :options="EVENT_TYPES" />
       </div>
-    </div>
+      <div class="mt-4 flex gap-2">
+        <NButton type="primary" class="flex-1" :disabled="eventBusy" @click="saveCreate">
+          保存
+        </NButton>
+        <NButton secondary :disabled="eventBusy" @click="createOpen = false">取消</NButton>
+      </div>
+    </NModal>
 
     <!-- 点开自己建的事件：可以删 -->
-    <div
-      v-if="eventTarget"
-      class="fixed inset-0 z-30 flex items-end justify-center bg-ink/25 sm:items-center"
-      @click.self="eventTarget = null"
+    <NModal
+      :show="!!eventTarget"
+      preset="card"
+      class="w-full max-w-sm"
+      :style="{ width: 'min(24rem, calc(100vw - 2rem))' }"
+      :title="eventTarget?.title ?? ''"
+      data-testid="calendar-event-modal"
+      @update:show="onEventShow"
     >
-      <div class="card w-full max-w-sm rounded-b-none p-4 sm:rounded-b-[14px]">
-        <div class="mb-1 text-sm font-medium">{{ eventTarget.title }}</div>
-        <div class="mb-4 text-xs text-ink-soft">自己建的事件可以删掉</div>
-        <div class="flex gap-2">
-          <button class="btn btn-ghost flex-1 text-danger" :disabled="eventBusy" @click="deleteEvent">
-            删除
-          </button>
-          <button class="btn btn-primary flex-1" @click="eventTarget = null">关闭</button>
-        </div>
+      <div class="mb-4 text-xs text-ink-soft">自己建的事件可以删掉</div>
+      <div class="flex gap-2">
+        <NButton secondary class="flex-1 text-danger" :disabled="eventBusy" @click="deleteEvent">
+          删除
+        </NButton>
+        <NButton type="primary" class="flex-1" @click="eventTarget = null">关闭</NButton>
       </div>
-    </div>
-
-    <!-- 一句话反馈 -->
-    <div
-      v-if="notice"
-      class="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-4 lg:bottom-10"
-    >
-      <div class="rounded-full bg-ink/90 px-4 py-2 text-xs text-white shadow-lg">
-        {{ notice }}
-      </div>
-    </div>
+    </NModal>
   </div>
 </template>

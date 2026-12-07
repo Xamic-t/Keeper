@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { ConfirmationGroup, PersonListItem } from '@/api/types'
@@ -11,7 +12,7 @@ const persons = ref<PersonListItem[]>([])
 const loading = ref(true)
 const busy = ref<number | null>(null)
 const error = ref('')
-const flash = ref('')
+const message = useMessage()
 
 function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
@@ -53,8 +54,7 @@ async function confirmOne(factId: number) {
   try {
     await api.post(`/confirmations/${factId}/confirm`)
     dropItem(factId)
-    flash.value = '已确认，进档案了'
-    window.setTimeout(() => (flash.value = ''), 1600)
+    message.success('已确认，进档案了')
   } catch (err) {
     showError(err, '确认失败')
   } finally {
@@ -68,8 +68,7 @@ async function rejectOne(factId: number) {
   try {
     await api.post(`/confirmations/${factId}/reject`)
     dropItem(factId)
-    flash.value = '已驳回'
-    window.setTimeout(() => (flash.value = ''), 1600)
+    message.success('已驳回')
   } catch (err) {
     showError(err, '驳回失败')
   } finally {
@@ -102,8 +101,7 @@ async function confirmAll() {
     groups.value = groups.value
       .map((group) => ({ ...group, items: group.items.filter((item) => item.kind !== 'fact') }))
       .filter((group) => group.items.length > 0)
-    flash.value = `已全部确认 ${done} 条`
-    window.setTimeout(() => (flash.value = ''), 2000)
+    message.success(`已全部确认 ${done} 条`)
   } catch (err) {
     showError(err, '批量确认失败')
   } finally {
@@ -126,6 +124,18 @@ const CATEGORIES = [
   { value: 'situation', label: '近况' },
   { value: 'mood', label: '情绪' },
 ]
+
+const personOptions = computed(() =>
+  persons.value.map((person) => ({ label: person.nickname, value: person.id })),
+)
+
+/** 编辑表单里 personId 用 0 表示"没选"，桥接成 null 让 NSelect 显示占位文案。 */
+const editPersonId = computed<number | null>({
+  get: () => editForm.value.personId || null,
+  set: (value) => {
+    editForm.value.personId = value ?? 0
+  },
+})
 
 function startEdit(item: ConfirmationGroup['items'][number], personId: number | null) {
   editingId.value = item.id
@@ -156,8 +166,7 @@ async function saveEdit(factId: number) {
     })
     editingId.value = null
     dropItem(factId)
-    flash.value = '已修改并确认'
-    window.setTimeout(() => (flash.value = ''), 1600)
+    message.success('已修改并确认')
   } catch (err) {
     showError(err, '修改失败')
   } finally {
@@ -177,8 +186,7 @@ async function assignOne(rawInputId: number) {
     await api.post(`/raw-inputs/${rawInputId}/assign`, { person_id: personId })
     delete pickedPerson.value[rawInputId]
     dropItem(rawInputId)
-    flash.value = '已指派，正在按这个人重新抽取'
-    window.setTimeout(() => (flash.value = ''), 2000)
+    message.success('已指派，正在按这个人重新抽取')
 
     // 指派会触发后台重新抽取，抽出来的新事实应当出现在这个列表里。
     // 以前只弹一句话，界面什么都不变，用户以为没生效。抽取是异步的，
@@ -217,10 +225,13 @@ onMounted(async () => {
       @action="confirmAll()"
     />
 
-    <p v-if="error" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">{{ error }}</p>
-    <p v-if="flash" class="mb-3 rounded-md bg-success/10 px-3 py-2 text-sm text-success">{{ flash }}</p>
+    <NAlert v-if="error" type="warning" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
+      {{ error }}
+    </NAlert>
 
-    <div v-if="loading" class="text-sm text-ink-soft">加载中…</div>
+    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+      <NSpin size="small" /> 加载中…
+    </div>
 
     <template v-else-if="groups.length">
       <section v-for="group in groups" :key="group.person_id ?? 'unknown'" class="mb-6">
@@ -230,10 +241,10 @@ onMounted(async () => {
         </h2>
 
         <div class="space-y-2">
-          <div v-for="item in group.items" :key="item.id" class="card p-4">
+          <NCard v-for="item in group.items" :key="item.id" class="p-4" :content-style="{ padding: 0 }">
             <div class="mb-1 text-sm">{{ item.content }}</div>
             <div class="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-              <span class="tag">{{ item.category }}</span>
+              <NTag size="small">{{ item.category }}</NTag>
               <span v-if="item.kind === 'fact'">置信度 {{ (item.confidence * 100).toFixed(0) }}%</span>
               <a
                 v-if="item.thumb_url"
@@ -253,79 +264,65 @@ onMounted(async () => {
 
             <!-- 归属待定：选人 → 指派，走 /raw-inputs/{id}/assign -->
             <div v-if="item.kind === 'unassigned'" class="flex gap-2">
-              <select
-                v-model="pickedPerson[item.id]"
-                class="input min-w-0 flex-1"
+              <NSelect
+                v-model:value="pickedPerson[item.id]"
+                :options="personOptions"
+                placeholder="选一个人…"
+                class="min-w-0 flex-1"
                 :disabled="busy !== null"
-              >
-                <option :value="undefined" disabled>选一个人…</option>
-                <option v-for="person in persons" :key="person.id" :value="person.id">
-                  {{ person.nickname }}
-                </option>
-              </select>
-              <button
-                class="btn btn-primary shrink-0"
+              />
+              <NButton
+                type="primary"
+                class="shrink-0"
                 :disabled="busy !== null || !pickedPerson[item.id]"
                 @click="assignOne(item.id)"
               >
                 指派
-              </button>
+              </NButton>
             </div>
 
             <!-- 已归属：确认 / 驳回 / 改正后确认 -->
             <div v-else-if="editingId === item.id" class="space-y-2">
-              <textarea
-                v-model="editForm.content"
-                class="input h-20 resize-none"
+              <NInput
+                v-model:value="editForm.content"
+                type="textarea"
+                :autosize="{ minRows: 3, maxRows: 6 }"
                 maxlength="2000"
-              ></textarea>
+                class="w-full"
+              />
               <div class="flex gap-2">
-                <select v-model="editForm.personId" class="input min-w-0 flex-1">
-                  <option :value="0" disabled>归属给谁…</option>
-                  <option v-for="person in persons" :key="person.id" :value="person.id">
-                    {{ person.nickname }}
-                  </option>
-                </select>
-                <select v-model="editForm.category" class="input min-w-0 flex-1">
-                  <option v-for="category in CATEGORIES" :key="category.value" :value="category.value">
-                    {{ category.label }}
-                  </option>
-                </select>
+                <NSelect
+                  v-model:value="editPersonId"
+                  :options="personOptions"
+                  placeholder="归属给谁…"
+                  class="min-w-0 flex-1"
+                />
+                <NSelect
+                  v-model:value="editForm.category"
+                  :options="CATEGORIES"
+                  class="min-w-0 flex-1"
+                />
               </div>
               <div class="flex gap-2">
-                <button class="btn btn-primary" :disabled="busy !== null" @click="saveEdit(item.id)">
+                <NButton type="primary" :disabled="busy !== null" @click="saveEdit(item.id)">
                   保存并确认
-                </button>
-                <button class="btn btn-ghost" :disabled="busy !== null" @click="editingId = null">
-                  取消
-                </button>
+                </NButton>
+                <NButton secondary :disabled="busy !== null" @click="editingId = null">取消</NButton>
               </div>
             </div>
 
             <div v-else class="flex gap-2">
-              <button
-                class="btn btn-primary"
-                :disabled="busy !== null"
-                @click="confirmOne(item.id)"
-              >
+              <NButton type="primary" :disabled="busy !== null" @click="confirmOne(item.id)">
                 确认
-              </button>
-              <button
-                class="btn btn-ghost"
-                :disabled="busy !== null"
-                @click="rejectOne(item.id)"
-              >
+              </NButton>
+              <NButton secondary :disabled="busy !== null" @click="rejectOne(item.id)">
                 驳回
-              </button>
-              <button
-                class="btn btn-ghost"
-                :disabled="busy !== null"
-                @click="startEdit(item, group.person_id)"
-              >
+              </NButton>
+              <NButton secondary :disabled="busy !== null" @click="startEdit(item, group.person_id)">
                 改
-              </button>
+              </NButton>
             </div>
-          </div>
+          </NCard>
         </div>
       </section>
     </template>

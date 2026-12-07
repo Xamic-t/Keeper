@@ -18,10 +18,12 @@
  */
 
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { NAlert, NButton, NInput, NSpin } from 'naive-ui'
 
 import { ApiError, api, csrfToken, handleUnauthorized } from '@/api/client'
 import type { AssistantAction, AssistantMessage, AssistantTurn } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import { inputTestId } from '@/lib/testid'
 import {
   describeAction,
   describeArgs,
@@ -430,22 +432,26 @@ onMounted(loadHistory)
     <PageHeader title="助理" subtitle="说一句话就能记事、建待办、查人。图片也可以直接发。" />
 
     <div class="flex items-center justify-between pb-2 text-xs text-ink-soft">
-      <span v-if="loading">正在读历史…</span>
+      <span v-if="loading" class="flex items-center gap-1">
+        <NSpin size="small" /> 正在读历史…
+      </span>
       <span v-else-if="messages.length">{{ messages.length }} 条消息</span>
       <span v-else>还没有对话</span>
-      <button
+      <NButton
         v-if="messages.length"
+        quaternary
+        size="tiny"
         class="rounded-lg px-2 py-1 transition hover:bg-surface disabled:opacity-50"
         :disabled="clearing"
         @click="clearHistory"
       >
         {{ clearing ? '清空中…' : '清空对话' }}
-      </button>
+      </NButton>
     </div>
 
-    <p v-if="errorText" class="mb-2 rounded-xl bg-surface px-3 py-2 text-sm text-accent">
+    <NAlert v-if="errorText" type="error" class="mb-2 rounded-xl bg-surface px-3 py-2 text-sm text-accent">
       {{ errorText }}
-    </p>
+    </NAlert>
 
     <div
       ref="listEl"
@@ -453,14 +459,15 @@ onMounted(loadHistory)
     >
       <div v-if="!loading && !messages.length" class="flex h-full flex-col justify-center gap-3 px-2">
         <p class="text-sm text-ink-soft">你可以这么说：</p>
-        <button
+        <NButton
           v-for="item in SUGGESTIONS"
           :key="item"
+          quaternary
           class="rounded-xl border border-border bg-surface px-3 py-2 text-left text-sm transition hover:border-accent"
           @click="useSuggestion(item)"
         >
           {{ item }}
-        </button>
+        </NButton>
         <p class="pt-2 text-xs text-ink-soft">
           发了图会先识别内容、进确认队列；建待办/事件会立刻生效，气泡下面能点过去看。
         </p>
@@ -480,13 +487,15 @@ onMounted(loadHistory)
             </div>
             <div class="flex justify-end gap-2 text-xs text-ink-soft">
               <span v-if="bubble.status === 'sending'">发送中…</span>
-              <button
+              <NButton
                 v-else-if="bubble.status === 'failed'"
+                quaternary
+                size="tiny"
                 class="text-accent hover:underline"
                 @click="retry(bubble)"
               >
                 重试
-              </button>
+              </NButton>
             </div>
           </div>
         </div>
@@ -568,17 +577,20 @@ onMounted(loadHistory)
     <div class="mt-3 rounded-2xl border border-border bg-surface p-2">
       <div v-if="pendingPreview" class="mb-2 flex items-center gap-2 px-1">
         <img :src="pendingPreview" alt="待发图片" class="h-14 w-14 rounded-lg object-cover" />
-        <button class="text-xs text-ink-soft hover:text-ink" @click="clearFile">移除</button>
+        <NButton quaternary size="tiny" class="text-xs text-ink-soft hover:text-ink" @click="clearFile">
+          移除
+        </NButton>
       </div>
 
       <div class="flex items-end gap-2">
-        <button
+        <NButton
+          quaternary
           class="shrink-0 rounded-xl px-2 py-2 text-lg text-ink-soft transition hover:bg-bg-alt"
           title="发一张截图"
           @click="fileInput?.click()"
         >
           📎
-        </button>
+        </NButton>
         <input
           ref="fileInput"
           type="file"
@@ -586,14 +598,22 @@ onMounted(loadHistory)
           class="hidden"
           @change="pickFile"
         />
-        <textarea
-          v-model="input"
-          rows="1"
+        <NInput
+          v-model:value="input"
+          type="textarea"
+          :autosize="{ minRows: 1, maxRows: 6 }"
+          :input-props="inputTestId('assistant-input')"
           placeholder="说点什么…"
           class="max-h-32 min-h-[2.5rem] flex-1 resize-none bg-transparent px-1 py-2 text-sm outline-none placeholder:text-ink-soft"
           @keydown="onKeydown"
         />
-        <button class="btn btn-primary shrink-0" :disabled="!canSend" @click="send">发送</button>
+        <NButton
+          type="primary"
+          class="shrink-0"
+          data-testid="assistant-send"
+          :disabled="!canSend"
+          @click="send"
+        >发送</NButton>
       </div>
       <p class="hidden px-2 pt-1 text-[11px] text-ink-soft lg:block">
         Enter 发送 · Shift+Enter 换行 · 📎 发截图（会先识别内容，进确认队列）

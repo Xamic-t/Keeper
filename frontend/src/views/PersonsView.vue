@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { PersonListItem, TagOut } from '@/api/types'
@@ -47,6 +48,17 @@ const tagOptions = computed(() => {
   }
   return [...seen.entries()].map(([label, value]) => ({ label, value }))
 })
+
+/** 「全部人」value 仍是 ''，NSelect 与原来的空 option 语义一致。 */
+const tagFilterOptions = computed(() => [
+  { label: '全部人', value: '' },
+  ...tagOptions.value,
+])
+
+/** 纯 e2e 锚点：NSelect 的选项是库生成的 div，没有 role，getByRole 定位不到。 */
+function tagFilterNodeProps() {
+  return { 'data-testid': 'tag-filter-option' }
+}
 
 /** 标签筛选在前端做：20 人规模不值得为它加后端联表查询；先拉全量 tags，再按 person_id 过滤。 */
 const visibleItems = computed(() => {
@@ -117,65 +129,77 @@ onMounted(() => {
     <PageHeader title="人" :subtitle="`共 ${visibleItems.length} 位`" action-label="新建" @action="showCreate = true" />
 
     <div class="mb-4 flex gap-2">
-      <input
-        v-model="keyword"
-        class="input"
+      <NInput
+        v-model:value="keyword"
+        class="min-w-0 flex-1"
         placeholder="搜昵称或别名"
         @keyup.enter="search"
       />
-      <button class="btn btn-ghost shrink-0" @click="search">搜索</button>
+      <NButton secondary class="shrink-0" @click="search">搜索</NButton>
     </div>
 
     <div v-if="tagOptions.length" class="mb-4">
       <label class="block text-xs text-ink-soft">
         按标签筛，比如「谁喜欢白茶」
-        <select v-model="tagFilter" class="input mt-1">
-          <option value="">全部人</option>
-          <option v-for="option in tagOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+        <NSelect
+          v-model:value="tagFilter"
+          :options="tagFilterOptions"
+          :node-props="tagFilterNodeProps"
+          data-testid="tag-filter"
+          class="mt-1"
+        />
       </label>
     </div>
 
-    <p v-if="listError" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+    <NAlert v-if="listError" type="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
       {{ listError }}
-    </p>
+    </NAlert>
 
-    <form v-if="showCreate" class="card mb-4 space-y-3 p-4" @submit.prevent="create">
-      <input v-model="nickname" class="input" placeholder="称呼，比如「王姐」" maxlength="50" />
-      <p v-if="error" class="text-sm text-accent-deep">{{ error }}</p>
-      <div class="flex gap-2">
-        <button class="btn btn-primary" type="submit" :disabled="creating">创建</button>
-        <button class="btn btn-ghost" type="button" @click="showCreate = false">取消</button>
-      </div>
-    </form>
+    <NCard v-if="showCreate" class="mb-4 p-4" :content-style="{ padding: 0 }">
+      <form class="space-y-3" @submit.prevent="create">
+        <NInput v-model:value="nickname" class="w-full" placeholder="称呼，比如「王姐」" maxlength="50" />
+        <p v-if="error" class="text-sm text-accent-deep">{{ error }}</p>
+        <div class="flex gap-2">
+          <NButton type="primary" attr-type="submit" :disabled="creating" :loading="creating">
+            创建
+          </NButton>
+          <NButton secondary attr-type="button" @click="showCreate = false">取消</NButton>
+        </div>
+      </form>
+    </NCard>
 
-    <div v-if="loading" class="text-sm text-ink-soft">加载中…</div>
+    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+      <NSpin size="small" /> 加载中…
+    </div>
 
     <div v-else-if="visibleItems.length" class="space-y-2">
       <RouterLink
         v-for="person in visibleItems"
         :key="person.id"
         :to="{ name: 'person', params: { id: person.id } }"
-        class="card flex items-center gap-3 px-4 py-3"
+        class="block"
+        data-testid="person-card"
       >
-        <div
-          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm text-accent-deep"
-        >
-          {{ person.nickname.slice(0, 1) }}
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
-            <span class="font-medium">{{ person.nickname }}</span>
-            <span class="tag">{{ stageLabels[person.stage] ?? person.stage }}</span>
-            <span v-if="person.stage_source === 'manual'" class="tag">手动</span>
+        <NCard hoverable class="px-4 py-3" :content-style="{ padding: 0 }">
+          <div class="flex items-center gap-3">
+            <div
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm text-accent-deep"
+            >
+              {{ person.nickname.slice(0, 1) }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="font-medium">{{ person.nickname }}</span>
+                <NTag size="small">{{ stageLabels[person.stage] ?? person.stage }}</NTag>
+                <NTag v-if="person.stage_source === 'manual'" size="small">手动</NTag>
+              </div>
+              <div v-if="person.tags.length" class="mt-1 flex flex-wrap gap-1">
+                <NTag v-for="tag in person.tags" :key="tag" size="small">{{ tag }}</NTag>
+              </div>
+            </div>
+            <span class="text-ink-soft">→</span>
           </div>
-          <div v-if="person.tags.length" class="mt-1 flex flex-wrap gap-1">
-            <span v-for="tag in person.tags" :key="tag" class="tag">{{ tag }}</span>
-          </div>
-        </div>
-        <span class="text-ink-soft">→</span>
+        </NCard>
       </RouterLink>
     </div>
 
@@ -186,7 +210,7 @@ onMounted(() => {
     />
 
     <div v-if="visibleItems.length" class="mt-6 text-center">
-      <button class="btn btn-ghost" @click="router.push({ name: 'ingest' })">投喂截图</button>
+      <NButton secondary @click="router.push({ name: 'ingest' })">投喂截图</NButton>
     </div>
   </div>
 </template>

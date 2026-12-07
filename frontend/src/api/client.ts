@@ -8,7 +8,7 @@
  *  · 只读演示模式（?demo=1 / VITE_DEMO_MODE）在前端拦截，不请求网络
  */
 
-import { demoEnvelope, demoEnabled } from '@/demo/fixtures'
+import { demoEnabled } from '@/demo/flag'
 
 export interface ApiErrorShape {
   code: string
@@ -99,7 +99,9 @@ async function request<T>(
   const method = (options.method ?? 'GET').toUpperCase()
 
   // 断网演示：命中 fixture 就直接返回，不发请求、不碰真实数据。
+  // 数据本体按需 import()：它有 6.9 KB，正常用户一辈子不会用到，不该进首屏 chunk。
   if (demoEnabled()) {
+    const { demoEnvelope } = await import('@/demo/fixtures')
     const demo = demoEnvelope(path, method, options.query, options.body)
     if (demo !== undefined) {
       return (options.raw ? demo : demo.data) as T
