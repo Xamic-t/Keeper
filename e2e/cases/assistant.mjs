@@ -30,13 +30,14 @@ export async function run({ page, config, shot }) {
   expect(body.includes('保存并打开'), '不该再让用户粘 token').toBe(false)
   expect(await page.locator('iframe#harness-frame').count(), '不该再有 iframe').toBe(0)
 
-  // 输入框必须可用
-  const box = page.locator('textarea')
+  // 输入框必须可用（NInput type="textarea" 内部就是真实 <textarea>，
+  // 锚点用 view 里挂在 textarea 上的 data-testid，不再靠标签名裸选）
+  const box = page.getByTestId('assistant-input')
   expect(await box.count(), '要有输入框').toBeGreaterThan(0)
   await box.fill('11 月 4 号王姐生日，帮我建个待办')
   expect(await box.inputValue(), '能把字打进去').toContain('11 月 4 号')
 
-  // 发送按钮存在且可用
+  // 发送按钮存在且可用（可访问名保持「发送」不变）
   const sendBtn = page.getByRole('button', { name: '发送' })
   expect(await sendBtn.count(), '要有发送按钮').toBeGreaterThan(0)
   expect(await sendBtn.isEnabled(), '有文字时发送应可点').toBe(true)

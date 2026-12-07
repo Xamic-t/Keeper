@@ -13,7 +13,9 @@ export const meta = {
 
 export async function run({ page, config }) {
   await page.goto(`${config.baseURL}/todos`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('form input', { timeout: 15_000 })
+  // 待办页的标题输入框：NInput 内部渲染的是真实 <input>，按可访问角色定位，
+  // 不再依赖 `form input` 这种结构选择器（ARCHITECTURE §8.1）。
+  await page.getByRole('textbox').first().waitFor({ timeout: 15_000 })
 
   // 把 cookie 清掉，模拟"开着开着会话过期"
   await page.context().clearCookies()

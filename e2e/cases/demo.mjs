@@ -24,8 +24,10 @@ export async function run({ page, config, shot }) {
   await shot('today')
 
   await page.goto(`${config.baseURL}/persons`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('a.card', { timeout: 10_000 })
-  await page.locator('a.card', { hasText: '王姐' }).first().click()
+  // NCard 之后卡片不再是 a.card，锚点统一走 data-testid（见 ARCHITECTURE §8.1）
+  const cards = page.getByTestId('person-card')
+  await cards.first().waitFor({ timeout: 10_000 })
+  await cards.filter({ hasText: '王姐' }).first().click()
   await page.waitForURL(/\/persons\/1/, { timeout: 10_000 })
   await page.waitForTimeout(500)
 

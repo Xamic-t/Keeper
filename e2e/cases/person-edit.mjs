@@ -8,14 +8,21 @@ export const meta = { name: 'person-edit', smoke: false, describe: '改昵称/�
 const ORIGINAL = '测试甲'
 const RENAMED = '测试甲（改过）'
 
-export async function run({ page, config, shot }) {
-  // 删除都带 confirm()，Playwright 默认会"取消"掉弹窗 —— 不显式接受，点了等于没点
-  page.on('dialog', (dialog) => {
-    void dialog.accept()
-  })
+/**
+ * 删除现在走 useDialog().warning({ positiveText: '确认' })，原生 confirm() 已不存在，
+ * page.on('dialog') 不再触发——必须等弹窗出来再点「确认」。
+ * 点完等弹窗消失：onPositiveClick 是 async，弹窗在它 resolve（含重新 load）之后才关。
+ */
+async function confirmDialog(page) {
+  const dialog = page.getByRole('dialog')
+  await dialog.waitFor({ state: 'visible', timeout: 5000 })
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 10_000 })
+}
 
+export async function run({ page, config, shot }) {
   await page.goto(`${config.baseURL}/persons`, { waitUntil: 'domcontentloaded' })
-  await page.locator('a.card', { hasText: ORIGINAL }).first().click()
+  await page.getByTestId('person-card').filter({ hasText: ORIGINAL }).first().click()
   await page.waitForURL(/\/persons\/\d+/, { timeout: 10_000 })
   await page.waitForTimeout(800)
 
@@ -25,11 +32,11 @@ export async function run({ page, config, shot }) {
   expect(head.includes('core（manual）'), '不该出现英文枚举').toBe(false)
 
   // ① 改昵称 → 刷新还在
-  await page.click('button:has-text("编辑")')
-  await page.waitForSelector('input.input', { timeout: 5000 })
-  const nicknameInput = page.locator('label:has-text("称呼") input')
+  await page.getByRole('button', { name: '编辑' }).click()
+  const nicknameInput = page.getByLabel('称呼')
+  await nicknameInput.waitFor({ timeout: 5000 })
   await nicknameInput.fill(RENAMED)
-  await page.click('button:has-text("保存")')
+  await page.getByTestId('info-save').click()
   await page.waitForTimeout(1200)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1200)
@@ -37,38 +44,41 @@ export async function run({ page, config, shot }) {
   await shot('renamed')
 
   // 改回去，别把种子数据搞脏
-  await page.click('button:has-text("编辑")')
-  await page.locator('label:has-text("称呼") input').fill(ORIGINAL)
-  await page.click('button:has-text("保存")')
+  await page.getByRole('button', { name: '编辑' }).click()
+  await page.getByLabel('称呼').waitFor({ timeout: 5000 })
+  await page.getByLabel('称呼').fill(ORIGINAL)
+  await page.getByTestId('info-save').click()
   await page.waitForTimeout(1200)
   expect(await page.locator('body').innerText(), '昵称应改回').toContain(ORIGINAL)
 
   // ② 记一笔往来 → 列表里出现 → 删掉
-  await page.click('button:has-text("记一笔")')
-  await page.waitForSelector('input[placeholder="金额"]', { timeout: 5000 })
-  await page.fill('input[placeholder="金额"]', '128.50')
-  await page.fill('input[placeholder="备注（可空）"]', 'e2e 记的一笔')
-  await page.click('form button:has-text("保存")')
+  await page.getByRole('button', { name: '记一笔' }).click()
+  const amountInput = page.getByPlaceholder('金额')
+  await amountInput.waitFor({ timeout: 5000 })
+  await amountInput.fill('128.50')
+  await page.getByPlaceholder('备注（可空）').fill('e2e 记的一笔')
+  await page.getByTestId('ledger-submit').click()
   await page.waitForTimeout(1500)
-  expect(await page.locator('text=128.50').count(), '往来应出现在列表').toBeGreaterThan(0)
+  expect(await page.getByText('128.50').count(), '往来应出现在列表').toBeGreaterThan(0)
   await shot('ledger')
 
-  // 删掉所有 128.50 的往来（含上次失败留下的），按"这一行里有删除按钮"来定位 ——
-  // 只按 class + 文本选会撞上「往来 / 记一笔」那个标题行
-  const deleteButton = page.locator('button:has-text("删")')
-  const rows = page.locator('div.flex.items-center.justify-between', { hasText: '128.50' })
+  // 删掉所有 128.50 的往来（含上次失败留下的）。
+  // 行本身没有 role，用例只按「这一行里有删除按钮」定位；「删」在事实区和往来区各有一个，
+  // 所以行与按钮都挂 data-testid，避免撞车。
+  const rows = page.getByTestId('ledger-row').filter({ hasText: '128.50' })
   for (let guard = 0; guard < 5; guard += 1) {
-    const row = rows.filter({ has: deleteButton }).first()
+    const row = rows.first()
     if ((await row.count()) === 0) break
-    await row.locator('button:has-text("删")').click()
+    await row.getByTestId('ledger-delete').click()
+    await confirmDialog(page)
     await page.waitForTimeout(1200)
   }
-  expect(await page.locator('text=128.50').count(), '删除后不该还在').toBe(0)
+  expect(await page.getByText('128.50').count(), '删除后不该还在').toBe(0)
 
   // ③ 导出能下载（浏览器会触发 download 事件）
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 10_000 }),
-    page.click('button:has-text("导出 JSON")'),
+    page.getByRole('button', { name: '导出 JSON' }).click(),
   ])
   expect(download.suggestedFilename().endsWith('.json'), '导出文件名应是 .json').toBeTruthy()
 }
