@@ -308,3 +308,39 @@ def test_scan_horizon_is_seven_days() -> None:
     """扫描窗口是 7 天：改这个值会让"提前一周提醒"的承诺失效。"""
     assert reminder_service.SCAN_DAYS == 7
     assert timedelta(days=reminder_service.SCAN_DAYS) == timedelta(days=7)
+
+
+async def test_env_fallback_is_redacted_when_multiple_accounts(
+    two_users: tuple[Account, Account], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """多账号下走 .env 全局兜底通道时，只发摘要、不发原文（2026-12-07 加固，R2-01）。
+
+    `.env` 里的 webhook 不属于任何用户；照发原文等于把 A 的人名、事实、话术
+    推到 B 的手机上。单账号时行为不变（见上一个用例）。
+    """
+    monkeypatch.setattr(settings, "wecom_webhook", "https://example.invalid/hook")
+    monkeypatch.setattr(settings, "pushplus_token", None)
+
+    sent: list[notify.Outgoing] = []
+
+    async def fake_send_via(channel: NotificationChannel, message: notify.Outgoing) -> bool:
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(notify, "send_via", fake_send_via)
+
+    original = notify.Outgoing(
+        title="该联系王姐了",
+        markdown="王姐喜欢白茶\n\n**依据**\n- 上次聊天提到",
+        text="该联系王姐了\n王姐喜欢白茶",
+    )
+    user_a, _user_b = two_users
+    async with rls_session(user_a.id) as session:
+        channel_name = await notify.push(session, user_a.id, original)
+
+    assert channel_name == "环境变量·企微"
+    assert len(sent) == 1
+    body = f"{sent[0].title}\n{sent[0].markdown}\n{sent[0].text}"
+    assert "王姐" not in body
+    assert "白茶" not in body
+    assert "Keeper 有新提醒" in body

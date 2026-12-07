@@ -222,6 +222,9 @@ async def get_today(session: AsyncSession, user_id: int, today: date | None = No
         await todo_service.ensure_daily_template(session, user_id, reference)
     except Exception as exc:  # noqa: BLE001 — 模板任务失败不该挡住整页
         logger.warning("daily template failed kind=%s", type(exc).__name__)
+        # 事务可能已经 aborted：不回滚的话后面几块会在坏事务上再炸一次，
+        # 用户看到的是「整页 degraded + 零任务」（2026-12-07，R2-04）。
+        await session.rollback()
         view.degraded = True
 
     try:
@@ -229,18 +232,27 @@ async def get_today(session: AsyncSession, user_id: int, today: date | None = No
         view.tasks, view.tasks_more = rank_tasks(tasks)
     except Exception as exc:  # noqa: BLE001
         logger.warning("collect tasks failed kind=%s", type(exc).__name__)
+        # 事务可能已经 aborted：不回滚的话后面几块会在坏事务上再炸一次，
+        # 用户看到的是「整页 degraded + 零任务」（2026-12-07，R2-04）。
+        await session.rollback()
         view.degraded = True
 
     try:
         view.pending_count, view.pending_preview = await _pending_block(session)
     except Exception as exc:  # noqa: BLE001
         logger.warning("pending block failed kind=%s", type(exc).__name__)
+        # 事务可能已经 aborted：不回滚的话后面几块会在坏事务上再炸一次，
+        # 用户看到的是「整页 degraded + 零任务」（2026-12-07，R2-04）。
+        await session.rollback()
         view.degraded = True
 
     try:
         view.recent = await _recent_block(session)
     except Exception as exc:  # noqa: BLE001
         logger.warning("recent block failed kind=%s", type(exc).__name__)
+        # 事务可能已经 aborted：不回滚的话后面几块会在坏事务上再炸一次，
+        # 用户看到的是「整页 degraded + 零任务」（2026-12-07，R2-04）。
+        await session.rollback()
         view.degraded = True
 
     return view

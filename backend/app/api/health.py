@@ -1,6 +1,5 @@
 """健康检查。唯一不需要登录的接口，供 Docker healthcheck 和人工排查使用。"""
 
-import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +10,6 @@ from app.config import settings
 from app.core.response import DataResponse, ok
 from app.db import check_database
 
-logger = logging.getLogger(__name__)
 router = APIRouter(tags=["system"])
 
 

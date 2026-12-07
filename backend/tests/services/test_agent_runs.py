@@ -116,6 +116,8 @@ async def test_persist_failure_does_not_raise(
         await tracker.persist()  # 只记日志，不抛
 
     # 可区分：「persist 根本没跑」与「跑了、失败、被兜住」不能长一个样。
-    # 日志必须带上具体原因（docs/40 M11 已把 type(exc).__name__ 改成 str(exc)）。
-    assert "db down" in caplog.text
+    # 2026-12-07 起只记异常类型、不记 str(exc)：数据库异常的文本里带
+    # `[parameters: (...)]`，那是人名、事实内容与金额（隐私红线 §14.3）。
+    assert "RuntimeError" in caplog.text
     assert tracker.run_id in caplog.text
+    assert "db down" not in caplog.text

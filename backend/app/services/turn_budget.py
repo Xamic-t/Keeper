@@ -16,10 +16,11 @@
 """
 
 import threading
-from typing import Final
 
-# 与 conversation.MAX_ACTIONS_PER_TURN 保持同一个口径（§19.7.10 一轮最多 3 个动作）
-MAX_ACTIONS_PER_TURN: Final = 3
+# 一轮最多 3 个动作（§19.7.10）。直接引用 conversation 的常量，不各写一份：
+# 原来两处各写一个 3，只靠注释「保持同一个口径」，改一处另一处不会跟着变
+# （2026-12-07，R2-19）。
+from app.services.conversation import MAX_ACTIONS_PER_TURN  # noqa: E402
 
 _lock = threading.Lock()
 # user_id -> 当前活跃轮的 run_id

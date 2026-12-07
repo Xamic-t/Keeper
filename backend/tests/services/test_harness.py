@@ -95,3 +95,48 @@ def test_tool_labels_cover_every_tool_we_ship() -> None:
         "keeper_ledger",
     }
     assert expected <= set(harness.TOOL_LABELS)
+
+
+def test_child_env_drops_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """子进程拿不到库口令 / SECRET_KEY / 推送 webhook（2026-12-07 加固，R2-07）。
+
+    dsh 是第三方 agent 运行时，它的工具能读自己的环境变量；这些键一旦进去，
+    库口令能直连数据库绕过 RLS，SECRET_KEY 能伪造登录 cookie。
+    """
+    monkeypatch.setenv("SECRET_KEY", "super-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://keeper_app:pw@localhost/keeper")
+    monkeypatch.setenv("APP_DB_PASSWORD", "pw")
+    monkeypatch.setenv("DB_PASSWORD", "pw")
+    monkeypatch.setenv("WECOM_WEBHOOK", "https://example.invalid/hook")
+    monkeypatch.setenv("PUSHPUS_TOKEN", "token")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope")
+    monkeypatch.setenv("SOME_FUTURE_TOKEN", "oops")
+    monkeypatch.setenv("KEEPER_ASSISTANT_TOKEN", "keep-me")
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    env = harness._child_env()
+
+    for leaked in (
+        "SECRET_KEY",
+        "DATABASE_URL",
+        "APP_DB_PASSWORD",
+        "DB_PASSWORD",
+        "WECOM_WEBHOOK",
+        "PUSHPUS_TOKEN",
+        "DASHSCOPE_API_KEY",
+        "SOME_FUTURE_TOKEN",
+    ):
+        assert leaked not in env, f"{leaked} 不该进子进程"
+    # 我们自己签给子进程的用户级令牌必须留着，否则侧车起不来
+    assert env["KEEPER_ASSISTANT_TOKEN"] == "keep-me"
+    assert env["PATH"] == "/usr/bin"
+
+
+def test_env_issues_user_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_env` 仍然显式设三个键：API 地址、用户级令牌、模型 key。"""
+    monkeypatch.setattr(settings, "deepseek_api_key", None)
+    env = harness._env(user_id=4242)
+
+    assert env["KEEPER_API"]
+    assert env["KEEPER_ASSISTANT_TOKEN"]
+    assert "SECRET_KEY" not in env

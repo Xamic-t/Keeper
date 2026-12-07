@@ -107,14 +107,22 @@ def _render_prompt(person: Person, relationship: Relationship | None, facts: lis
         "taboo": relationship.taboo if relationship else [],
         "facts": [{"category": fact.category, "content": fact.content} for fact in facts],
     }
-    return (
-        template.replace("{nickname}", person.nickname)
-        .replace("{aliases}", json.dumps(payload["aliases"], ensure_ascii=False))
-        .replace("{stage}", str(payload["stage"]))
-        .replace("{roles}", json.dumps(payload["roles"], ensure_ascii=False))
-        .replace("{birthday}", str(payload["birthday"] or ""))
-        .replace("{taboo}", json.dumps(payload["taboo"], ensure_ascii=False))
-        .replace("{facts}", json.dumps(payload["facts"], ensure_ascii=False, indent=2))
+    # 一次性替换，不是链式 .replace()：昵称/别名是用户可控内容，里面若含 "{taboo}"
+    # 这类占位符文本，链式替换会把它当占位符再替换一次，prompt 就被污染了
+    # （2026-12-07，R1-29）。
+    values = {
+        "nickname": person.nickname,
+        "aliases": json.dumps(payload["aliases"], ensure_ascii=False),
+        "stage": str(payload["stage"]),
+        "roles": json.dumps(payload["roles"], ensure_ascii=False),
+        "birthday": str(payload["birthday"] or ""),
+        "taboo": json.dumps(payload["taboo"], ensure_ascii=False),
+        "facts": json.dumps(payload["facts"], ensure_ascii=False, indent=2),
+    }
+    return re.sub(
+        r"\{(nickname|aliases|stage|roles|birthday|taboo|facts)\}",
+        lambda match: values[match.group(1)],
+        template,
     )
 
 
