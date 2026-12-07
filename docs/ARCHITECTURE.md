@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.3 · 2026-11-06（V2 代码评审整改：清掉全局 token 旁路、一轮动作预算、幂等并发、文档回写）
+> 版本：v3.5 · 2026-12-07（P1 首屏体积整改：撤掉零调用的 `NNotificationProvider`、`App.vue` 不再引入 `lightTheme`、离线演示数据按需加载；视觉与行为不变）
 
 ---
 
@@ -166,6 +166,11 @@ Harness 是 API 进程内的常驻子进程（见 19.7.12），前端零感知�
 > **规则：更换语言、框架或核心 SDK，必须先改本节，写明原因，再动代码。**
 > 允许的理由：安全漏洞无补丁 / 核心依赖停止维护 / 已确认的性能瓶颈。
 > 不允许的理由："看起来更先进" / "网上说那个更快" / "想试试新技术"。
+>
+> **例外（2026-11-13 登记）**：上面三条是"技术栈底座"的替换判据，**不覆盖项目所有者直接拍板的产品 / 工程决策**。
+> 这类决策同样必须**先改本文、写明可核查的理由、再动代码**；但理由要落到**维护成本或能力缺口**，
+> 不得包装成"性能瓶颈"来套用上面的条款。已登记的例外只有一条：**§7.6.2 引入 Naive UI**。
+> 它换的是"UI 原子组件由谁实现"，**没有更换语言、框架、后端 SDK，也没动表结构 / 接口 / 部署拓扑**。
 
 ### 7.1 定稿
 
@@ -288,11 +293,12 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 | 样式 | `tailwindcss` + `@tailwindcss/vite` | 4.x | 全部 | 手写 CSS，且 token 无法集中管理 |
 | 构建 | `vite` | 6.x | dev server / 打包 | — |
 | 类型 | `vue-tsc`、`openapi-typescript` | 2.x / 7.x | 类型检查、`npm run gen:types` 从后端代码导出 `schema.d.ts` | 前后端字段漂移只能运行时发现 |
-| PWA | `vite-plugin-pwa` | 1.x | manifest + service worker；静态资源预缓存，`/api` 网络优先 | 手机不能“添加到主屏幕”，断网只剩白屏 |
+| **UI 组件库** | **`naive-ui`** | **2.45.x** | 全部 view 的按钮 / 表单 / 弹窗 / 表格 / 标签 / 提示 / 空态等**带行为组件** | 12 个 view 约 259–320 处手写 UI 元素各写一遍，且缺焦点管理、键盘导航、ARIA 与一致的禁用 / 加载 / 校验态；详见 §7.6.2 与 `docs/43` |
+| PWA | `vite-plugin-pwa` | 2.x | manifest + service worker；静态资源预缓存，`/api` 网络优先 | 手机不能"添加到主屏幕"，断网只剩白屏 |
 | 前端单测 | `vitest` + `happy-dom` | 5.x / 21.x | `npm test`：client 契约、calendar store、demo fixture | 交互回归只能手工点 |
-| 端到端 | `playwright`（根目录 `e2e/`，不放进前端依赖） | 1.x | 真浏览器 8 条用例 | 只能靠人工验收 |
+| 端到端 | `playwright`（根目录 `e2e/`，不放进前端依赖） | 1.x | 真浏览器 10 条用例 | 只能靠人工验收 |
 
-**唯一的"大件"依赖：日历网格**
+**大件依赖之一：日历网格**（另一个是 §7.6.2 的 UI 组件库）
 
 | 项 | 内容 |
 |---|---|
@@ -313,7 +319,25 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 
 详细交接见 [`18-日历页接入交接.md`](./18-日历页接入交接.md)。
 
-**前端明确不用**：任何 UI 组件库（Element Plus / Naive UI / Vuetify）、`htmx`+服务端渲染、图表库、`axios`（`fetch` 够用）。
+#### 7.6.2 UI 组件库：Naive UI（2026-11-13 拍板，v3.4 生效）
+
+**被撤销的旧禁令**：v3.3 本节原有一行「前端明确不用：任何 UI 组件库（Element Plus / Naive UI / Vuetify）」。项目所有者 2026-11-13 明确撤销该条：「全部改成 Navi UI……Architecture 给它改了，就是用前端用这个库，我允许了」（"Navi UI" 即 Naive UI；此前已交付 `naive-ui-demo` 与 `boardui-demo` 两套隔离验证稿供对比）。`docs/29` 的 D-13 由此关闭。
+
+**写实理由**（不写成"组件库更先进"，也不套用 §7 的三条技术理由）：12 个 view 约 **259–320 处**手写 UI 元素，`styles.css` 另有 6 个手写组件 class（`.card` / `.btn` / `.btn-primary` / `.btn-ghost` / `.input` / `.tag`）——每个页面各写一遍，且没有焦点管理、键盘导航、ARIA 与一致的禁用 / 加载 / 校验态。引入组件库是为了**消除重复实现与无障碍缺口**，不是更换框架；后端、表结构、接口、认证、部署拓扑**一律不动**。
+
+**为什么是 Naive UI**：CSS-in-JS，不注入全局标签样式表，与 Tailwind 4 preflight 零冲突；TS-first；`themeOverrides` 可直接吃 `styles.css` 现有的 `@theme` 暖米 / 陶土橙令牌；MIT、活跃维护。四方案横向核实与 5 类不推荐项见 `docs/43-前端组件库选型调研.md`。
+
+**落地约束（违反会越写越脏）**：
+
+1. **布局仍归 Tailwind**：组件库只接管"带行为的原子组件"，页面排版继续用 Tailwind 工具类。
+2. **主题只在 `src/theme.ts` 一处定义**：`GlobalThemeOverrides` 逐条映射 `@theme`，不许在 view 里写死色值，也不许用 `!important` 压组件样式。
+3. **三块业务骨架不换**：FullCalendar 的 `.fc` / `.cal-pill`（见 7.6.1 落地约束 1）、`AssistantChatView` 的 SSE `ReadableStream` / `AbortController` / `callId` 配对与气泡 DOM、`nav.ts` 信息架构（`router/ia.test.ts` 有归类断言）。Naive UI 没有聊天、流式、日历网格组件，硬套只会把 V2 评审刚修好的链路改坏。
+4. **Provider 在 `App.vue` 统一挂载，且只挂实际有调用者的**：`NConfigProvider` + `NMessageProvider` + `NDialogProvider`；登录页与管理后台两条裸 `RouterView` 分支也必须被包住，否则 `useMessage` / `useDialog` 在那两个界面会失效。**`NNotificationProvider` 不挂**——全项目零 `useNotification` 调用（2026-12-07 实测），挂上去等于把 `notification` 整条实现（约 16 KB 生成字节）塞进首屏；将来真要用通知再加回并同步本条。
+5. **首屏体积纪律（v3.5 起）**：`App.vue` **不许再 `import { lightTheme }`**——`NConfigProvider` 不传 `theme` 时每个组件回退到自带的 light 主题（`useTheme` 的 `defaultTheme`），与显式传 `lightTheme` 视觉完全一致，而显式传会把**全部组件的 light 主题与 cssr** 拖进入口 chunk（实测入口 361 KB → 290 KB）。同理，任何只为「离线演示 / 调试」服务的数据模块必须按需 `import()`，不许被 `api/client.ts` 之类的基础层静态引入。
+6. **E2E 选择器同步迁移**：原用例依赖 `a.card` / `input.input` / `div.flex.items-center` 以及 5 处原生 `confirm()` 的 `page.on('dialog')`；换成组件后统一改 `getByRole` + `data-testid`，见 §8.1 与 `docs/44`。
+7. **PWA 复验**：`vite-plugin-pwa` 的 `workbox.globPatterns` 与 precache 体积要重验；`theme_color` / `background_color` 保持 `#FAF7F2`；`NetworkOnly` 的 `/api/` 规则不动。
+
+**前端明确不用**：第二套 UI 组件库（Element Plus / PrimeVue / Vuetify / Ant Design Vue）、copy-own 源码型方案（shadcn-vue / BoardUI）、`htmx`+服务端渲染、图表库、`axios`（`fetch` 够用）。
 
 ---
 
@@ -334,6 +358,8 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 
 **规则：不允许手工调缩进和对齐。** 格式不一致 = 没跑 ruff。
 **测试规则**：新增 API 至少有一条 HTTP 层用例；新增 store 逻辑至少有一条 Vitest 用例；改核心交互同步 e2e。
+
+**E2E 选择器规则（v3.4 起）**：UI 换成 Naive UI 后，组件内部 DOM 由库生成，**禁止再用 `a.card` / `input.input` / `div.flex.items-center` 这类手写 class 与 Tailwind 布局类定位**；统一用 `getByRole` / `getByLabel` / `getByText`，实在需要锚点时给业务元素加 `data-testid`。仅 FullCalendar 内部 DOM（`.fc-daygrid` / `.fc-event` / `td[data-date]`）与拖拽坐标例外——那是 §7.6.1 明确保留的第三方结构。**原生 `confirm()` 换成 `NPopconfirm` / `useDialog` 后 `page.on('dialog')` 不再触发，对应用例必须改为点击组件内的确认按钮。**
 
 ### 8.2 类型注解（强制）
 
@@ -1091,7 +1117,8 @@ async def create_user(..., _: User = Depends(require_owner)):
 | **Docker Compose** | ⚠️ 偏重 | 单机项目可以 systemd 跑 | 保留（环境一致 + 迁移方便） |
 | **Caddy** | ❌ 不过度 | 配置量是 Nginx 的 1/10 | 保留 |
 | **Vue 3 + TypeScript** | ❌ 不过度 | 产品负责人指定；学习成本靠类型生成抵消 | 保留 |
-| **FullCalendar 6.x** | ⚠️ 体积偏大（约 250KB gzip） | 但它是唯一"不写就做不完"的前端库：月网格 + 拖拽 + 翻月。§10.1 已明确这块自己写不出来 | 保留，见 7.6.1 |
+| **FullCalendar 6.x** | ⚠️ 体积偏大（约 250KB gzip） | 但它是"不写就做不完"的前端库：月网格 + 拖拽 + 翻月。§10.1 已明确这块自己写不出来 | 保留，见 7.6.1 |
+| **Naive UI 2.45.x** | ❌ 不过度 | 消除 12 个 view 约 259–320 处重复手写与焦点 / 键盘 / ARIA 缺口；CSS-in-JS 无全局样式表，与 Tailwind 4 零冲突；是"减"不是"加" | 保留，见 7.6.2（2026-11-13 拍板） |
 
 ### 19.3 三处减负（已执行，2026-11-02 校正）
 
@@ -1524,6 +1551,10 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 - `docs/23-夜间开发报告.md`：B0–B10 批次
 - `docs/21-剩余清债与业务时区.md`、`docs/22-Harness接入记录.md`
 
+**前端 P1（2026-11-13 起）**：
+- `docs/43-前端组件库选型调研.md`：四方案横向核实 + 唯一推荐 Naive UI（选型依据）
+- `docs/44-Naive-UI 迁移排期与施工记录.md`：分批排期、组件映射表、E2E 选择器迁移、逐批验收记录
+
 **补充材料**：`docs/design/` 是五版界面样张（v4 定稿前的探索），`.impeccable.md` 是设计上下文。
 
 ## 21. 文档优先级（冲突时听谁的）
@@ -1541,6 +1572,7 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | 变更类型 | 必须做什么 |
 |---|---|
 | 新增依赖 | 先改本文 7.6 节，写明用途和替代方案 |
+| **更换 / 引入 UI 组件库** | 先改本文 **7.6.2**，写明写实理由、主题映射、Provider 挂载、E2E 选择器策略与 PWA 影响；同步 `docs/44` |
 | 调整目录 | 先改本文第 11 节，写明原因 |
 | 自定义错误码 | 先改 `core/errors.py` + 07 的 4.3 节 |
 | 更换框架 | 先改本文第 7 节，写明原因 |
@@ -1550,6 +1582,7 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 
 **允许换栈的理由**：安全漏洞无补丁 / 核心依赖停止维护 / 已确认的性能瓶颈。
 **不允许的理由**："看起来更先进" / "网上说那个更快" / "想试试新技术"。
+**项目所有者直接拍板的例外**：见 §7 开头（v3.4 起）。同样必须**先改本文**；理由落到维护成本 / 能力缺口，不得伪装成上面三条。唯一已登记的是 §7.6.2 引入 Naive UI。
 
 ---
 
@@ -1557,6 +1590,8 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-07 | v3.5 | **P1 首屏体积整改（不改视觉、不改行为）**：① §7.6.2 落地约束 4 改为「只挂实际有调用者的 Provider」——`NNotificationProvider` 全项目零 `useNotification` 调用，撤掉（省约 16 KB 生成字节）；② 新增落地约束 5「首屏体积纪律」——`App.vue` 不再 `import { lightTheme }`（不传 `theme` 时各组件回退自带 light 主题，视觉等价；显式传会把全部组件 light 主题与 cssr 拖进入口 chunk，实测入口 361 KB → 290 KB、gzip 114.75 → 98.53 KB），并要求离线演示数据模块按需 `import()`；③ 原约束 5/6 顺延为 6/7。**依赖清单、表数、部署拓扑、后端、接口、认证一律未变**；未新增任何依赖。 |
+| 2026-11-13 | v3.4 | **P1 前端全量改用 Naive UI**（用户当日拍板，D-13 关闭）：① 撤销 §7.6.1 原「前端明确不用任何 UI 组件库」禁令，新增 **§7.6.2** 写实理由（12 个 view 约 259–320 处重复手写 + 焦点 / 键盘 / ARIA 缺口，**不是换框架**）与 6 条落地约束；② §7.6.1 依赖表新增 `naive-ui 2.45.x`，顺带校正 `vite-plugin-pwa` 1.x→2.x、E2E 8→10 条两处漂移；③ §7 开头登记「项目所有者直接拍板」例外，与 §22 变更纪律同步，避免规则自相矛盾；④ §8.1 新增 E2E 选择器规则（禁用手写 class 定位、原生 `confirm()` 换组件后改点确认按钮）；⑤ §19.2 决策表加 Naive UI 行；⑥ §20 加 `docs/43` / `docs/44` 索引。**表数 16、部署拓扑、后端依赖、接口、认证一律未变**；新增依赖仅前端 1 个。 |
 | 2026-11-06 | v3.3 | **V2 代码评审整改**（`docs/40`）：① §6 拓扑删除 `assistant` compose profile / 3080 Web UI / 静态 token，Harness 定为 API 进程内常驻子进程；② §16.2 登记 `/api/assistant/*` 的认证与 CSRF 豁免；③ §19.7.6 工具数由「5 个只读」校正为「6 读 + 4 写」；④ 补一轮动作预算（`turn_budget`）与 `tool_calls.ms` 口径；⑤ 清掉全局 token 旁路、幂等并发竞态、检索 OR、reindex 数据丢失等缺陷；⑥ 修复本表被 blockquote 打断的尾部并补齐 v2.3/v2.2。**表数与部署依赖未变**：16 张表，无新增容器 / 依赖。 |
 | 2026-11-05 | v3.2 | **零输入批次**：① 新增 §19.3 的 `agent_runs`（迁移 0009，RLS 与其它业务表一致），表数 15 → **16**；② §4 无变化（可观测性是内部设施，不是用户功能）；③ 补 `RAG_ENABLED` 配置口径、`keeper_create_ledger` 写工具、写操作幂等键 / 人名模糊 / 调用预算；④ 头部版本从滞后的 v2.6 对齐到本条。未动 `temperature_snapshots`（五维口径待拍板）。 |
 | 2026-11-04 | v3.1 | **V2 首批落地**：① 新增 19.7.12——编排从 `headless` 一轮一进程换成**常驻 sdk 进程**（26s 冷启动只付一次，第 2 轮起 0.74s；一个用户一个进程 + 登录预热 + 闲置回收）；② RAG 上线：`vector_chunks`（迁移 0008）+ `keeper_search` + 无 key 降级关键词；③ §4 RAG 行转「✅ 上线」；④ 表数 14 → 15 |
