@@ -1,8 +1,11 @@
 /**
- * 离线演示 fixture。
+ * 离线演示 fixture（数据本体）。
  *
  * 这不是 mock 测试：它是 V1 的「断网也能演示」能力。
  * 只在前端拦截，不请求后端、不调模型、不碰真实数据库。
+ *
+ * 开关（`demoEnabled` / `enableDemo` / `disableDemo`）在 `./flag`，
+ * 本文件只在真的进入演示模式时由 `api/client.ts` 动态 `import()`，不进首屏 chunk。
  */
 
 import type {
@@ -23,25 +26,6 @@ import type {
   TodoOut,
   UserOut,
 } from '@/api/types'
-
-export const DEMO_KEY = 'keeper.demo'
-
-export function demoEnabled(): boolean {
-  if (import.meta.env.VITE_DEMO_MODE === 'true') return true
-  if (typeof window === 'undefined') return false
-  if (new URLSearchParams(window.location.search).get('demo') === '1') {
-    sessionStorage.setItem(DEMO_KEY, '1')
-  }
-  return sessionStorage.getItem(DEMO_KEY) === '1'
-}
-
-export function enableDemo(): void {
-  sessionStorage.setItem(DEMO_KEY, '1')
-}
-
-export function disableDemo(): void {
-  sessionStorage.removeItem(DEMO_KEY)
-}
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')

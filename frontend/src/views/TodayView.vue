@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { NAlert, NButton, NCard, NCheckbox, NProgress, NSpin, NTag } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { TodayView } from '@/api/types'
@@ -121,22 +122,37 @@ onMounted(load)
   <div class="mx-auto max-w-3xl">
     <PageHeader title="今天" :subtitle="view?.date ?? ''" />
 
-    <div v-if="loading" class="text-sm text-ink-soft">加载中…</div>
+    <!--
+      错误提示独立在链外，并且放在链的**前面**：它原来写成 `v-else-if="error"` 排在
+      `view` 前面，于是勾选待办失败一次，整张「今天要做」清单就被一条提示顶掉，而且
+      没有恢复入口（2026-12-07，R4-02）。
+      注意 `v-else-if` 必须紧跟在 `v-if` 后面，所以下面 loading / view 仍然相邻成链。
+    -->
+    <NAlert v-if="error" type="warning" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
+      {{ error }}
+    </NAlert>
 
-    <p v-else-if="error" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">{{ error }}</p>
+    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
+      <NSpin size="small" /> 加载中…
+    </div>
 
     <template v-else-if="view">
       <!-- 待确认 -->
-      <RouterLink
-        v-if="view.pending_count > 0"
-        :to="{ name: 'confirm' }"
-        class="card mb-4 flex items-center justify-between border-accent/40 bg-accent-soft/60 px-4 py-3"
-      >
-        <div class="min-w-0">
-          <div class="font-medium">有 {{ view.pending_count }} 条等你确认</div>
-          <div class="truncate text-sm text-ink-soft">{{ view.pending_preview?.content ?? 'AI 抽出来的东西' }}</div>
-        </div>
-        <span class="shrink-0 text-accent">→</span>
+      <RouterLink v-if="view.pending_count > 0" :to="{ name: 'confirm' }" class="mb-4 block">
+        <NCard
+          class="border-accent/40 bg-accent-soft/60 px-4 py-3"
+          :content-style="{ padding: 0 }"
+        >
+          <div class="flex items-center justify-between">
+            <div class="min-w-0">
+              <div class="font-medium">有 {{ view.pending_count }} 条等你确认</div>
+              <div class="truncate text-sm text-ink-soft">
+                {{ view.pending_preview?.content ?? 'AI 抽出来的东西' }}
+              </div>
+            </div>
+            <span class="shrink-0 text-accent">→</span>
+          </div>
+        </NCard>
       </RouterLink>
 
       <!-- 待办清单 -->
@@ -146,86 +162,95 @@ onMounted(load)
           <span v-if="total" class="text-xs text-ink-soft">{{ doneCount }} / {{ total }}</span>
         </div>
 
-        <div v-if="total" class="card divide-y divide-border">
-          <!-- 未完成 -->
-          <div
-            v-for="task in pendingTasks"
-            :key="keyOf(task)"
-            class="flex items-start gap-3 px-4 py-3"
-          >
-            <button
-              class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-strong text-[11px] text-transparent transition hover:border-success hover:text-success disabled:opacity-40"
-              :disabled="busyKey !== null"
-              :aria-label="`完成：${task.title}`"
-              @click="toggleDone(task)"
-            >
-              ✓
-            </button>
+        <NProgress
+          v-if="total"
+          type="line"
+          :percentage="total ? Math.round((doneCount / total) * 100) : 0"
+          :show-indicator="false"
+          class="mb-3"
+        />
 
-            <div class="min-w-0 flex-1">
-              <div class="text-sm leading-relaxed">{{ task.title }}</div>
-              <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft">
-                {{ task.subtitle }}
+        <NCard v-if="total" :content-style="{ padding: 0 }">
+          <div class="divide-y divide-border">
+            <!-- 未完成 -->
+            <div
+              v-for="task in pendingTasks"
+              :key="keyOf(task)"
+              class="flex items-start gap-3 px-4 py-3"
+            >
+              <NCheckbox
+                class="mt-0.5 shrink-0"
+                :checked="false"
+                :disabled="busyKey !== null"
+                :aria-label="`完成：${task.title}`"
+                @update:checked="toggleDone(task)"
+              />
+
+              <div class="min-w-0 flex-1">
+                <div class="text-sm leading-relaxed">{{ task.title }}</div>
+                <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft">
+                  {{ task.subtitle }}
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+                  <NTag v-if="task.type === 'reminder'" size="small">提醒</NTag>
+                  <!-- 没推出去要说清楚：用户没收到手机通知，但事还是得做 -->
+                  <NTag
+                    v-if="task.unsent"
+                    size="small"
+                    type="error"
+                    :title="task.unsent_reason ?? '没有推送出去'"
+                  >
+                    未推送
+                  </NTag>
+                  <RouterLink
+                    v-if="task.person_id"
+                    :to="{ name: 'person', params: { id: task.person_id } }"
+                    class="hover:text-accent"
+                  >
+                    {{ task.subtitle || '看档案' }}
+                  </RouterLink>
+                  <span
+                    v-if="dueText(task.due)"
+                    :class="task.due && dueText(task.due).startsWith('逾期') ? 'text-warn' : ''"
+                  >
+                    {{ dueText(task.due) }}
+                  </span>
+                </div>
               </div>
-              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-                <span
-                  v-if="task.type === 'reminder'"
-                  class="rounded bg-bg-alt px-1.5 py-0.5 text-[11px]"
-                >
-                  提醒
-                </span>
-                <!-- 没推出去要说清楚：用户没收到手机通知，但事还是得做 -->
-                <span
-                  v-if="task.unsent"
-                  class="rounded bg-danger-soft px-1.5 py-0.5 text-[11px] text-danger"
-                  :title="task.unsent_reason ?? '没有推送出去'"
-                >
-                  未推送
-                </span>
-                <RouterLink
-                  v-if="task.person_id"
-                  :to="{ name: 'person', params: { id: task.person_id } }"
-                  class="hover:text-accent"
-                >
-                  {{ task.subtitle || '看档案' }}
-                </RouterLink>
-                <span v-if="dueText(task.due)" :class="task.due && dueText(task.due).startsWith('逾期') ? 'text-warn' : ''">
-                  {{ dueText(task.due) }}
-                </span>
-              </div>
+
+              <NButton
+                v-if="task.type === 'reminder'"
+                quaternary
+                size="tiny"
+                class="shrink-0 self-center text-xs text-ink-soft hover:text-accent"
+                @click="toTodo(task.source_id)"
+              >
+                转待办
+              </NButton>
             </div>
 
-            <button
-              v-if="task.type === 'reminder'"
-              class="shrink-0 self-center text-xs text-ink-soft hover:text-accent"
-              @click="toTodo(task.source_id)"
+            <!-- 已完成 -->
+            <div
+              v-for="task in doneTasks"
+              :key="keyOf(task)"
+              class="flex items-start gap-3 bg-bg-alt/40 px-4 py-3"
             >
-              转待办
-            </button>
-          </div>
-
-          <!-- 已完成 -->
-          <div
-            v-for="task in doneTasks"
-            :key="keyOf(task)"
-            class="flex items-start gap-3 bg-bg-alt/40 px-4 py-3"
-          >
-            <button
-              class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-success bg-success/10 text-[11px] text-success"
-              :disabled="busyKey !== null"
-              :aria-label="`取消完成：${task.title}`"
-              @click="toggleDone(task)"
-            >
-              ✓
-            </button>
-            <div class="min-w-0 flex-1">
-              <div class="text-sm leading-relaxed text-ink-soft line-through">{{ task.title }}</div>
-              <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft/70">
-                {{ task.subtitle }}
+              <NCheckbox
+                class="mt-0.5 shrink-0"
+                :checked="true"
+                :disabled="busyKey !== null"
+                :aria-label="`取消完成：${task.title}`"
+                @update:checked="toggleDone(task)"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="text-sm leading-relaxed text-ink-soft line-through">{{ task.title }}</div>
+                <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft/70">
+                  {{ task.subtitle }}
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        </NCard>
 
         <div v-else>
           <EmptyState title="今天没有安排" hint="去投喂几张截图，系统会替你记着" />
@@ -239,17 +264,19 @@ onMounted(load)
       <!-- 最近动态 -->
       <section>
         <h2 class="mb-2 text-sm font-medium text-ink-soft">最近记下的</h2>
-        <div v-if="view.recent.length" class="card divide-y divide-border">
-          <RouterLink
-            v-for="(item, index) in view.recent"
-            :key="index"
-            :to="{ name: 'person', params: { id: item.person_id } }"
-            class="block px-4 py-3 hover:bg-bg-alt/50"
-          >
-            <div class="text-sm text-ink-soft">{{ item.nickname }}</div>
-            <div class="text-sm">{{ item.content }}</div>
-          </RouterLink>
-        </div>
+        <NCard v-if="view.recent.length" :content-style="{ padding: 0 }">
+          <div class="divide-y divide-border">
+            <RouterLink
+              v-for="(item, index) in view.recent"
+              :key="index"
+              :to="{ name: 'person', params: { id: item.person_id } }"
+              class="block px-4 py-3 hover:bg-bg-alt/50"
+            >
+              <div class="text-sm text-ink-soft">{{ item.nickname }}</div>
+              <div class="text-sm">{{ item.content }}</div>
+            </RouterLink>
+          </div>
+        </NCard>
         <EmptyState v-else title="还没有记录" hint="投喂后这里会显示你记住的事" />
       </section>
 
@@ -261,7 +288,7 @@ onMounted(load)
     <div v-else class="text-sm text-ink-soft">今天的数据没取到。</div>
 
     <div class="mt-8 text-center">
-      <button class="btn btn-ghost" @click="router.push({ name: 'ingest' })">去投喂</button>
+      <NButton secondary @click="router.push({ name: 'ingest' })">去投喂</NButton>
     </div>
   </div>
 </template>

@@ -1,11 +1,22 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NInput,
+  NRadioButton,
+  NRadioGroup,
+  NSwitch,
+  NTag,
+} from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { SettingsOut } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
-import { demoEnabled, disableDemo } from '@/demo/fixtures'
+import { inputTestId } from '@/lib/testid'
+import { demoEnabled, disableDemo } from '@/demo/flag'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -105,6 +116,10 @@ const changingPassword = ref(false)
 
 async function changePassword() {
   message.value = ''
+  // :loading 不会让按钮 disabled，也不会阻止原生 form submit；不守卫的话连点两下
+  // 会发两个 POST /auth/password，第二次因旧密码已改而报错，把成功结果盖掉
+  // （2026-12-07，R4-03）。
+  if (changingPassword.value) return
   if (passwordForm.value.next.length < 8) {
     error.value = '新密码至少 8 位'
     return
@@ -129,25 +144,32 @@ async function changePassword() {
 }
 
 onMounted(load)
+
+// NSwitch 是受控组件：读 settings、把切换直接转发给原来的 PATCH 函数，
+// 保证「每次切换即保存」与服务端回填的时机都不变。
+const keepOriginal = computed({
+  get: () => settings.value?.keep_original_images ?? true,
+  set: (value: boolean) => { void toggleKeepOriginal(value) },
+})
 </script>
 
 <template>
   <div class="mx-auto max-w-2xl">
     <PageHeader title="设置" />
 
-    <section v-if="demoMode" class="card mb-4 border-accent/40 p-4">
+    <NCard v-if="demoMode" class="mb-4 border-accent/40 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-1 text-sm font-medium">当前是离线演示</h2>
       <p class="mb-3 text-xs text-ink-soft">
         所有数据来自预录 fixture，不会写库，也不调模型。关掉浏览器标签页也会自动退出。
       </p>
-      <button class="btn btn-ghost" @click="exitDemo">退出演示</button>
-    </section>
+      <NButton secondary @click="exitDemo">退出演示</NButton>
+    </NCard>
 
-    <p v-if="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+    <NAlert v-if="error" type="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
       {{ error }}
-    </p>
+    </NAlert>
 
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <label class="flex items-center justify-between">
         <span>
           <span class="block text-sm font-medium">保留聊天原图</span>
@@ -155,16 +177,11 @@ onMounted(load)
             关掉后，识别完就把图片从磁盘删掉，只留文字（已经打开的缩略图会失效）
           </span>
         </span>
-        <input
-          type="checkbox"
-          class="h-5 w-5 accent-[#d9694a]"
-          :checked="settings?.keep_original_images ?? true"
-          @change="toggleKeepOriginal(($event.target as HTMLInputElement).checked)"
-        />
+        <NSwitch v-model:value="keepOriginal" aria-label="保留聊天原图" />
       </label>
-    </section>
+    </NCard>
 
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-1 text-sm font-medium">推送通道</h2>
       <p class="mb-3 text-xs text-ink-soft">
         按优先级从上往下试，前一个失败自动降级到下一个。至少配一个，否则每日提醒只落库、不推送。
@@ -176,92 +193,89 @@ onMounted(load)
           :key="channel.id"
           class="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
         >
-          <span>{{ channel.name }} <span class="tag ml-1">{{ channel.kind }}</span></span>
+          <span>{{ channel.name }} <NTag size="small" class="ml-1">{{ channel.kind }}</NTag></span>
           <span class="flex gap-3 text-xs">
-            <button class="text-accent" @click="testChannel(channel.id)">测试</button>
-            <button class="text-ink-soft hover:text-accent-deep" @click="removeChannel(channel.id)">
+            <NButton quaternary size="tiny" class="text-accent" @click="testChannel(channel.id)">测试</NButton>
+            <NButton
+              quaternary
+              size="tiny"
+              class="text-ink-soft hover:text-accent-deep"
+              @click="removeChannel(channel.id)"
+            >
               删除
-            </button>
+            </NButton>
           </span>
         </div>
       </div>
-      <p v-else class="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">
+      <NAlert v-else type="warning" class="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">
         还没有通道。现在提醒只会存进今日页，手机上收不到。
-      </p>
+      </NAlert>
 
       <div class="space-y-2">
-        <div class="flex gap-2">
-          <button
-            class="btn flex-1"
-            :class="channelKind === 'wecom' ? 'btn-primary' : 'btn-ghost'"
-            @click="channelKind = 'wecom'"
-          >
-            企微机器人
-          </button>
-          <button
-            class="btn flex-1"
-            :class="channelKind === 'pushplus' ? 'btn-primary' : 'btn-ghost'"
-            @click="channelKind = 'pushplus'"
-          >
-            PushPlus
-          </button>
-        </div>
+        <NRadioGroup v-model:value="channelKind" class="flex w-full gap-2">
+          <NRadioButton value="wecom" label="企微机器人" class="flex-1" />
+          <NRadioButton value="pushplus" label="PushPlus" class="flex-1" />
+        </NRadioGroup>
 
-        <input v-model="channelName" class="input" placeholder="通道名称，比如「客户群」" />
-        <input
-          v-model="channelSecret"
-          class="input"
+        <NInput v-model:value="channelName" class="w-full" placeholder="通道名称，比如「客户群」" />
+        <NInput
+          v-model:value="channelSecret"
+          class="w-full"
           :placeholder="
             channelKind === 'wecom' ? '企微群机器人 webhook 地址' : 'PushPlus token（pushplus.plus 登录后拿）'
           "
         />
-        <button class="btn btn-ghost w-full" @click="addChannel">添加通道</button>
+        <NButton secondary class="w-full" @click="addChannel">添加通道</NButton>
       </div>
 
       <p class="mt-2 text-xs text-ink-soft">
         企微：群设置 → 群机器人 → 添加 → 复制 webhook。PushPlus：微信登录 pushplus.plus → 一对一推送 → 复制 token。
       </p>
-      <p v-if="message" class="mt-2 text-xs text-accent-deep">{{ message }}</p>
-    </section>
+      <NAlert v-if="message" type="info" class="mt-2 text-xs text-accent-deep">{{ message }}</NAlert>
+    </NCard>
 
-
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">改密码</h2>
       <form class="space-y-2" @submit.prevent="changePassword">
-        <input
-          v-model="passwordForm.old"
+        <NInput
+          v-model:value="passwordForm.old"
           type="password"
-          class="input"
+          class="w-full"
+          :input-props="inputTestId('settings-password-old', { autocomplete: 'current-password' })"
           placeholder="当前密码"
-          autocomplete="current-password"
         />
-        <input
-          v-model="passwordForm.next"
+        <NInput
+          v-model:value="passwordForm.next"
           type="password"
-          class="input"
+          class="w-full"
+          :input-props="inputTestId('settings-password-next', { autocomplete: 'new-password' })"
           placeholder="新密码（至少 8 位）"
-          autocomplete="new-password"
         />
-        <input
-          v-model="passwordForm.again"
+        <NInput
+          v-model:value="passwordForm.again"
           type="password"
-          class="input"
+          class="w-full"
+          :input-props="inputTestId('settings-password-again', { autocomplete: 'new-password' })"
           placeholder="再输一次新密码"
-          autocomplete="new-password"
         />
-        <button class="btn btn-ghost w-full" type="submit" :disabled="changingPassword">
+        <NButton
+          secondary
+          attr-type="submit"
+          class="w-full"
+          :loading="changingPassword"
+          :disabled="changingPassword"
+        >
           {{ changingPassword ? '保存中…' : '保存新密码' }}
-        </button>
+        </NButton>
       </form>
-    </section>
+    </NCard>
 
-
-    <section class="card mb-4 p-4">
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">数据</h2>
       <p class="mb-3 text-xs text-ink-soft">导出会打包成 ZIP，里面是你全部人的档案。</p>
-      <a class="btn btn-ghost" href="/api/export" download>导出全部数据</a>
-    </section>
+      <NButton tag="a" href="/api/export" download secondary>导出全部数据</NButton>
+    </NCard>
 
-    <button class="btn btn-ghost w-full" @click="signOut">退出登录</button>
+    <NButton secondary class="w-full" @click="signOut">退出登录</NButton>
   </div>
 </template>

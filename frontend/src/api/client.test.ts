@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api, ApiError, onUnauthorized } from './client'
-import { disableDemo, enableDemo } from '@/demo/fixtures'
+import { disableDemo, enableDemo } from '@/demo/flag'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

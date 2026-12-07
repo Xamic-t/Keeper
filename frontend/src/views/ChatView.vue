@@ -13,6 +13,7 @@
 
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { NButton, NInput } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { ChatReply } from '@/api/types'
@@ -219,14 +220,16 @@ onMounted(() => {
             </RouterLink>
           </div>
 
-          <button
+          <NButton
             v-if="message.status === 'failed' && message.role === 'me'"
+            quaternary
+            size="tiny"
             class="block text-xs text-danger hover:underline"
             :disabled="sending"
             @click="retry(message)"
           >
             重试
-          </button>
+          </NButton>
         </div>
       </div>
     </div>
@@ -235,7 +238,9 @@ onMounted(() => {
     <div class="mt-2 shrink-0">
       <div v-if="pendingPreview" class="mb-2 flex items-center gap-2">
         <img :src="pendingPreview" alt="" class="h-14 w-11 rounded-md object-cover" />
-        <button class="text-xs text-ink-soft hover:text-ink" @click="clearFile">移除图片</button>
+        <NButton quaternary size="tiny" class="text-xs text-ink-soft hover:text-ink" @click="clearFile">
+          移除图片
+        </NButton>
       </div>
 
       <div class="card flex items-end gap-2 p-2">
@@ -254,18 +259,25 @@ onMounted(() => {
           />
         </label>
 
-        <textarea
-          v-model="input"
-          rows="1"
+        <NInput
+          v-model:value="input"
+          type="textarea"
+          :autosize="{ minRows: 1, maxRows: 6 }"
           maxlength="2000"
           class="max-h-32 min-h-9 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none"
           placeholder="说点什么，或者问「王姐喜欢什么」"
           @keydown.enter.exact="onEnter"
-        ></textarea>
+        />
 
-        <button class="btn btn-primary h-9 shrink-0 px-3" :disabled="!canSend" @click="send">
+        <NButton
+          type="primary"
+          class="h-9 shrink-0 px-3"
+          :disabled="!canSend"
+          :loading="sending"
+          @click="send"
+        >
           {{ sending ? '…' : '发送' }}
-        </button>
+        </NButton>
       </div>
     </div>
   </div>

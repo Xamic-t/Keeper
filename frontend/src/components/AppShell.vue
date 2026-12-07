@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { NButton } from 'naive-ui'
 
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
@@ -52,7 +53,7 @@ async function signOut() {
         <RouterLink :to="{ name: 'settings' }" class="block py-1 text-ink-soft hover:text-ink">
           设置
         </RouterLink>
-        <button class="block py-1 text-ink-soft hover:text-ink" @click="signOut">退出</button>
+        <NButton quaternary size="small" class="block py-1 text-ink-soft hover:text-ink" @click="signOut">退出</NButton>
 
         <!-- 管理员才有：单独一条，靠分隔线隔开，不和业务菜单混排 -->
         <RouterLink
