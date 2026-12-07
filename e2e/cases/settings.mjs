@@ -18,17 +18,28 @@ export async function run({ page, config, shot }) {
   await shot('page')
 
   // 两次新密码不一致 → 就地报错，不能静默什么都不做
-  await page.fill('input[placeholder="当前密码"]', 'wrong-one')
-  await page.fill('input[placeholder="新密码（至少 8 位）"]', 'abcdefgh')
-  await page.fill('input[placeholder="再输一次新密码"]', 'abcdefgi')
-  await page.click('button:has-text("保存新密码")')
+  // 定位口径（ARCHITECTURE §8.1）：NInput 内部 DOM 由组件库生成，
+  // 三个密码框统一走 view 里挂在真实 <input> 上的 data-testid，
+  // 按钮走可访问名（role + name），提示走 getByText。
+  const oldPwd = page.getByTestId('settings-password-old')
+  const nextPwd = page.getByTestId('settings-password-next')
+  const againPwd = page.getByTestId('settings-password-again')
+  const savePwd = page.getByRole('button', { name: '保存新密码' })
+
+  await oldPwd.fill('wrong-one')
+  await nextPwd.fill('abcdefgh')
+  await againPwd.fill('abcdefgi')
+  await savePwd.click()
   await page.waitForTimeout(600)
-  expect(await page.locator('text=两次输入的新密码不一致').count(), '应提示两次不一致').toBeGreaterThan(0)
+  expect(
+    await page.getByText('两次输入的新密码不一致').count(),
+    '应提示两次不一致',
+  ).toBeGreaterThan(0)
 
   // 太短也要拦
-  await page.fill('input[placeholder="新密码（至少 8 位）"]', '短')
-  await page.fill('input[placeholder="再输一次新密码"]', '短')
-  await page.click('button:has-text("保存新密码")')
+  await nextPwd.fill('短')
+  await againPwd.fill('短')
+  await savePwd.click()
   await page.waitForTimeout(600)
-  expect(await page.locator('text=新密码至少 8 位').count(), '应提示太短').toBeGreaterThan(0)
+  expect(await page.getByText('新密码至少 8 位').count(), '应提示太短').toBeGreaterThan(0)
 }
