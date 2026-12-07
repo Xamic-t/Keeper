@@ -320,7 +320,9 @@ async def send(session: AsyncSession, reminder: Reminder) -> bool:
     try:
         channel = await notify.push(session, reminder.user_id, message)
     except Exception as exc:  # noqa: BLE001 — 发送失败不能让整批提醒作废
-        logger.exception("push raised reminder_id=%s", reminder.id)
+        # 只记异常类型，不记 str(exc) / 堆栈：SQLAlchemy 异常的文本里带
+        # `[parameters: (...)]`，那是人名、事实内容与金额（隐私红线 §14.3）。
+        logger.warning("push raised reminder_id=%s error_type=%s", reminder.id, type(exc).__name__)
         reminder.status = "pending"
         reminder.last_error = f"发送出错：{type(exc).__name__}"
         session.add(reminder)
@@ -362,8 +364,14 @@ async def run_daily(session: AsyncSession, today: date | None = None) -> ScanRes
                 result.sent += 1
             else:
                 result.failed += 1
-        except Exception:  # noqa: BLE001 — 单条失败不能带崩其他人的提醒
-            logger.exception("reminder failed event_id=%s", draft.event_id)
+        except Exception as exc:  # noqa: BLE001 — 单条失败不能带崩其他人的提醒
+            # 不记 str(exc) / 堆栈：数据库异常的文本里带参数（人名、事实、金额），见 §14.3。
+            logger.warning(
+                "reminder failed event_id=%s error_type=%s", draft.event_id, type(exc).__name__
+            )
+            # 事务已经 aborted，不回滚的话这个用户剩下的提醒会连续报
+            # "current transaction is aborted"，整批连坐失败（2026-12-07，R2-03）。
+            await session.rollback()
             result.failed += 1
     return result
 

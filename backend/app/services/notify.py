@@ -13,11 +13,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.notification import NotificationChannel
+from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,19 @@ def _fallback_channel(user_id: int) -> NotificationChannel | None:
     return None
 
 
+async def _only_one_active_user(session: AsyncSession) -> bool:
+    """系统里是不是只有一个活跃账号。
+
+    `users` 是白名单表（登录前就要查），不受 RLS 限制，所以这里能数全量。
+    """
+    total = (
+        await session.execute(
+            select(func.count()).select_from(User).where(User.is_active.is_(True))
+        )
+    ).scalar_one()
+    return total <= 1
+
+
 async def effective_channels(session: AsyncSession, user_id: int) -> list[NotificationChannel]:
     """实际可用的通道列表：库里的优先，一条都没有才用环境变量。"""
     channels = await list_channels(session, user_id)
@@ -73,6 +87,19 @@ async def effective_channels(session: AsyncSession, user_id: int) -> list[Notifi
         return channels
     fallback = _fallback_channel(user_id)
     return [fallback] if fallback else []
+
+
+def _redacted() -> Outgoing:
+    """多账号下走全局兜底通道时发出去的内容：只有一句提醒，不带任何人名与事实。
+
+    `.env` 里的 webhook / token 是全局的、不属于任何用户。多账号时如果照发原文，
+    A 的提醒内容（人名、事实、依据、话术）就会出现在 B 的手机上。
+    """
+    return Outgoing(
+        title="Keeper 有新提醒",
+        markdown="有新的提醒待查看，打开 Keeper 看详情。",
+        text="有新的提醒待查看，打开 Keeper 看详情。",
+    )
 
 
 async def _send_wecom(webhook: str, message: Outgoing) -> bool:
@@ -123,9 +150,23 @@ async def send_via(channel: NotificationChannel, message: Outgoing) -> bool:
 
 
 async def push(session: AsyncSession, user_id: int, message: Outgoing) -> str | None:
-    """按优先级尝试所有通道，返回成功的通道名；全失败返回 None。"""
-    for channel in await effective_channels(session, user_id):
-        if await send_via(channel, message):
+    """按优先级尝试所有通道，返回成功的通道名；全失败返回 None。
+
+    多账号 + 走 `.env` 全局兜底通道时，只发不含人名与事实的摘要（见 `_redacted`）：
+    那条 webhook 不属于任何用户，原文会把 A 的隐私推到 B 的手机上。
+    单账号（当前形态）行为完全不变。
+    """
+    channels = await effective_channels(session, user_id)
+    shared_fallback = False
+    if any(channel.id == 0 for channel in channels) and not await _only_one_active_user(session):
+        shared_fallback = True
+        logger.warning(
+            "多账号下走 .env 全局兜底通道，只发摘要不发原文 user_id=%s（处置见 docs/29 D-15）",
+            user_id,
+        )
+    for channel in channels:
+        outgoing = _redacted() if shared_fallback and channel.id == 0 else message
+        if await send_via(channel, outgoing):
             logger.info("push ok channel=%s", channel.name)
             return channel.name
         logger.warning("push failed, trying next channel=%s", channel.name)

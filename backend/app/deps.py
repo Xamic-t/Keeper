@@ -16,7 +16,6 @@ get_raw_session 是 W1 按 19.6 删掉、W2 又加回来的：登录和认证时
 不能走带 RLS 的 get_session。现在有真实调用者了。
 """
 
-import logging
 from collections.abc import AsyncGenerator
 from typing import Annotated, Literal
 
@@ -28,8 +27,6 @@ from app.core.errors import AppError, ErrorCode
 from app.core.security import decode_session_token, verify_csrf
 from app.db import SessionLocal
 from app.models.user import User
-
-logger = logging.getLogger(__name__)
 
 
 class CurrentUser(BaseModel):

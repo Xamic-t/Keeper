@@ -78,20 +78,18 @@ async def _post(provider: Provider, payload: dict[str, Any]) -> str:
     空白内容会在**同一个通道上**再要一次（最多 2 次）：实测 json_object 模式偶发
     只回空白，这不是通道坏了，是这一次生成废了。同一通道重来一次比切备通道更划算。
     """
-    last_blank = False
+    # 循环走完只有一种可能：两次都是空内容（content 非 None 就 return 了），
+    # 所以原来后面那个「格式异常」分支永远不可达（2026-12-07，R1-13）。
     for _attempt in (1, 2):
         content = await _post_once(provider, payload)
         if content is not None:
             return content
-        last_blank = True
-    if last_blank:
-        raise AppError(
-            ErrorCode.AI_UPSTREAM_ERROR,
-            "模型返回了空内容",
-            status_code=502,
-            detail={"provider": provider.name},
-        )
-    raise AppError(ErrorCode.AI_UPSTREAM_ERROR, "模型返回格式异常", status_code=502)
+    raise AppError(
+        ErrorCode.AI_UPSTREAM_ERROR,
+        "模型返回了空内容",
+        status_code=502,
+        detail={"provider": provider.name},
+    )
 
 
 async def _post_once(provider: Provider, payload: dict[str, Any]) -> str | None:

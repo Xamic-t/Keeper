@@ -24,6 +24,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -47,6 +48,24 @@ TOOL_LABELS = {
     "keeper_add_fact": "记事实",
     "keeper_create_ledger": "记往来",
 }
+
+# 子进程环境的过滤规则（见 `_child_env`）。
+_ENV_DENY_EXACT = frozenset(
+    {
+        "SECRET_KEY",
+        "DB_PASSWORD",
+        "APP_DB_PASSWORD",
+        "DATABASE_URL",
+        "DATABASE_URL_MIGRATE",
+        "WECOM_WEBHOOK",
+        "PUSHPUS_TOKEN",
+        "DASHSCOPE_API_KEY",
+    }
+)
+# 兜底：任何名字里带这些词的键都不进子进程，防止以后新增配置时忘了加进黑名单。
+_ENV_DENY_PATTERN = re.compile(r"(PASSWORD|SECRET|WEBHOOK|_TOKEN$)", re.IGNORECASE)
+# 例外：这是我们自己签给子进程的用户级令牌，必须给它。
+_ENV_ALLOW = frozenset({"KEEPER_ASSISTANT_TOKEN"})
 
 # 这些工具返回的是"动作结果"（{type, ok, summary, reason}），不是查询数据。
 # 它们的 HTTP 成功不等于业务成功，需要单独把 ok/reason 透给前端（2026-11-05）。
@@ -81,9 +100,26 @@ def available() -> bool:
     return dsh_binary() is not None and patch.exists()
 
 
+def _child_env() -> dict[str, str]:
+    """把当前进程环境过滤成「子进程该看到的那部分」。
+
+    子进程是第三方 agent 运行时（dsh），它的工具能读自己的环境变量。原来的
+    `dict(os.environ)` 把库口令、`SECRET_KEY`、推送 webhook 全给了它：库口令能直连
+    数据库绕过 RLS，`SECRET_KEY` 能伪造登录 cookie，webhook 能往外部发东西。
+    它真正需要的只有 `KEEPER_API` / `KEEPER_ASSISTANT_TOKEN` / `DEEPSEEK_API_KEY`，
+    这三个在 `_env` 里显式设，所以这里按「黑名单 + 敏感词模式」剔除。
+    """
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _ENV_DENY_EXACT
+        and (key in _ENV_ALLOW or not _ENV_DENY_PATTERN.search(key))
+    }
+
+
 def _env(user_id: int) -> dict[str, str]:
     """子进程环境。模型 key 与用户令牌都只在这里出现，不进日志。"""
-    env = dict(os.environ)
+    env = _child_env()
     env["KEEPER_API"] = env.get("KEEPER_API", "http://127.0.0.1:8000")
     env["KEEPER_ASSISTANT_TOKEN"] = assistant_token.issue(user_id, ttl_s=_TOKEN_TTL_S)
     key = settings.deepseek_api_key
@@ -410,6 +446,16 @@ class _Runtime:
 
                 if kind == "tool/call":
                     tool = str(data.get("name") or "")
+                    if not tool.startswith("keeper_"):
+                        # 工具白名单只认 keeper_*（见 TOOL_LABELS）。dsh 升级带来的新本机
+                        # 工具不在 cordis.patch.yml 的 disable 名单里时，会在这里被看见：
+                        # 不透给前端、不进审计步骤，只记一条 warning。
+                        # 注意这只是「看得见」而不是「拦得住」——真正拦得住的是
+                        # cordis.patch.yml 的 disable 名单 + `_child_env` 不给密钥。
+                        logger.warning(
+                            "非白名单工具被调用 user_id=%s tool=%s", self.user_id, tool
+                        )
+                        continue
                     call_id = str(data.get("callId") or "")
                     call_names[call_id] = tool
                     call_times[call_id] = time.monotonic()

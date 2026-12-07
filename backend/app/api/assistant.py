@@ -30,6 +30,7 @@ from app.db import SessionLocal
 from app.models.ledger import Ledger
 from app.services import assistant as assistant_service
 from app.services import assistant_token, turn_budget
+from app.services import auth as auth_service
 from app.services import conversation as conversation_service
 from app.services import embedding as embedding_service
 from app.services import ledger as ledger_service
@@ -69,6 +70,9 @@ async def assistant_session(
 
     async with SessionLocal() as session:
         session.info["rls_user_id"] = user_id
+        # 令牌是纯签名、不查库，所以这里补一次「账号还在且没被停用」的校验，
+        # 口径与 `deps.get_current_user` 对齐（查库放在 service 里，api/ 不碰 session）。
+        await auth_service.ensure_active(session, user_id)
         yield session
 
 

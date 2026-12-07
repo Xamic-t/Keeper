@@ -240,7 +240,11 @@ async def _handle_feed(
     if raw_input_id is None:
         return ChatReply(reply="这条材料没存下，再发一次试试。", intent="feed")
 
-    await extract_service.extract_from_raw_input(raw_input_id, user_id, person_id)
+    # 用关键字参数：第三个位置参数是 forced_person_id（用户已拍板、忽略模型归属），
+    # 写成位置参数读起来像「把材料指给这个人」（2026-12-07，R1-43）。
+    await extract_service.extract_from_raw_input(
+        raw_input_id, user_id, forced_person_id=person_id
+    )
 
     # 抽取自己开 session 改的 status 和落的事实，本 session 的身份映射里还是旧的：
     # 先收掉当前事务再过期，否则读回来的是"处理中 + 零条事实"。

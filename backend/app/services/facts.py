@@ -1,14 +1,19 @@
 """事实 / 标签的业务规则。API 层只调这里，不直接碰数据库。"""
 
+import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.models.fact import Fact, Tag
 from app.models.person import Person
+from app.models.vector import VectorChunk
 from app.services import profile as profile_service
+from app.services import rag
+
+logger = logging.getLogger(__name__)
 
 
 async def update_fact(
@@ -26,6 +31,7 @@ async def update_fact(
     if category is not None and fact.status == "confirmed":
         raise AppError(ErrorCode.INVALID_STATE, "已确认的事实不能改类别，请先驳回", status_code=400)
 
+    content_changed = content is not None and content != fact.content
     if content is not None:
         fact.content = content
     if category is not None:
@@ -33,15 +39,39 @@ async def update_fact(
     if weight is not None:
         fact.weight = weight
     session.add(fact)
+
+    if content_changed:
+        # 检索索引与综述都吃内容：改了内容不重算的话，RAG 会继续拿旧内容当依据，
+        # 综述也不会重写（2026-12-07，R1-44）。
+        person = await session.get(Person, fact.person_id)
+        if person is not None:
+            person.summary_stale = True
+            session.add(person)
+
     await session.commit()
+
+    if content_changed:
+        try:
+            await rag.index_fact(session, fact)
+        except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮改事实
+            logger.warning("reindex fact failed fact_id=%s error=%s", fact_id, type(exc).__name__)
     return fact
 
 
 async def delete_fact(session: AsyncSession, fact_id: int) -> None:
-    """删一条事实。确认过的事实删掉后档案会变薄。"""
+    """删一条事实，连同它的检索切片一起删。
+
+    `vector_chunks` 是按 (source_type, source_id) 多态引用的，没有外键：
+    不同步删的话，已删的事实仍然会被 RAG 检索出来当依据（2026-12-07，R1-45）。
+    """
     fact = await session.get(Fact, fact_id)
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
+    await session.execute(
+        delete(VectorChunk).where(
+            VectorChunk.source_type == "fact", VectorChunk.source_id == fact_id
+        )
+    )
     await session.delete(fact)
     await session.commit()
 

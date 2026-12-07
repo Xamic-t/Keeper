@@ -71,7 +71,10 @@ def _serve() -> None:
     """常驻模式：每天 08:00 跑一次。"""
     from apscheduler.schedulers.blocking import BlockingScheduler
 
-    scheduler = BlockingScheduler(timezone="Asia/Shanghai")
+    from app.core.clock import BUSINESS_TZ
+
+    # 业务时区只有一个事实源：core.clock.BUSINESS_TZ（产品是单区域）
+    scheduler = BlockingScheduler(timezone=BUSINESS_TZ)
     scheduler.add_job(
         lambda: asyncio.run(run_once()),
         "cron",
@@ -88,13 +91,18 @@ def main() -> None:
     parser.add_argument("--serve", action="store_true", help="常驻，按 cron 跑")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO)
+    # 走项目统一的 JSON 日志配置，和 app 容器格式一致，grep 排查时两边对得上
+    from app.core.logging import setup_logging
+
+    setup_logging()
     if args.serve:
         _serve()
         return
 
     result = asyncio.run(run_once())
-    print(f"created={result.created} sent={result.sent} failed={result.failed}")
+    logger.info(
+        "daily done created=%s sent=%s failed=%s", result.created, result.sent, result.failed
+    )
 
 
 if __name__ == "__main__":

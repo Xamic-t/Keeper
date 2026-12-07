@@ -12,7 +12,16 @@
 import math
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, text
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    text,
+)
 from sqlalchemy.types import UserDefinedType
 from sqlmodel import Field, SQLModel
 
@@ -92,14 +101,28 @@ class VectorChunk(SQLModel, table=True):
 
     __tablename__ = "vector_chunks"
 
+    # 约束与索引照迁移 0008 声明全（2026-12-07，R3-02）：模型少声明的话，下一次
+    # `alembic revision --autogenerate` 会生成「去掉 ON DELETE CASCADE、去掉 ck_vector_scope、
+    # 删两个复合索引」的迁移，静默削弱数据完整性。docs/06 §10 要求删人全删不留痕。
+    __table_args__ = (
+        Index("ix_vector_person_scope", "person_id", "scope"),
+        Index("ix_vector_source", "user_id", "source_type", "source_id"),
+        CheckConstraint("scope IN ('memory', 'knowledge')", name="ck_vector_scope"),
+    )
+
     id: int | None = Field(default=None, primary_key=True)
     # 迁移 0008 只建了复合索引，没有单列索引；这里去掉 index=True 保持声明一致（docs/40 L3）
-    user_id: int = Field(foreign_key="users.id")
+    user_id: int = Field(
+        sa_column=Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    )
     # 可空：知识库里"没有归属人"的资料也要能检索
-    person_id: int | None = Field(default=None, foreign_key="persons.id")
+    person_id: int | None = Field(
+        default=None,
+        sa_column=Column(Integer, ForeignKey("persons.id", ondelete="CASCADE"), nullable=True),
+    )
     # memory（关于某个人的记忆）/ knowledge（资料笔记）
     scope: str = Field(max_length=16)
-    content: str
+    content: str = Field(sa_column=Column(Text, nullable=False))
     source_type: str = Field(max_length=32)
     source_id: int | None = None
     embedding: list[float] | None = Field(

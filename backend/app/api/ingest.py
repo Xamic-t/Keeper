@@ -83,7 +83,9 @@ async def upload_images(
     queued = 0
     for item in results:
         if item.raw_input_id is not None and not item.duplicate and item.error is None:
-            background.add_task(ingest_service.run_extraction, item.raw_input_id, user.id)
+            background.add_task(
+                ingest_service.run_extraction, item.raw_input_id, user.id, person_id
+            )
             queued += 1
 
     return ok(
@@ -109,7 +111,7 @@ async def upload_text(
 ) -> dict[str, Any]:
     """文本投喂同样排队抽取，立刻返回。"""
     raw_input = await ingest_service.ingest_text(session, user.id, payload.text, payload.person_id)
-    background.add_task(ingest_service.run_extraction, raw_input.id, user.id)
+    background.add_task(ingest_service.run_extraction, raw_input.id, user.id, payload.person_id)
     return ok(
         IngestData(
             items=[
@@ -181,7 +183,9 @@ async def get_raw_input_file(
     """返回原图。用户关掉"保留原图"后文件已删，这里 404。"""
     raw_input = await ingest_service.get_raw_input(session, raw_input_id)
     if not raw_input.file_path or not Path(raw_input.file_path).exists():
-        raise AppError(ErrorCode.NOT_FOUND, "原图已删除", status_code=404)
+        raise AppError(
+            ErrorCode.NOT_FOUND, "原图已删除", status_code=status.HTTP_404_NOT_FOUND
+        )
     return FileResponse(raw_input.file_path)
 
 

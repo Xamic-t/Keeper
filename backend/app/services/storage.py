@@ -64,10 +64,14 @@ def save_upload(user_id: int, raw_input_id: int, content: bytes, suffix: str) ->
 
 
 def read_file(file_path: str) -> bytes | None:
-    """读回原图。文件不存在返回 None（用户可能关了"保留原图"）。"""
+    """读回原图。只有「文件不存在」才返回 None（用户可能关了"保留原图"）。
+
+    权限不足、路径是目录这类 OSError 往上抛：吞掉的话上层会当成"没有图"，
+    模型对着空材料返回空结果，材料被静默标成 done 而不是 failed（2026-12-07，R1-48）。
+    """
     try:
         return Path(file_path).read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return None
 
 

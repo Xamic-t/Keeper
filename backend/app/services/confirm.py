@@ -249,7 +249,11 @@ async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int
         try:
             await confirm_fact(session, fact_id, user_id)
             result.confirmed += 1
-        except AppError:
+        except AppError as exc:
+            # 必须 rollback：某条在派生标签 / 累计金额之后抛错时，session 里已经 add 了
+            # 「已确认」的半成品，不回滚就会被下一条的 commit 顺带提交（2026-12-07，R1-16）。
+            await session.rollback()
+            logger.warning("batch confirm skipped fact_id=%s code=%s", fact_id, exc.code.value)
             result.skipped += 1
             result.skipped_ids.append(fact_id)
     return result

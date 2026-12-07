@@ -103,6 +103,9 @@ class TurnTracker:
                 )
                 await session.commit()
         except Exception as exc:  # noqa: BLE001 - 审计失败不影响这一轮回答
-            # 记 str(exc) 而不只是异常类型：RLS 注入失效、run_id 冲突这类
-            # **持续丢全部审计行**的故障，要能和偶发抖动在日志里区分开（docs/40 M11）。
-            logger.warning("agent_run persist failed run_id=%s error=%s", self.run_id, str(exc))
+            # 只记异常类型：str(exc) 在数据库异常里带 `[parameters: (...)]`，
+            # 那是人名、事实内容与金额（隐私红线 §14.3）。
+            # 持续丢全部审计行 vs 偶发抖动，靠 error_type + 是否每轮都出现来区分。
+            logger.warning(
+                "agent_run persist failed run_id=%s error_type=%s", self.run_id, type(exc).__name__
+            )

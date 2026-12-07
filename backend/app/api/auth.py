@@ -72,7 +72,11 @@ class ChangePasswordRequest(BaseModel):
 def _user_out(user: User) -> UserOut:
     """把库里的 User 转成对外模型。id 不该为空——为空说明数据坏了。"""
     if user.id is None:
-        raise AppError(ErrorCode.INTERNAL_ERROR, "登录状态异常", status_code=500)
+        raise AppError(
+            ErrorCode.INTERNAL_ERROR,
+            "登录状态异常",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     return UserOut(
         id=user.id,
         username=user.username,

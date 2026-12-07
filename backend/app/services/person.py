@@ -248,11 +248,10 @@ async def update_relationship(
 
     relationship = await _relationship_of(session, person_id)
 
-    values = {
-        key: value
-        for key, value in changes.items()
-        if key in RELATIONSHIP_EDITABLE and value is not None
-    }
+    # 显式传 None 表示「清空这个字段」。接口层用 `model_dump(exclude_unset=True)`，
+    # 没传的字段根本不会出现在 changes 里，所以这里不能再按 `value is not None` 过滤——
+    # 那样前端清空生日后点保存会假成功（2026-12-07，R4-01）。
+    values = {key: value for key, value in changes.items() if key in RELATIONSHIP_EDITABLE}
     if not values:
         return relationship
 

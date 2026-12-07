@@ -107,3 +107,29 @@ async def test_change_password_makes_old_password_invalid(single_user: Account) 
     async with raw_session() as session:
         user = await authenticate(session, single_user.username, "New-pass-456")
     assert user.id == single_user.id
+
+
+async def test_ensure_active_rejects_disabled_account(single_user: Account) -> None:
+    """助理侧车令牌是纯签名不查库，所以停用账号要在这里被拦下（2026-12-07，R2-10）。"""
+    from app.models.user import User
+    from app.services.auth import ensure_active
+
+    # 正常账号：放行
+    async with raw_session() as session:
+        await ensure_active(session, single_user.id)
+
+    # 后台把账号停用
+    async with raw_session() as session:
+        user = await session.get(User, single_user.id)
+        assert user is not None
+        user.is_active = False
+        session.add(user)
+        await session.commit()
+
+    # 侧车再拿着还没过期的令牌来调接口 → 401
+
+    async with raw_session() as session:
+        with pytest.raises(AppError) as excinfo:
+            await ensure_active(session, single_user.id)
+
+    assert excinfo.value.code == ErrorCode.UNAUTHENTICATED

@@ -126,8 +126,8 @@ async def update_event(
 ) -> dict[str, Any]:
     """只改传了的字段。"""
     changes = payload.model_dump(exclude_unset=True)
-    if isinstance(changes.get("lunar"), dict):
-        changes["lunar"] = payload.lunar.model_dump() if payload.lunar else None
+    # model_dump 已经把嵌套的 LunarIn 转成 dict，原来那两行「再转一次」是恒真的 no-op
+    # （2026-12-07，R3-17）。
     event = await event_service.update_event(session, event_id, changes)
     return ok(
         {

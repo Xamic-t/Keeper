@@ -103,3 +103,15 @@ async def change_password(
     user.password_hash = hash_password(new_password)
     session.add(user)
     await session.commit()
+
+
+async def ensure_active(session: AsyncSession, user_id: int) -> None:
+    """账号还在且没被停用，否则按未登录处理。
+
+    助理侧车用的是纯签名令牌（`assistant_token.verify` 不查库），所以停用账号后
+    它已签发的令牌在过期前仍然有效。这里补一次查库，让侧车口径和
+    `deps.get_current_user` 对齐：后台一停用，侧车下一次调用就 401。
+    """
+    user = await session.get(User, user_id)
+    if user is None or not user.is_active:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "账号不存在或已停用", status_code=401)
