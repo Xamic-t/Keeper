@@ -28,7 +28,7 @@ import {
 } from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { AdminOverview, AdminUserOut, AdminUserStats } from '@/api/types'
+import type { AdminAuditLog, AdminOverview, AdminUserOut, AdminUserStats } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import {
   formatNumber,
@@ -41,7 +41,7 @@ import {
 const router = useRouter()
 const auth = useAuthStore()
 
-type Tab = 'overview' | 'accounts' | 'behavior' | 'system'
+type Tab = 'overview' | 'accounts' | 'behavior' | 'system' | 'audit'
 const tab = ref<Tab>('overview')
 
 const TABS: { key: Tab; label: string; hint: string }[] = [
@@ -49,6 +49,7 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
   { key: 'accounts', label: '账号', hint: '建号 / 停用 / 重置密码' },
   { key: 'behavior', label: '行为', hint: '每个账号用了多少' },
   { key: 'system', label: '系统', hint: '版本与环境' },
+  { key: 'audit', label: '审计', hint: '谁在什么时候改了什么' },
 ]
 
 const ROLE_OPTIONS = [
@@ -62,6 +63,11 @@ const loading = ref(true)
 const error = ref('')
 const message = ref('')
 const health = ref<string>('')
+
+const audits = ref<AdminAuditLog[]>([])
+const auditTotal = ref(0)
+const auditPage = ref(1)
+const auditLoading = ref(false)
 
 const form = ref({ username: '', displayName: '', password: '', role: 'member' })
 const creating = ref(false)
@@ -113,6 +119,70 @@ async function loadAll() {
   health.value = info?.status ?? 'unknown'
   loading.value = false
 }
+
+const AUDIT_ACTIONS: Record<string, string> = {
+  create_user: '建号',
+  disable_user: '停用',
+  enable_user: '启用',
+  reset_password: '重置密码',
+  update_role: '改角色',
+  update_user: '改资料',
+}
+
+/** 审计页签按需拉取：只有点进来才请求，不拖慢概览首屏。 */
+async function loadAudits() {
+  auditLoading.value = true
+  // 分页 total 在 meta 里，所以用 raw 拿整个信封（api.raw 对真实响应也生效）
+  const raw = await guard(
+    () =>
+      api.get<{ data: AdminAuditLog[]; meta?: { total?: number } }>('/admin/audit-logs', {
+        page: auditPage.value,
+        size: 20,
+        raw: true,
+      }),
+    '审计记录没取到',
+  )
+  if (raw) {
+    audits.value = raw.data ?? []
+    auditTotal.value = raw.meta?.total ?? 0
+  }
+  auditLoading.value = false
+}
+
+const auditColumns = computed<DataTableColumns<AdminAuditLog>>(() => [
+  {
+    title: '时间',
+    key: 'created_at',
+    width: 160,
+    render: (row) => h('span', { class: 'text-ink-soft' }, formatRelative(row.created_at)),
+  },
+  {
+    title: '动作',
+    key: 'action',
+    width: 110,
+    render: (row) => h('span', {}, AUDIT_ACTIONS[row.action] ?? row.action),
+  },
+  { title: '操作人', key: 'actor_id', width: 90 },
+  {
+    title: '对象',
+    key: 'target_id',
+    render: (row) => h('span', { class: 'text-ink-soft' }, row.target_id ? `#${row.target_id}` : '—'),
+  },
+  {
+    title: '摘要',
+    key: 'detail',
+    render: (row) => {
+      // 只展示结构化摘要；后端保证这里不会有密码 / 令牌
+      const entries = Object.entries(row.detail ?? {})
+      if (!entries.length) return h('span', { class: 'text-ink-soft' }, '—')
+      return h(
+        'span',
+        { class: 'text-xs text-ink-soft' },
+        entries.map(([key, value]) => `${key}=${String(value)}`).join(' · '),
+      )
+    },
+  },
+])
 
 async function createUser() {
   error.value = ''
@@ -184,7 +254,9 @@ async function signOut() {
 
 /** NTabs 的 value 是 string | number | null，桥接回 tab 的 Tab 联合类型。 */
 function onTabChange(value: string | number | null) {
-  if (typeof value === 'string') tab.value = value as Tab
+  if (typeof value !== 'string') return
+  tab.value = value as Tab
+  if (tab.value === 'audit' && !audits.value.length) void loadAudits()
 }
 
 /**
@@ -548,6 +620,42 @@ onMounted(loadAll)
                   <p class="mt-2 text-xs text-ink-soft">
                     部署或升级后先看这里：和代码里的迁移不一致，说明升级没跑完。
                   </p>
+                </div>
+              </div>
+            </div>
+          </NTabPane>
+
+          <!-- 审计（D-8） -->
+          <NTabPane name="audit" tab="审计">
+            <div class="space-y-4 pt-4">
+              <div>
+                <h1 class="text-xl font-semibold tracking-tight">审计</h1>
+                <p class="text-xs text-ink-soft">谁在什么时候对谁做了什么（只记摘要，不记密码）</p>
+              </div>
+              <NDataTable
+                :columns="auditColumns"
+                :data="audits"
+                :loading="auditLoading"
+                :scroll-x="720"
+                class="rounded-2xl"
+              />
+              <div class="flex items-center justify-between text-xs text-ink-soft">
+                <span>共 {{ auditTotal }} 条</span>
+                <div class="flex gap-2">
+                  <NButton
+                    size="tiny"
+                    :disabled="auditPage <= 1 || auditLoading"
+                    @click="auditPage -= 1; loadAudits()"
+                  >
+                    上一页
+                  </NButton>
+                  <NButton
+                    size="tiny"
+                    :disabled="auditPage * 20 >= auditTotal || auditLoading"
+                    @click="auditPage += 1; loadAudits()"
+                  >
+                    下一页
+                  </NButton>
                 </div>
               </div>
             </div>

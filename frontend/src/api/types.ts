@@ -194,6 +194,15 @@ export interface AdminUserOut {
   created_at: string
 }
 
+export interface AdminAuditLog {
+  id: number
+  actor_id: number
+  action: string
+  target_id: number | null
+  detail: Record<string, unknown>
+  created_at: string
+}
+
 export interface SettingsOut {
   keep_original_images: boolean
   channels: {
