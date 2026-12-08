@@ -24,6 +24,7 @@ from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
 from app.services import ledger as ledger_service
+from app.services import profile as profile_service
 from app.services import rag
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,7 @@ async def reassign_fact(
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
 
+    original_person_id = fact.person_id
     if person_id is not None:
         if await session.get(Person, person_id) is None:
             raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
@@ -234,6 +236,11 @@ async def reassign_fact(
     if person is not None:
         person.summary_stale = True
         session.add(person)
+
+    # D-32 A：改了归属就必须重算两个人的标签——原主人那边会留下过期标签。
+    if person_id is not None and person_id != original_person_id:
+        await profile_service.rebuild_tags(session, person_id, user_id)
+        await profile_service.rebuild_tags(session, original_person_id, user_id)
 
     await session.commit()
     return ConfirmResult(

@@ -13,8 +13,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.core.errors import AppError
 from app.core.clock import local_today
+from app.core.errors import AppError
 from app.models.event import Event
 from app.models.ledger import Ledger
 from app.models.relationship import Relationship
@@ -74,7 +74,9 @@ async def _seed_pending_ledger(user: Account, person_id: int) -> int:
 async def test_pending_event_is_invisible_to_calendar(single_user: Account) -> None:
     person_id = await _person(single_user)
     today = local_today()
-    event_id = await _seed_pending_event(single_user, person_id, occurs_on=today + timedelta(days=2))
+    event_id = await _seed_pending_event(
+        single_user, person_id, occurs_on=today + timedelta(days=2)
+    )
 
     async with rls_session(single_user.id) as session:
         items = await event_service.list_events(session, today, today + timedelta(days=30))
@@ -88,7 +90,9 @@ async def test_pending_event_does_not_generate_reminder(single_user: Account) ->
     """这是 D-16 的核心：抽错的生日不能变成一条假提醒。"""
     person_id = await _person(single_user)
     today = local_today()
-    event_id = await _seed_pending_event(single_user, person_id, occurs_on=today + timedelta(days=3))
+    event_id = await _seed_pending_event(
+        single_user, person_id, occurs_on=today + timedelta(days=3)
+    )
 
     async with rls_session(single_user.id) as session:
         drafts = await reminder_service.scan_due_events(session, today)
@@ -100,7 +104,9 @@ async def test_pending_event_does_not_generate_reminder(single_user: Account) ->
 async def test_confirm_event_makes_it_visible(single_user: Account) -> None:
     person_id = await _person(single_user)
     today = local_today()
-    event_id = await _seed_pending_event(single_user, person_id, occurs_on=today + timedelta(days=2))
+    event_id = await _seed_pending_event(
+        single_user, person_id, occurs_on=today + timedelta(days=2)
+    )
 
     async with rls_session(single_user.id) as session:
         result = await confirm_service.confirm_event(session, event_id)
@@ -131,7 +137,9 @@ async def test_confirm_event_twice_is_rejected(single_user: Account) -> None:
 async def test_reject_event_keeps_row_but_hides_it(single_user: Account) -> None:
     person_id = await _person(single_user)
     today = local_today()
-    event_id = await _seed_pending_event(single_user, person_id, occurs_on=today + timedelta(days=2))
+    event_id = await _seed_pending_event(
+        single_user, person_id, occurs_on=today + timedelta(days=2)
+    )
 
     async with rls_session(single_user.id) as session:
         await confirm_service.reject_event(session, event_id)

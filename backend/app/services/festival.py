@@ -9,7 +9,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 
 from lunar_python import Lunar, LunarYear, Solar
 
@@ -122,7 +122,3 @@ def get_festivals(year: int) -> list[Festival]:
     items.sort(key=lambda item: item.day)
     return items
 
-
-def today() -> date:
-    """今天。抽出来是为了测试能替换。"""
-    return datetime.now().date()

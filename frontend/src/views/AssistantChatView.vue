@@ -21,6 +21,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { NAlert, NButton, NInput, NSpin } from 'naive-ui'
 
 import { ApiError, api, csrfToken, handleUnauthorized } from '@/api/client'
+import { demoEnabled } from '@/demo/flag'
 import type { AssistantAction, AssistantMessage, AssistantTurn } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import { inputTestId } from '@/lib/testid'
@@ -185,6 +186,13 @@ async function deliverWithImage(bubble: Bubble) {
  * 因为 Harness 冷启动要 26 秒，按 30 秒整体超时会把正常的一轮也杀掉。
  */
 async function deliverStream(bubble: Bubble) {
+  // D-24③：演示模式下不能走裸 fetch —— 它绕过 client.ts，会真的调模型、写会话（花钱）。
+  // 改走普通 POST，client.ts 会用预录数据拦下来。
+  if (demoEnabled()) {
+    await deliverWithImage(bubble)
+    return
+  }
+
   const csrf = csrfToken()
   const controller = new AbortController()
   activeController = controller
