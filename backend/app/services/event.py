@@ -75,7 +75,11 @@ def _expand_rrule(event: Event, start: date, end: date) -> list[date]:
 
 async def expand_events(session: AsyncSession, start: date, end: date) -> list[CalendarItem]:
     """范围内的事件 + 农历生日 + 节日，按日期排序。"""
-    stmt = select(Event).where((Event.occurs_on.between(start, end)) | (Event.rrule.is_not(None)))
+    # D-16：日历只画已确认的事件；pending 在确认队列里等用户点头。
+    stmt = select(Event).where(
+        (Event.occurs_on.between(start, end)) | (Event.rrule.is_not(None)),
+        Event.status == "confirmed",
+    )
     events = list((await session.execute(stmt)).scalars().all())
 
     items: list[CalendarItem] = []

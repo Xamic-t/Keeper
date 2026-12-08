@@ -6,7 +6,7 @@
 from datetime import date, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +36,7 @@ class ReminderOut(BaseModel):
 @router.get("", response_model=DataResponse[list[ReminderOut]], summary="提醒历史")
 async def list_reminders(
     session: Annotated[AsyncSession, Depends(get_session)],
-    limit: int = 20,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
     """新的在前。"""
     items = await reminder_service.list_reminders(session, limit)

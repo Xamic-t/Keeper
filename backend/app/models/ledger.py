@@ -34,8 +34,13 @@ class Ledger(SQLModel, table=True):
         ),
         CheckConstraint("amount > 0", name="ck_ledger_amount_positive"),
         CheckConstraint("due_date IS NULL OR due_date >= occurred_at", name="ck_ledger_due_date"),
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'rejected')",
+            name="ck_ledger_status",
+        ),
         Index("ix_ledger_person_time", "person_id", "occurred_at"),
         Index("ix_ledger_user_time", "user_id", "occurred_at"),
+        Index("ix_ledger_user_status", "user_id", "status"),
         Index(
             "ix_ledger_due",
             "user_id",
@@ -59,6 +64,15 @@ class Ledger(SQLModel, table=True):
     note: str | None = Field(default=None, sa_column=Column(Text))
     source_type: str | None = Field(default=None, max_length=20)
     source_id: int | None = Field(default=None)
+    # D-16（P0 红线）：抽取只写 pending，人确认后才参与结款提醒 / 时间线 / 统计。
+    # 手工录入（source_type='manual'）直接 confirmed。存量行由迁移填 confirmed。
+    status: str = Field(
+        default="confirmed",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": "confirmed"},
+    )
+    confirmed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     )

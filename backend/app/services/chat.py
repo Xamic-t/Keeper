@@ -139,7 +139,11 @@ async def _next_event(session: AsyncSession, person_id: int) -> Event | None:
     """这个人下一个还没过的日子（生日、结款这类），查询时顺嘴提一句。"""
     stmt = (
         select(Event)
-        .where(Event.person_id == person_id, Event.occurs_on >= local_today())
+        .where(
+            Event.person_id == person_id,
+            Event.occurs_on >= local_today(),
+            Event.status == "confirmed",
+        )
         .order_by(Event.occurs_on)
         .limit(1)
     )

@@ -8,7 +8,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -129,7 +138,7 @@ async def upload_text(
 @router.get("/raw-inputs", response_model=DataResponse[list[RawInputOut]], summary="最近投喂")
 async def list_raw_inputs(
     session: Annotated[AsyncSession, Depends(get_session)],
-    limit: int = 20,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
     """投喂页用它显示每条材料的处理状态。"""
     rows = await ingest_service.list_raw_inputs(session, limit)

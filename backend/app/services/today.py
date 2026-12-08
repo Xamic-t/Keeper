@@ -79,6 +79,8 @@ async def collect_tasks(session: AsyncSession, today: date) -> list[TaskItem]:
                 Reminder.status.in_(("sent", "pending")),
                 Reminder.remind_on >= today - timedelta(days=1),
                 Reminder.remind_on <= today + timedelta(days=TODO_WINDOW_DAYS),
+                # D-16：事件被驳回 / 还没确认时，提醒不该继续出现在今日清单里
+                Event.status == "confirmed",
             )
             .order_by(Reminder.remind_on)
         )
@@ -194,6 +196,7 @@ async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
             await session.execute(
                 select(Ledger, Person.nickname)
                 .join(Person, Person.id == Ledger.person_id)
+                .where(Ledger.status == "confirmed")
                 .order_by(Ledger.created_at.desc())
                 .limit(RECENT_LIMIT)
             )

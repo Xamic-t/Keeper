@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.5 · 2026-12-07（P1 首屏体积整改：撤掉零调用的 `NNotificationProvider`、`App.vue` 不再引入 `lightTheme`、离线演示数据按需加载；视觉与行为不变）
+> 版本：v3.6 · 2026-12-08（用户批量拍板 `docs/29` C-9：抽取产物一律待确认态、审计表、测试独立库、RLS 登记点收口、部署 proxy-headers、前端「对话即入口」IA、档案三层数据；详见 **§23**）
 
 ---
 
@@ -490,6 +490,12 @@ from app.services.profile import rewrite_summary
 3. E2E 只使用隔离账号，先跑 `backend/scripts/seed_e2e.py`；失败截图要清掉再重跑。
 4. 覆盖率是**发现盲区**的工具，不是 KPI；当前基线 80%，见 `docs/25`。
 5. `tests/test_architecture.py` 把分层/路由长度/依赖方向变成可执行断言；改架构后同步改它。
+6. **测试库与开发库必须隔离（v3.6 起，D-9）**：`APP_ENV=test` 时 pytest 一律连独立库
+   `keeper_test`，由 fixture 建表 / 清表；**e2e 与运行中的服务不再与 pytest 共用同一个库**。
+   迁移必须两边同步（`alembic upgrade head` 对两个库各跑一次）。
+   理由：2026-11-05 实测，e2e 留在隔离账号里的事件会被 `run_once` 的全库扫描扫到，
+   表现为 `ScanResult.failed` 假红，必须 `seed_e2e.py --purge` 才能拿到干净结果——
+   这是**测试体系缺陷**，不是「记住要 purge」能解决的。
 
 ### 8.12 离线回放（V1 演示模式）
 
@@ -918,6 +924,14 @@ def _inject_rls_user_id(session, transaction, connection) -> None:
 | 3 | **应用连库用普通角色 `keeper_app`** | 用 `postgres` 超级用户 → RLS 被绕过，且不报任何错 |
 
 > 第 2 条是最隐蔽的坑。事务级变量随事务消亡，会话级变量随连接消亡。
+
+**登记实现只有一处，调用点可以有多处（v3.6 起，D-22）**：
+登记动作统一收口到 `db.scoped_session(user_id)` 上下文管理器——
+`deps.get_session` / `api/assistant.py` / `jobs/daily.py` / 各 service **一律通过它拿 session**，
+不再各自手写 `session.info["rls_user_id"] = ...`（2026-12-07 评审实测有 9 处各写一遍）。
+`AGENTS.md` 的「RLS 入口只有一处」同步改为本口径：**实现一处、调用多处**。
+`api/` 层不许写业务判断（`api/ingest.py` 的「哪些材料要排队抽取」、
+`api/assistant.py` 的「一轮 ≤3 个写动作」两处 `if` 必须下沉到 service，并有单测）。
 
 ### 15.3 权限校验的三个入口
 
@@ -1579,6 +1593,9 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | **调整部署拓扑**（新增容器/进程） | 先改本文第 6 节 + `docker-compose.yml` + `deploy.sh`，写清故障隔离关系 |
 | **改数据库连接角色** | 先改本文 17 节 + `.env.example`，同时验证 RLS 用例仍绿 |
 | **新增测试依赖** | 先改本文 7.6.1 / 8.1，说明它替代了什么人工验收 |
+| **改表结构 / 加表**（v3.6 起） | 先改 `docs/06` + 本文相关章节（§19.3 / §23），写清迁移与回滚方式，再写 alembic 迁移 |
+| **改测试库拓扑**（v3.6 起） | 先改本文 §8.11 + `docker-compose.yml` |
+| **改前端信息架构**（导航 / 首页 / 路由，v3.6 起） | 先改 `docs/36` + 本文 §23；`nav.ts` 与 `router/ia.test.ts` 必须同步 |
 
 **允许换栈的理由**：安全漏洞无补丁 / 核心依赖停止维护 / 已确认的性能瓶颈。
 **不允许的理由**："看起来更先进" / "网上说那个更快" / "想试试新技术"。
@@ -1586,10 +1603,109 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 
 ---
 
+## 23. v3.6 决策落地约束（2026-12-08）
+
+> 来源：用户 2026-12-08 批量拍板（`docs/29` C-9），方案见 `docs/47`。
+> 本节是**硬约束**，与前文冲突时以本节为准；表结构细节在 `docs/06`，接口在 `docs/07`。
+
+### 23.1 抽取产物一律待确认（**P0 红线**，D-16）
+
+| 规则 | 说明 |
+|---|---|
+| `events` / `ledger` **必须有待确认态** | 抽取只写 `status='pending'`；只有 `confirmed` 才参与提醒、日历、今日清单 |
+| 原因 | 生日、金额抽错代价最高。现状是抽完直接落正式表，而 `reminder` 扫所有 `is_done=false` 的事件 → **抽错一个生日 = 给用户发一条假提醒** |
+| 配套 | 确认队列要能确认 / 拒绝这两类；`docs/06` 同步字段与索引 |
+| 不变 | `facts` 仍是 `pending` → 人确认；「AI 不许直接写档案」这条铁律不变 |
+
+### 23.2 推送与外部出口
+
+| 项 | 约束 | 决策 |
+|---|---|---|
+| 多账号 + `.env` 兜底通道 | 只发**不含人名与事实的摘要**；单账号行为不变 | D-15 A |
+| 自建 webhook | 必须 `https://` + 域名白名单（`qyapi.weixin.qq.com`），**拒绝 IP 字面量与内网网段**（SSRF） | D-19 A |
+| 登录限流分桶 | 生产经 Caddy 反代，uvicorn 必须带 `--proxy-headers --forwarded-allow-ips="*"`（app 端口不对外发布，只 compose 内网可达），否则全站共用一个桶 | D-20 A |
+
+### 23.3 列表接口必须有上限（D-21 A）
+
+`limit` / `size` 一律 `Query(ge=1, le=100)` 或直接用 `deps.Pagination`。
+裸 `int` 会让 `?limit=999999` 把整表拉出来——2026-12-07 评审发现三处漏改
+（`/api/raw-inputs`、`/api/reminders`、`/api/persons/{id}/ledger`）。
+
+### 23.4 事务与幂等
+
+| 项 | 约束 | 决策 |
+|---|---|---|
+| 幂等缓存 | `idempotency.put()` **必须在 `session.commit()` 成功之后**；提交失败不能留「已创建」 | D-17 A |
+| 模板并发 | `todo.ensure_daily_template` 的 stale 置 dropped 与模板插入**必须同一事务**（中间 commit 会当场释放 `pg_advisory_xact_lock`） | D-18 A① |
+| 提醒转待办 | 幂等靠**唯一约束** `UNIQUE (user_id, source, source_id)`，不靠应用层先查后插 | D-18 A② |
+| 定时任务 | `jobs/daily` 循环体必须 `try/except` 隔离单个用户，`failed += 1; continue`；一个用户炸了不能连累其余用户（调度器当天不会补跑） | D-23 A |
+
+### 23.5 隐私与审计
+
+| 项 | 约束 | 决策 |
+|---|---|---|
+| `extraction_logs.raw_output` | 认定为**审计表**（不是日志），保留模型原文前 4000 字；`docs/06` 必须写明「这张表含 OCR 全文 / 人名 / 聊天原话，按隐私数据保管」 | D-25 A |
+| 管理员操作留痕 | 新增 `admin_audit_logs`（actor / action / target / time）+ 后台页签；谁在什么时候禁用了谁、重置了谁的密码必须可查 | D-8 B |
+| 对话历史 | `chat_messages` **永久保留**，用户可手动清空，不做自动过期 | D-6 A |
+
+### 23.6 数据模型变更（细节见 `docs/06`）
+
+| 变更 | 决策 |
+|---|---|
+| 删 `persons.avatar_path`（只出不进、全项目无写入点） | D-1 A |
+| `facts` 加 `layer`（`meta` / `behavior` / `attitude`）；态度层带 `evidence` / `captured_by` / `captured_at` | D-28 A |
+| `persons` 加 `subject_type`（个人 / 企业客户 / 终端用户 / 决策团队）+ `profile` JSONB | D-27 A / D-29 A |
+| 新增 `profile_fields`（自定义字段定义表：≤30 个字段、必填 ≤5、**停用不删除**） | D-29 A |
+| 新增 `admin_audit_logs` | D-8 B |
+
+> **态度数据只能挂在人身上**（`docs/42` 硬口径）：企业没有态度数据，
+> 企业的「价格导向」是行为结果，不是态度。
+
+### 23.7 抽取行为变更（D-11 B）
+
+`extract` 多输出 `detected_name`，按 `nickname + aliases` 查：命中挂人，
+**未命中 `create_person` 并标待确认**（新建的人一律进确认队列，人不确认不生效）。
+这**放松**了原「AI 判不出归属就丢，不许猜」的硬规则，因此必须：
+
+1. prompt **新建 `vN` 文件 + 升 `PROMPT_VERSION`**，不原地改；
+2. 新建的人带 `detected_name` 与置信度，进确认队列；
+3. `docs/07` 同步「抽取可能新建人」的语义。
+
+### 23.8 前端信息架构（v3.6 起，D-26 / D-31）
+
+| 规则 | 说明 |
+|---|---|
+| **对话是入口，数据库是下钻视图** | 首页 `/` = 对话；`/today`、人、日历、待办仍可直达 |
+| 一级导航 **≤5** 项；手机底部 **4** tab + 中间「＋」投喂 | `nav.ts` 仍是唯一事实源 |
+| **孤儿路由必须为 0** | 删 `/chat`（与「投喂」「助理」语义重叠） |
+| 「确认」不是一级导航 | 它是流程态，收进「今日」与对话里的待确认卡 |
+| 版式规范 | 内容最大宽度：对话 760 / 列表·档案 1040 / 后台 1280；字号 15·13·12；间距 4·8·12·16·24·32；每页只允许一个主按钮 |
+| 工具结果必须卡片化 | 人 / 事实 / 待办 / 往来 / 日程五种卡，卡片可确认、可改、可展开看全部字段、可跳档案 |
+| 过程默认折叠 | 工具步骤收成一行「查了 N 个工具 · X 秒」，点开看明细；**SSE 契约与 `callId` 配对不变** |
+| 写动作走审批卡 | 显示「将要做什么」→ 确认 / 取消；沿用一轮 ≤3 与 10 分钟幂等窗口 |
+| 演示模式必须隔离 | `?demo=1` 不得与真实数据混排、不得真的调模型写会话（D-24③） |
+
+**不变的红线**：FullCalendar DOM 结构（`.fc-daygrid` / `.fc-event` / `td[data-date]` / 拖拽坐标）、
+SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive UI 三条坑
+（`v-model:value`、`:input-props` 走 `inputTestId()`、换实现层必须真跑 e2e）。
+
+### 23.9 死代码与启动校验
+
+| 项 | 约束 | 决策 |
+|---|---|---|
+| 死代码 | `weight_hint` / `summarize_facts_for_reminder` / `WeightUpdate` / `rebuild_tags` / `storage.delete_file` / `festival.today` / `reminder.PROMPT_VERSION` 全删 | D-2 A |
+| 启动校验 | `app_env=prod` 且缺 `APP_DB_PASSWORD` → **拒启动**（与 `SECRET_KEY` 标准对齐）；dev 保留默认口令 | D-3 A |
+
+> ⚠️ `rebuild_tags` 删除后，`tags` 是派生表但**不会在 reassign / 合并人之后重算** → 标签会过期。
+> 已登记 `docs/29` **D-32** 待拍板。
+
+---
+
 ## 变更记录
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-08 | v3.6 | **用户批量拍板落地（`docs/29` C-9）**：① 新增 **§23**——抽取产物一律待确认态（P0 红线，D-16）、推送与外部出口（D-15/D-19/D-20）、列表上限（D-21）、事务与幂等（D-17/D-18/D-23）、隐私与审计（D-25/D-8/D-6）、数据模型变更（D-1/D-27/D-28/D-29）、抽取行为变更（D-11）、前端「对话即入口」IA（D-26/D-31）、死代码与启动校验（D-2/D-3）；② §8.11 新增硬规则 6「测试库与开发库必须隔离」（D-9，独立 `keeper_test`）；③ §15.2 补「RLS 登记实现只有一处、调用点可有多处」（D-22，`db.scoped_session(user_id)`）；④ §22 变更纪律新增三行（改表结构 / 改测试库拓扑 / 改前端信息架构）。**部署拓扑**：仅 Dockerfile CMD 增加 `--proxy-headers --forwarded-allow-ips="*"`；**新增表**：`admin_audit_logs`、`profile_fields`（阶段 G）；**删除字段**：`persons.avatar_path`。 |
 | 2026-12-07 | v3.5 | **P1 首屏体积整改（不改视觉、不改行为）**：① §7.6.2 落地约束 4 改为「只挂实际有调用者的 Provider」——`NNotificationProvider` 全项目零 `useNotification` 调用，撤掉（省约 16 KB 生成字节）；② 新增落地约束 5「首屏体积纪律」——`App.vue` 不再 `import { lightTheme }`（不传 `theme` 时各组件回退自带 light 主题，视觉等价；显式传会把全部组件 light 主题与 cssr 拖进入口 chunk，实测入口 361 KB → 290 KB、gzip 114.75 → 98.53 KB），并要求离线演示数据模块按需 `import()`；③ 原约束 5/6 顺延为 6/7。**依赖清单、表数、部署拓扑、后端、接口、认证一律未变**；未新增任何依赖。 |
 | 2026-11-13 | v3.4 | **P1 前端全量改用 Naive UI**（用户当日拍板，D-13 关闭）：① 撤销 §7.6.1 原「前端明确不用任何 UI 组件库」禁令，新增 **§7.6.2** 写实理由（12 个 view 约 259–320 处重复手写 + 焦点 / 键盘 / ARIA 缺口，**不是换框架**）与 6 条落地约束；② §7.6.1 依赖表新增 `naive-ui 2.45.x`，顺带校正 `vite-plugin-pwa` 1.x→2.x、E2E 8→10 条两处漂移；③ §7 开头登记「项目所有者直接拍板」例外，与 §22 变更纪律同步，避免规则自相矛盾；④ §8.1 新增 E2E 选择器规则（禁用手写 class 定位、原生 `confirm()` 换组件后改点确认按钮）；⑤ §19.2 决策表加 Naive UI 行；⑥ §20 加 `docs/43` / `docs/44` 索引。**表数 16、部署拓扑、后端依赖、接口、认证一律未变**；新增依赖仅前端 1 个。 |
 | 2026-11-06 | v3.3 | **V2 代码评审整改**（`docs/40`）：① §6 拓扑删除 `assistant` compose profile / 3080 Web UI / 静态 token，Harness 定为 API 进程内常驻子进程；② §16.2 登记 `/api/assistant/*` 的认证与 CSRF 豁免；③ §19.7.6 工具数由「5 个只读」校正为「6 读 + 4 写」；④ 补一轮动作预算（`turn_budget`）与 `tool_calls.ms` 口径；⑤ 清掉全局 token 旁路、幂等并发竞态、检索 OR、reindex 数据丢失等缺陷；⑥ 修复本表被 blockquote 打断的尾部并补齐 v2.3/v2.2。**表数与部署依赖未变**：16 张表，无新增容器 / 依赖。 |

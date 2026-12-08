@@ -371,10 +371,13 @@ async def persist_candidates(
                 lunar=event.lunar,
                 source_type="screenshot",
                 source_id=raw_input_id,
+                # D-16（P0 红线）：抽取只写 pending。reminder 扫所有 is_done=false 的
+                # 事件，抽错一个生日 = 给用户发一条假提醒。人确认后才参与提醒与日历。
+                status="pending",
             )
         )
 
-    # 往来 V1 没有 pending 态，直接落库（金额错了用户在往来页删）
+    # 往来同样只写 pending（D-16）：金额抽错代价高，确认前不进结款提醒 / 时间线 / 统计。
     for ledger in result.ledgers:
         session.add(
             Ledger(
@@ -387,6 +390,7 @@ async def persist_candidates(
                 note=ledger.note,
                 source_type="screenshot",
                 source_id=raw_input_id,
+                status="pending",
             )
         )
 
