@@ -9,10 +9,18 @@
   ③ 业务查询走 rls_session()，它替路由做同一件事：SET LOCAL app.user_id
 """
 
-import uuid
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+import os
+
+# D-9：**必须在 import app.config 之前**置位，否则 Settings 会把 dev 库的连接串缓存下来。
+os.environ.setdefault("APP_ENV", "test")
+
+import pathlib  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import uuid  # noqa: E402
+from collections.abc import AsyncIterator, Iterator  # noqa: E402
+from contextlib import asynccontextmanager  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
 
 import httpx
 import pytest
@@ -27,6 +35,7 @@ from app.main import app
 from app.services import idempotency
 
 TEST_PASSWORD = "Test-pass-123"
+BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +64,26 @@ def _clean_idempotency() -> Iterator[None]:
 # 建账号/清账号用的同步引擎。psycopg 同时支持同步与异步驱动，
 # 这里用同步是为了不跟 pytest 的事件循环纠缠。
 _sync_engine = create_engine(settings.database_url, pool_pre_ping=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _migrate_test_database() -> None:
+    """把 `keeper_test` 迁到 head（D-9）。
+
+    为什么不 `metadata.create_all`：那会和迁移文件漂移——
+    测试库结构必须和生产用**同一份迁移**建出来，否则 RLS 策略、索引、CHECK
+    都可能对不上，测出来的绿是假的。
+
+    幂等：已经是 head 时 alembic 直接返回，代价一次进程一次。
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=str(BACKEND_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"测试库迁移失败：\n{result.stderr[-1200:]}")
 
 
 @dataclass(frozen=True)

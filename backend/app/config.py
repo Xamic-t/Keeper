@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 # 项目根目录的 .env（backend/app/config.py → 上三层）
 _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -126,8 +127,9 @@ class Settings(BaseSettings):
         """
         # D-3：prod 缺 APP_DB_PASSWORD 直接拒启动，和 SECRET_KEY「无默认值、缺了就拒」对齐。
         # dev 保留默认口令，本地不用配两遍。
+        # 只卡 prod：dev 保留默认口令，test 走 keeper_test（D-9）也不该被这条挡住
         if (
-            self.app_env != "dev"
+            self.app_env == "prod"
             and self.database_url is None
             and self.app_db_password.get_secret_value() == "keeper"
         ):
@@ -135,14 +137,36 @@ class Settings(BaseSettings):
                 "APP_ENV 不是 dev 时必须显式配置 APP_DB_PASSWORD（或 DATABASE_URL）："
                 "默认口令等于把库口令设成密码本第一页。生产环境不允许用默认值启动。"
             )
+        # D-9：测试库与开发库必须隔离。APP_ENV=test 时默认连 keeper_test，
+        # 这样 pytest 的清理不会碰到开发库，e2e 残留也不会串进测试（docs/29 D-9）。
+        database = "keeper_test" if self.app_env == "test" else "keeper"
         if self.database_url is None:
             password = quote(self.app_db_password.get_secret_value(), safe="")
-            self.database_url = f"postgresql+psycopg://keeper_app:{password}@localhost:5432/keeper"
+            self.database_url = (
+                f"postgresql+psycopg://keeper_app:{password}@localhost:5432/{database}"
+            )
         if self.database_url_migrate is None:
             password = quote(self.db_password.get_secret_value(), safe="")
             self.database_url_migrate = (
-                f"postgresql+psycopg://keeper:{password}@localhost:5432/keeper"
+                f"postgresql+psycopg://keeper:{password}@localhost:5432/{database}"
             )
+
+        # `.env` 里通常显式写了 DATABASE_URL / DATABASE_URL_MIGRATE（指向 keeper），
+        # 所以 test 环境只改默认值不够——必须把显式配置里的库名也换成 keeper_test。
+        # 只换库名，主机 / 账号 / 口令 / 参数一律不动（D-9）。
+        if self.app_env == "test":
+            for attr in ("database_url", "database_url_migrate"):
+                value = getattr(self, attr)
+                if value:
+                    url = make_url(value)
+                    if url.database != "keeper_test":
+                        setattr(
+                            self,
+                            attr,
+                            url.set(database="keeper_test").render_as_string(
+                                hide_password=False
+                            ),
+                        )
         return self
 
     @property
