@@ -106,6 +106,14 @@ async function request<T>(
     if (demo !== undefined) {
       return (options.raw ? demo : demo.data) as T
     }
+    // D-24③：演示模式**绝不**回落到真实请求。fixture 只覆盖了 /persons/1，
+    // 原来未命中时会带着真实 cookie 发 GET —— 已登录用户会看到真数据 + 假数据混排。
+    // 现在直接报错：演示要么给预录数据，要么明说"这个操作没预录"。
+    throw new ApiError(0, {
+      code: 'DEMO_MISS',
+      message: '演示模式下这个操作没有预录数据',
+      detail: { path, method },
+    })
   }
 
   const headers: Record<string, string> = {}

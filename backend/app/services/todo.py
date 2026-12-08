@@ -169,8 +169,10 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
     for todo in stale:
         todo.status = "dropped"
         session.add(todo)
-    if stale:
-        await session.commit()
+    # D-18①：**这里不许 commit**。`pg_advisory_xact_lock` 是事务级的，
+    # 中间 commit 会当场释放锁，随后的「查 + 插」完全裸奔，
+    # 两个并发请求会各插一份今日模板。stale 与插入必须同一个事务，
+    # 在函数末尾统一提交。
 
     existing = (
         (
@@ -185,6 +187,9 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
         .first()
     )
     if existing is not None:
+        # 模板已存在：只有 stale 需要落库时才提交（此时已不再需要锁）
+        if stale:
+            await session.commit()
         return 0
 
     for title, detail in DAILY_TEMPLATE:

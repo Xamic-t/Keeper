@@ -33,7 +33,6 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "v1"
 
 # 各类型的提醒档位（距当天几天）
 # 节日是 T-3 而非 T-2：库里 ck_reminder_level 只允许 d7/d3/d0

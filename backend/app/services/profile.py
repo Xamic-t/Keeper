@@ -11,16 +11,14 @@
 import json
 import logging
 import re
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
-from app.models.fact import Fact
+from app.models.fact import Fact, Tag
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services.vision import vision
@@ -45,14 +43,6 @@ HALF_LIFE: dict[str, int | None] = {
     "situation": 60,
     "mood": 14,
 }
-
-
-@dataclass(frozen=True, slots=True)
-class WeightUpdate:
-    """一条事实的权重变化。批量重算时用来打日志（不含隐私内容）。"""
-
-    fact_id: int
-    weight: float
 
 
 def compute_weight(
@@ -189,11 +179,26 @@ async def refresh_weights(session: AsyncSession) -> int:
 
 
 async def rebuild_tags(session: AsyncSession, person_id: int, user_id: int) -> int:
-    """从 facts 全量重建该人的标签（数据修复用）。"""
+    """按 person_id 从**已确认**事实重算这个人的派生标签（`docs/29` D-32 A）。
+
+    **为什么要先删再派生**：`tags` 是派生表。改归属 / 合并人之后，
+    原来那个人的标签会一直挂着（来源事实已经不属于他），只增不减等于永久过期。
+    所以规则是：来源事实**不在这个人的 confirmed 集合里**的标签一律删掉，再重新派生。
+
+    返回新派生的标签条数。
+    """
     from app.services.confirm import derive_tags
 
     stmt = select(Fact).where(Fact.person_id == person_id, Fact.status == "confirmed")
     facts = list((await session.execute(stmt)).scalars().all())
+    keep_fact_ids = {fact.id for fact in facts if fact.id is not None}
+
+    tag_rows = list(
+        (await session.execute(select(Tag).where(Tag.person_id == person_id))).scalars().all()
+    )
+    for tag in tag_rows:
+        if tag.source_fact_id is None or tag.source_fact_id not in keep_fact_ids:
+            await session.delete(tag)
 
     created = 0
     for fact in facts:
@@ -212,16 +217,3 @@ async def facts_of(
     stmt = stmt.order_by(Fact.weight.desc(), Fact.created_at.desc())
     return list((await session.execute(stmt)).scalars().all())
 
-
-def weight_hint(category: str) -> int | None:
-    """给抽取落库用的半衰期。类别不认就按 situation 处理。"""
-    return HALF_LIFE.get(category, HALF_LIFE["situation"])
-
-
-def summarize_facts_for_reminder(facts: list[Fact], limit: int = 6) -> list[dict[str, Any]]:
-    """提醒里要引用的事实摘要（隐私：只带内容和类别，不带 id）。"""
-    return [
-        {"category": fact.category, "content": fact.content}
-        for fact in facts[:limit]
-        if fact.confidence >= 0.7
-    ]

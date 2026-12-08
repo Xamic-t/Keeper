@@ -10,9 +10,9 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.services import idempotency
 from app.services import conversation as conversation_service
-from tests.conftest import Account, create_user, csrf_headers, delete_users, login
+from app.services import idempotency
+from tests.conftest import Account, create_user, delete_users, login
 
 
 @pytest.fixture
