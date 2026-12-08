@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.core.security import decode_session_token, verify_csrf
-from app.db import SessionLocal
+from app.db import SessionLocal, scoped_session
 from app.models.user import User
 
 
@@ -135,6 +135,5 @@ async def get_session(
     为什么不用 `SET LOCAL app.user_id = :uid`：Postgres 的 SET 不接受绑定参数，
     会报 syntax error at or near "$1"。set_config(key, value, true) 是参数化等价物。
     """
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user.id
+    async with scoped_session(user.id) as session:
         yield session

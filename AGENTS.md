@@ -48,7 +48,7 @@ deploy.sh backup.sh 生产部署 / pg_dump 备份
 - `models/` 只定义表，出现 `select()` 就是错的。（§11.2）
 - 多用户隔离由 PostgreSQL RLS 强制，**查询一律不写 `where user_id`**；唯一例外是 `users` 表（登录前还不知道 user_id）。（§15.5）
 - 应用连库必须用普通角色 `keeper_app`，**不能用库 owner 或 `postgres`**——会静默绕过 RLS 且不报错。（§15.2 / 宪法纪律 4）
-- RLS 入口只有一处：`deps.get_session` 登记 `session.info["rls_user_id"]`，`db.py` 的 `after_begin` 事件下发 `set_config('app.user_id', %s, true)`。少登记会直接查不出数据。（§15.2）
+- RLS **登记实现只有一处**：`db.scoped_session(user_id)`；`db.py` 的 `after_begin` 事件下发 `set_config('app.user_id', %s, true)`。**调用点可以有多处**，但不许再手写 `session.info["rls_user_id"] = ...`（`tests/test_architecture.py` 会断言）。少登记会直接查不出数据。（§15.2 / D-22）
 - 业务错误用 `AppError(code, message, status_code)`，不裸抛 `HTTPException`；错误码集中在 `core/errors.py` 的 `ErrorCode`，业务代码里不写错误码字符串。（§13.2）
 - 新增错误码三步：`core/errors.py` 加常量 → `docs/07` 4.3 加一行 → 前端按 `code` 写分支。不允许在业务代码里临时写 `code="XXX_ERROR"`。（§13.3）
 - 响应格式：成功 `{data, meta}`，失败 `{error:{code,message,detail}}`；`code` 大写下划线且稳定，前端看 `code` 不看 `message`；500 不返回堆栈；越权返回 404 而不是 403。（§12）

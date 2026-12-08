@@ -190,6 +190,20 @@ async def ingest_text(
     return raw_input
 
 
+def extraction_targets(results: list[IngestResult]) -> list[int]:
+    """这批上传里，**需要排队抽取**的 raw_input_id（D-22②）。
+
+    规则：存盘成功、不是重复、没有错误 —— 三条都满足才排队。
+    原来这段判断写在 `api/ingest.py` 的循环里，属于业务规则写在路由层；
+    下沉到这里之后，路由只负责把返回的 id 交给 BackgroundTasks。
+    """
+    return [
+        item.raw_input_id
+        for item in results
+        if item.raw_input_id is not None and not item.duplicate and item.error is None
+    ]
+
+
 async def list_raw_inputs(session: AsyncSession, limit: int = 20) -> list[RawInput]:
     """最近投喂的材料，新的在前。投喂页用它显示处理状态。"""
     stmt = select(RawInput).order_by(RawInput.created_at.desc()).limit(limit)

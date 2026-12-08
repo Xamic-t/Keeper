@@ -23,7 +23,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
-from app.db import SessionLocal
+from app.db import scoped_session
 from app.models.event import Event
 from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
@@ -418,9 +418,8 @@ async def extract_from_raw_input(
     started = time.perf_counter()
     result = ExtractionResult()
 
-    async with SessionLocal() as session:
-        # 第一件事就是登记 RLS 变量，否则下面任何查询都会炸
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
+        # 登记由 db.scoped_session 统一做（D-22）
 
         raw_input = await session.get(RawInput, raw_input_id)
         if raw_input is None:

@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
-from app.db import SessionLocal
+from app.db import scoped_session
 from app.models.chat import ChatMessage
 from app.models.event import Event
 from app.models.fact import Fact, Tag
@@ -965,8 +965,7 @@ async def recent_dialogue(user_id: int, turns: int = 4) -> str:
     为什么不给侧车用"会话 id 续聊"：那样 dsh 自己存一份历史、我们 chat_messages 存一份，
     两份会漂移（用户清空了对话，侧车还记得）。每轮把最近几轮带上，只有一份真相。
     """
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
         rows = list(
             (
                 await session.execute(
@@ -997,8 +996,7 @@ async def record_exchange(
     助手消息的 `actions` 里存的是**工具步骤**（Harness 那条路径），
     和原生路径的"动作结果"共用同一个 JSONB 字段：前端按 type 区分渲染。
     """
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
         user_message = ChatMessage(user_id=user_id, role="user", content=user_text)
         session.add(user_message)
         await session.commit()
@@ -1016,6 +1014,5 @@ async def record_exchange(
 
 async def run_turn_scoped(user_id: int, *, text: str) -> TurnResult:
     """给 SSE 降级路径用：自己开一个带 RLS 变量的 session 跑一轮原生对话。"""
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
         return await run_turn(session, user_id, text=text)

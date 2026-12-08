@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.config import settings
-from app.db import SessionLocal
+from app.db import scoped_session
 from app.models.agent_run import AgentRun
 
 logger = logging.getLogger(__name__)
@@ -81,8 +81,7 @@ class TurnTracker:
         """落一行。失败只记日志——审计永远不能反过来拖垮主流程。"""
         latency_ms = max(0, int((time.monotonic() - self.started) * 1000))
         try:
-            async with SessionLocal() as session:
-                session.info["rls_user_id"] = self.user_id
+            async with scoped_session(self.user_id) as session:
                 session.add(
                     AgentRun(
                         user_id=self.user_id,

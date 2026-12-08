@@ -20,8 +20,8 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.response import DataResponse, ok
-from app.deps import CurrentUser, get_session, require_csrf, require_owner
+from app.core.response import DataResponse, PageResponse, ok, page_meta
+from app.deps import CurrentUser, Pagination, get_session, require_csrf, require_owner
 from app.models.user import User
 from app.services import admin as admin_service
 
@@ -84,12 +84,13 @@ async def list_users(
 )
 async def create_user(
     payload: UserCreateIn,
+    actor: Annotated[CurrentUser, Depends(require_owner)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    _: Annotated[CurrentUser, Depends(require_owner)] = None,
 ) -> dict[str, Any]:
     """新建账号。用户名重复返回 409。"""
     user = await admin_service.create_user(
         session,
+        actor_id=actor.id,
         username=payload.username,
         display_name=payload.display_name,
         role=payload.role,
@@ -121,6 +122,15 @@ async def update_user(
         password=payload.password,
     )
     return ok(_user_out(user))
+
+
+class AuditLogOut(BaseModel):
+    id: int
+    actor_id: int
+    action: str
+    target_id: int | None = None
+    detail: dict[str, Any]
+    created_at: datetime
 
 
 # ── 后台概览 ─────────────────────────────────────────────
@@ -169,6 +179,34 @@ class OverviewOut(BaseModel):
     totals: TotalsOut
     users: list[UserStatsOut]
     system: SystemOut
+
+
+@overview_router.get(
+    "/audit-logs",
+    response_model=PageResponse[AuditLogOut],
+    summary="管理员操作审计（D-8）",
+)
+async def list_audit_logs(
+    pagination: Annotated[Pagination, Depends()],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """谁在什么时候对谁做了什么。只有 owner 能看；只出摘要，不出密码。"""
+    rows, total = await admin_service.list_audit_logs(
+        session, offset=pagination.offset, limit=pagination.size
+    )
+    items = [
+        AuditLogOut(
+            id=row.id or 0,
+            actor_id=row.actor_id,
+            action=row.action,
+            target_id=row.target_id,
+            detail=row.detail,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+    return ok(items, page_meta(total, pagination.page, pagination.size))
 
 
 @overview_router.get(

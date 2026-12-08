@@ -6,11 +6,14 @@
 令牌里取，**不再需要查 users 表**，该函数与 `User` / `settings` 依赖一并移除。
 """
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_today
 from app.models.event import Event
+from app.services import turn_budget
 
 
 async def person_dates(
@@ -48,3 +51,26 @@ async def person_dates(
         }
         for event in rows
     ]
+
+
+async def run_action_with_budget(
+    session: AsyncSession, user_id: int, payload: dict[str, Any]
+) -> Any:
+    """执行一条写动作，**先扣一轮预算**（D-22②）。
+
+    原来「扣预算 + 超额就返回 ok=false」这两件事写在 `api/assistant.py` 里，
+    属于业务规则写在路由层。现在收进 service：路由只把结果映射成响应，
+    不再自己判断「这一轮还能不能写」。
+    """
+    # 循环导入：conversation 依赖面很广，放在函数里 import
+    from app.services import conversation as conversation_service
+
+    allowed, reason = turn_budget.consume(user_id)
+    if not allowed:
+        return conversation_service.ActionResult(
+            type=str(payload.get("type") or ""),
+            ok=False,
+            summary="这一轮动作已达上限",
+            reason=reason,
+        )
+    return await conversation_service.run_single_action(session, user_id, payload)

@@ -89,13 +89,11 @@ async def upload_images(
     ]
 
     results = await ingest_service.ingest_images(session, user.id, items, person_id)
-    queued = 0
-    for item in results:
-        if item.raw_input_id is not None and not item.duplicate and item.error is None:
-            background.add_task(
-                ingest_service.run_extraction, item.raw_input_id, user.id, person_id
-            )
-            queued += 1
+    # D-22②：哪些材料要排队由 service 判断，路由只负责派任务
+    targets = ingest_service.extraction_targets(results)
+    for raw_input_id in targets:
+        background.add_task(ingest_service.run_extraction, raw_input_id, user.id, person_id)
+    queued = len(targets)
 
     return ok(
         IngestData(

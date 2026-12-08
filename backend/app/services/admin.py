@@ -10,7 +10,8 @@ from app.config import settings
 from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
 from app.core.security import hash_password
-from app.db import SessionLocal
+from app.db import SessionLocal, scoped_session
+from app.models.audit import AdminAuditLog
 from app.models.user import User
 
 
@@ -18,6 +19,50 @@ async def list_users(session: AsyncSession) -> list[User]:
     """全部账号，按 id 排序。"""
     stmt = select(User).order_by(User.id)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def record_audit(
+    session: AsyncSession,
+    *,
+    actor_id: int,
+    action: str,
+    target_id: int | None,
+    detail: dict[str, Any] | None = None,
+) -> AdminAuditLog:
+    """记一条管理员操作（D-8）。**不 commit**，跟主操作同一个事务提交。
+
+    `detail` 只放结构化摘要：改了哪些字段、是否停用。
+    **绝不放密码 / password_hash / 令牌**（`docs/06` §14.1）。
+    """
+    row = AdminAuditLog(
+        user_id=actor_id,
+        actor_id=actor_id,
+        action=action,
+        target_id=target_id,
+        detail=detail or {},
+    )
+    session.add(row)
+    return row
+
+
+async def list_audit_logs(
+    session: AsyncSession, *, offset: int = 0, limit: int = 50
+) -> tuple[list[AdminAuditLog], int]:
+    """审计列表，新的在前。"""
+    total = (await session.execute(select(func.count()).select_from(AdminAuditLog))).scalar_one()
+    rows = list(
+        (
+            await session.execute(
+                select(AdminAuditLog)
+                .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return rows, total
 
 
 async def _count_other_active_owners(session: AsyncSession, user_id: int) -> int:
@@ -34,6 +79,7 @@ async def _count_other_active_owners(session: AsyncSession, user_id: int) -> int
 async def create_user(
     session: AsyncSession,
     *,
+    actor_id: int,
     username: str,
     display_name: str | None,
     role: str,
@@ -60,6 +106,15 @@ async def create_user(
         is_active=True,
     )
     session.add(user)
+    # 先 flush 拿到 user.id 再写审计，保证 target_id 不为空；同一事务提交
+    await session.flush()
+    await record_audit(
+        session,
+        actor_id=actor_id,
+        action="create_user",
+        target_id=user.id,
+        detail={"role": role},
+    )
     await session.commit()
     return user
 
@@ -93,18 +148,31 @@ async def update_user(
                 status_code=400,
             )
 
+    # 审计要在改之前判断「变了什么」，改完再写行（D-8）
+    audit_actions: list[tuple[str, dict[str, Any]]] = []
     if display_name is not None:
         user.display_name = display_name
-    if role is not None:
+        audit_actions.append(("update_user", {"display_name_changed": True}))
+    if role is not None and role != user.role:
         user.role = role
-    if is_active is not None:
+        audit_actions.append(("update_role", {"role": role}))
+    if is_active is not None and is_active != user.is_active:
         user.is_active = is_active
+        audit_actions.append(
+            ("enable_user" if is_active else "disable_user", {"is_active": is_active})
+        )
     if password is not None:
         user.password_hash = hash_password(password)
         user.failed_attempts = 0
         user.locked_until = None
+        # 只记「重置过」，绝不记密码本身
+        audit_actions.append(("reset_password", {"password_reset": True}))
 
     session.add(user)
+    for action, detail in audit_actions:
+        await record_audit(
+            session, actor_id=actor_id, action=action, target_id=user_id, detail=detail
+        )
     await session.commit()
     return user
 
@@ -199,8 +267,7 @@ async def _user_stats(user_id: int) -> dict[str, Any]:
             (SELECT max(created_at) FROM raw_inputs) AS last_input_at
         """
     )
-    async with SessionLocal() as scoped:
-        scoped.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as scoped:
         row = (await scoped.execute(stmt)).mappings().one()
     return dict(row)
 
