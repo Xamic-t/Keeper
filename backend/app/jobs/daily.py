@@ -15,7 +15,7 @@ from datetime import date
 from sqlalchemy import select
 
 from app.core.clock import local_today
-from app.db import SessionLocal
+from app.db import SessionLocal, scoped_session
 from app.models.user import User
 from app.services import profile, reminder
 
@@ -43,8 +43,7 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
         # D-23：单个用户抛异常不能连累其余用户。调度器当天不会补跑，
         # 第 3 个用户炸了 = 后面 N-1 个用户当天既不刷新权重也不发提醒。
         try:
-            async with SessionLocal() as session:
-                session.info["rls_user_id"] = user_id
+            async with scoped_session(user_id) as session:
                 updated = await profile.refresh_weights(session)
                 partial = await reminder.run_daily(session, reference)
         except Exception as exc:  # noqa: BLE001 - 定时任务必须隔离单用户故障

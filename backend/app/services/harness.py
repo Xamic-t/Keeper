@@ -137,6 +137,35 @@ def _workspace(user_id: int) -> Path:
     return folder
 
 
+# dsh 把会话文件落在 ~/.dsh/sessions，我们没有清理策略（`docs/29` D-10）。
+# 只删**自己这一个**会话文件：一用户一进程、回收时机明确，误删风险最小。
+# 不按 mtime 批量清：那个目录可能还有别的 dsh 项目的会话。
+def _sessions_dir() -> Path:
+    return Path(os.environ.get("DSH_SESSIONS_DIR") or (Path.home() / ".dsh" / "sessions"))
+
+
+def _cleanup_session_files(session_id: str) -> int:
+    """删掉属于这个 session_id 的会话文件，返回删了几个。
+
+    找不到目录、没权限、文件正在被占用 —— 一律静默跳过：
+    清理是收尾动作，不能因为它在回收进程时抛错。
+    """
+    folder = _sessions_dir()
+    if not folder.is_dir():
+        return 0
+    removed = 0
+    # 只按前缀匹配，不用 *{session_id}*：后者会把别人的会话也扫进来
+    # （`keeper-1-...` 是 `keeper-11-...` 的子串）。
+    for path in folder.glob(f"{session_id}*"):
+        try:
+            if path.is_file():
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _summary(tool: str, result: Any, limit: int = 80) -> str:
     """把工具返回翻译成一行中文。
 
@@ -312,6 +341,10 @@ class _Runtime:
             with contextlib.suppress(Exception):
                 await self.proc.wait()
         self.proc = None
+        # D-10：进程回收后清掉自己的会话文件（文件不存在就跳过，绝不影响回收）
+        removed = _cleanup_session_files(self.session_id)
+        if removed:
+            logger.info("harness session files cleaned user_id=%s count=%s", self.user_id, removed)
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(HarnessError("Harness 进程已退出"))

@@ -4,6 +4,7 @@
 """
 
 from app.models.agent_run import AgentRun
+from app.models.audit import AdminAuditLog
 from app.models.chat import ChatMessage
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.models.vector import VectorChunk
 
 __all__ = [
+    "AdminAuditLog",
     "AgentRun",
     "ChatMessage",
     "ChatSegment",

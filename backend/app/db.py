@@ -4,6 +4,8 @@
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
@@ -72,3 +74,24 @@ async def check_database() -> dict[str, str]:
 async def dispose_engine() -> None:
     """关闭连接池，在应用退出时调用。"""
     await engine.dispose()
+
+
+@asynccontextmanager
+async def scoped_session(user_id: int) -> AsyncIterator[AsyncSession]:
+    """**唯一**登记 RLS 变量的地方（`docs/29` D-22）。
+
+    以前 `session.info["rls_user_id"] = ...` 在 8 个文件里各写一遍，
+    与 `AGENTS.md`「RLS 入口只有一处」不符；漏写一处就会报
+    `invalid input syntax for type bigint: ""`，而且只在跑到那条路径时才发现。
+
+    现在所有需要 RLS 的地方统一：
+
+        async with scoped_session(user_id) as session:
+            ...
+
+    登记实现只有这一处，调用点可以有多处；`tests/test_architecture.py` 会断言
+    `app/db.py` 之外不许再出现 `rls_user_id =` 赋值。
+    """
+    async with SessionLocal() as session:
+        session.info["rls_user_id"] = user_id
+        yield session

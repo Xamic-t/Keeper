@@ -107,10 +107,11 @@ async def test_persist_is_isolated_by_rls(two_users) -> None:
 async def test_persist_failure_does_not_raise(
     monkeypatch: pytest.MonkeyPatch, single_user, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def broken_session():
+    def broken_session(_user_id: int):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(agent_runs, "SessionLocal", broken_session)
+    # D-22 起 agent_runs 走 db.scoped_session，不再直接用 SessionLocal
+    monkeypatch.setattr(agent_runs, "scoped_session", broken_session)
     tracker = agent_runs.TurnTracker(user_id=single_user.id, user_text="不会挂")
     with caplog.at_level("WARNING"):
         await tracker.persist()  # 只记日志，不抛

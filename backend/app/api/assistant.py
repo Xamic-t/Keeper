@@ -26,12 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.core.response import DataResponse, ok
-from app.db import SessionLocal
+from app.db import scoped_session
 from app.models.ledger import Ledger
 from app.services import assistant as assistant_service
-from app.services import assistant_token, turn_budget
+from app.services import assistant_token
 from app.services import auth as auth_service
-from app.services import conversation as conversation_service
 from app.services import embedding as embedding_service
 from app.services import ledger as ledger_service
 from app.services import person as person_service
@@ -68,8 +67,7 @@ async def assistant_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
         # 令牌是纯签名、不查库，所以这里补一次「账号还在且没被停用」的校验，
         # 口径与 `deps.get_current_user` 对齐（查库放在 service 里，api/ 不碰 session）。
         await auth_service.ensure_active(session, user_id)
@@ -399,17 +397,8 @@ async def assistant_action(session: Session, payload: ActionIn) -> dict[str, Any
     超额直接返回 `ok=false` + 人话原因，不再进 `execute_actions`。
     """
     user_id = int(session.info.get("rls_user_id") or 0)
-    allowed, reason = turn_budget.consume(user_id)
-    if not allowed:
-        return ok(
-            ActionResultOut(
-                type=payload.type,
-                ok=False,
-                summary="这一轮动作已达上限",
-                reason=reason,
-            )
-        )
-    result = await conversation_service.run_single_action(
+    # D-22②：预算判断在 service 里，路由只做映射
+    result = await assistant_service.run_action_with_budget(
         session, user_id, payload.model_dump(exclude_none=True)
     )
     return ok(ActionResultOut(**result.as_dict()))

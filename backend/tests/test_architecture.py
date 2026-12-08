@@ -86,3 +86,52 @@ def test_route_functions_under_30_lines(path: pathlib.Path) -> None:
             continue
         length = (node.end_lineno or node.lineno) - node.lineno + 1
         assert length <= 30, f"{path}:{node.lineno} {node.name} 有 {length} 行（上限 30）"
+
+
+# ── v3.6 D-22：RLS 登记实现只有一处 ─────────────────────────────
+
+
+def test_rls_registration_only_in_db_module() -> None:
+    """`session.info["rls_user_id"] = ...` 只许出现在 `app/db.py`。
+
+    以前 8 个文件各写一遍，漏一处就会在跑到那条路径时报
+    `invalid input syntax for type bigint: ""`，而且很难定位。
+    现在统一走 `db.scoped_session(user_id)`；这条断言防止有人 再 手写一遍。
+    （历史遗留：注释里提到这个 key 不算违规，只禁**赋值**。）
+    """
+    offenders: list[str] = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        if path.name == "db.py" and path.parent.name == "app":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                # session.info["rls_user_id"] = ...
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Attribute)
+                    and target.value.attr == "info"
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "rls_user_id"
+                ):
+                    offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+
+    assert not offenders, (
+        "RLS 登记只许在 app/db.py::scoped_session 里做；"
+        f"以下位置自己写了赋值：{offenders}"
+    )
+
+
+def test_scoped_session_is_the_single_entrypoint() -> None:
+    """确认唯一入口还在，且被至少 5 个调用点使用（防止被当成死代码删掉）。"""
+    source = (ROOT / "app" / "db.py").read_text(encoding="utf-8")
+    assert "async def scoped_session" in source
+    uses = 0
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        if path == ROOT / "app" / "db.py":
+            continue
+        if "scoped_session(" in path.read_text(encoding="utf-8"):
+            uses += 1
+    assert uses >= 5, f"scoped_session 调用点只有 {uses} 个，可能漏改了"
