@@ -32,13 +32,14 @@ from app.models.log import ExtractionLog
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.models.user import User
+from app.services import person as person_service
 from app.services import rag, storage
 from app.services.event import default_rrule
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -52,6 +53,7 @@ HALF_LIFE: dict[str, int | None] = {
 }
 
 FACT_CATEGORIES = set(HALF_LIFE)
+FACT_LAYERS = {"meta", "behavior", "attitude"}
 EVENT_TYPES = {"birthday", "payment_due", "custom"}
 LEDGER_KINDS = {"tip", "order", "gift", "payment", "refund"}
 
@@ -70,6 +72,8 @@ class FactDraft:
     confidence: float
     evidence: str
     half_life_days: int | None
+    # D-28：三层数据；模型没给就留 null（确认页可以补）
+    layer: str | None = None
 
 
 @dataclass(slots=True)
@@ -105,6 +109,9 @@ class ExtractionResult:
     """抽取结果。空结果也是合法结果。"""
 
     person_id: int | None = None
+    # D-11：模型从截图里读到的「对方是谁」，候选里没命中时用来建新人
+    detected_name: str | None = None
+    detected_name_confidence: float | None = None
     is_chat: bool = True
     segments: list[SegmentDraft] = field(default_factory=list)
     facts: list[FactDraft] = field(default_factory=list)
@@ -118,7 +125,7 @@ class ExtractionResult:
 
 def build_prompt(candidates: list[dict[str, Any]], kind: str) -> str:
     """把候选人和材料类型塞进模板。模板缺失是部署错误，直接 500。"""
-    template_path = PROMPTS_DIR / "v2_extract.md"
+    template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_extract.md"
     try:
         template = template_path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -186,7 +193,14 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
         logger.warning("model returned unknown person_id, dropped")
         person_id = None
 
-    result = ExtractionResult(person_id=person_id, is_chat=bool(raw.get("is_chat", True)))
+    detected_name = raw.get("detected_name")
+    detected_name = str(detected_name).strip()[:50] if detected_name else None
+    result = ExtractionResult(
+        person_id=person_id,
+        detected_name=detected_name,
+        detected_name_confidence=_as_float(raw.get("detected_name_confidence")) or None,
+        is_chat=bool(raw.get("is_chat", True)),
+    )
 
     for item in raw.get("segments") or []:
         if not isinstance(item, dict):
@@ -213,6 +227,9 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
         half_life = item.get("half_life_days")
         if not isinstance(half_life, int):
             half_life = HALF_LIFE[category]
+        layer = str(item.get("layer") or "").strip() or None
+        if layer not in FACT_LAYERS:
+            layer = None
         result.facts.append(
             FactDraft(
                 content=content,
@@ -220,6 +237,7 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
                 confidence=_as_float(item.get("confidence")),
                 evidence=evidence,
                 half_life_days=half_life,
+                layer=layer,
             )
         )
 
@@ -310,6 +328,39 @@ async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
     )
 
 
+async def _resolve_or_create_person(
+    session: AsyncSession, user_id: int, result: ExtractionResult
+) -> int | None:
+    """候选里没命中时，按 `detected_name` 找人；找不到就建一个 **pending** 人（D-11）。
+
+    - 命中（昵称 / 别名相同）：直接挂过去 —— 这就是「熟人自动合并」。
+    - 没命中：`create_person(status="pending")`，等用户在确认队列里点头。
+      **pending 的人不进人列表、不打开始档案、不参与助理找人**，所以即使模型认错，
+      也不会污染正式档案。
+    - 模型没给名字：返回 None，维持原来的「归属待定」行为。
+    """
+    name = (result.detected_name or "").strip()
+    if not name:
+        return None
+
+    found = await person_service.resolve_by_name(session, name)
+    if found is not None:
+        logger.info("extract merged to existing person person_id=%s", found)
+        return found
+
+    summary = await person_service.create_person(
+        session,
+        user_id,
+        nickname=name,
+        roles=["ge_jie"],
+        status="pending",
+        detected_name_confidence=result.detected_name_confidence,
+    )
+    person_id = summary.person.id
+    logger.info("extract created pending person person_id=%s", person_id)
+    return person_id
+
+
 async def persist_candidates(
     session: AsyncSession,
     *,
@@ -336,8 +387,11 @@ async def persist_candidates(
         )
 
     if person_id is None:
-        # 归属待定：只留对话原文，等用户在确认队列里指定人
-        return
+        # D-11：模型读出了名字就试着挂人或建 pending 人；没读出名字才维持「归属待定」
+        person_id = await _resolve_or_create_person(session, user_id, result)
+        if person_id is None:
+            # 归属待定：只留对话原文，等用户在确认队列里指定人
+            return
 
     for fact in result.facts:
         session.add(
@@ -353,6 +407,10 @@ async def persist_candidates(
                 source_id=raw_input_id,
                 evidence=fact.evidence,
                 status="pending",
+                # D-28：三层数据；态度层必须能回答「谁在什么时候采到的」
+                layer=fact.layer,
+                captured_by="ai_pending",
+                captured_at=datetime.now(UTC) if fact.layer == "attitude" else None,
             )
         )
 

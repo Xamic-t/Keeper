@@ -105,6 +105,40 @@ async def list_confirmations(
 
 
 @router.post(
+    "/persons/{person_id}/confirm",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="确认一个 AI 抽出来的新人",
+    dependencies=[Depends(require_csrf)],
+)
+async def confirm_person(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """D-11：确认前这个人不进人列表 / 档案 / 助理找人结果。"""
+    result = await confirm_service.confirm_person(session, person_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
+    "/persons/{person_id}/reject",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="驳回一个 AI 抽出来的新人",
+    dependencies=[Depends(require_csrf)],
+)
+async def reject_person(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """驳回 = 删掉这个 pending 人，挂在他名下的 pending 事实/事件/往来级联删除。"""
+    result = await confirm_service.reject_person(session, person_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
     "/events/{event_id}/confirm",
     response_model=DataResponse[ConfirmResultOut],
     summary="确认一条抽取出的事件",

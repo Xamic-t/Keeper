@@ -37,6 +37,15 @@ class Person(SQLModel, table=True):
         sa_column=Column(JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     )
     note: str | None = Field(default=None, max_length=2000)
+    # D-11：AI 抽出来的新人先 pending，人确认后才进档案（列表/档案/助理都只认 confirmed）
+    status: str = Field(
+        default="confirmed",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": "confirmed"},
+    )
+    # 模型对「这是谁」的把握，供确认页展示；人工建的人为 null
+    detected_name_confidence: float | None = Field(default=None)
     # 画像综述（W7 起懒生成，≤150 字）。stale=True 表示"事实变了，该重写"
     summary: str | None = Field(default=None, sa_column=Column(Text))
     summary_stale: bool = Field(
