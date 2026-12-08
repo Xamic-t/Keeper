@@ -40,10 +40,18 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
 
     # ② 每个用户单独一个 session，各自带自己的 RLS 变量
     for user_id in user_ids:
-        async with SessionLocal() as session:
-            session.info["rls_user_id"] = user_id
-            updated = await profile.refresh_weights(session)
-            partial = await reminder.run_daily(session, reference)
+        # D-23：单个用户抛异常不能连累其余用户。调度器当天不会补跑，
+        # 第 3 个用户炸了 = 后面 N-1 个用户当天既不刷新权重也不发提醒。
+        try:
+            async with SessionLocal() as session:
+                session.info["rls_user_id"] = user_id
+                updated = await profile.refresh_weights(session)
+                partial = await reminder.run_daily(session, reference)
+        except Exception as exc:  # noqa: BLE001 - 定时任务必须隔离单用户故障
+            # 只记异常类型：异常字符串可能带 SQL 参数（隐私红线 §14.3）
+            logger.exception("daily failed for user=%s error=%s", user_id, type(exc).__name__)
+            result.failed += 1
+            continue
         result.created += partial.created
         result.sent += partial.sent
         result.failed += partial.failed

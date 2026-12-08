@@ -27,7 +27,11 @@ async def person_dates(
         (
             await session.execute(
                 select(Event)
-                .where(Event.person_id == person_id, Event.occurs_on >= today)
+                .where(
+                    Event.person_id == person_id,
+                    Event.occurs_on >= today,
+                    Event.status == "confirmed",
+                )
                 .order_by(Event.occurs_on)
                 .limit(limit)
             )

@@ -364,7 +364,7 @@ async def build_timeline(
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id)
+                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
                 .order_by(Ledger.occurred_at.desc())
             )
         )
@@ -387,7 +387,9 @@ async def build_timeline(
     events = (
         (
             await session.execute(
-                select(Event).where(Event.person_id == person_id).order_by(Event.occurs_on.desc())
+                select(Event)
+                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .order_by(Event.occurs_on.desc())
             )
         )
         .scalars()
@@ -435,7 +437,7 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id)
+                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
                 .order_by(Ledger.occurred_at.desc())
             )
         )
@@ -445,7 +447,9 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
     events = (
         (
             await session.execute(
-                select(Event).where(Event.person_id == person_id).order_by(Event.occurs_on)
+                select(Event)
+                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .order_by(Event.occurs_on)
             )
         )
         .scalars()

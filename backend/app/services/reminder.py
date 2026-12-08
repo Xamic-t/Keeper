@@ -90,7 +90,7 @@ async def _person_context(
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id)
+                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
                 .order_by(Ledger.occurred_at.desc())
                 .limit(6)
             )
@@ -263,7 +263,13 @@ async def upsert_reminder(session: AsyncSession, draft: ReminderDraft) -> tuple[
 async def scan_due_events(session: AsyncSession, today: date) -> list[ReminderDraft]:
     """扫未来 7 天内该提醒的事件，生成草稿。"""
     horizon = today + timedelta(days=SCAN_DAYS)
-    stmt = select(Event).where(Event.occurs_on.between(today, horizon), Event.is_done.is_(False))
+    # D-16（P0 红线）：只有已确认的事件才生成提醒。pending 是 AI 抽出来还没人看过的，
+    # 抽错一个生日就等于给用户发一条假提醒。
+    stmt = select(Event).where(
+        Event.occurs_on.between(today, horizon),
+        Event.is_done.is_(False),
+        Event.status == "confirmed",
+    )
     events = list((await session.execute(stmt)).scalars().all())
 
     drafts: list[ReminderDraft] = []

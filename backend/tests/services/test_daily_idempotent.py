@@ -57,7 +57,7 @@ async def _seed(user: Account) -> None:
             kind="wecom",
             name="企微",
             priority=1,
-            webhook="https://example.invalid/hook",
+            webhook="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test",
             token=None,
         )
 

@@ -124,6 +124,17 @@ class Settings(BaseSettings):
         显式设置 DATABASE_URL / DATABASE_URL_MIGRATE 时完全尊重显式值；
         否则运行时默认 keeper_app（RLS 生效），迁移默认 keeper（有 DDL 权限）。
         """
+        # D-3：prod 缺 APP_DB_PASSWORD 直接拒启动，和 SECRET_KEY「无默认值、缺了就拒」对齐。
+        # dev 保留默认口令，本地不用配两遍。
+        if (
+            self.app_env != "dev"
+            and self.database_url is None
+            and self.app_db_password.get_secret_value() == "keeper"
+        ):
+            raise ValueError(
+                "APP_ENV 不是 dev 时必须显式配置 APP_DB_PASSWORD（或 DATABASE_URL）："
+                "默认口令等于把库口令设成密码本第一页。生产环境不允许用默认值启动。"
+            )
         if self.database_url is None:
             password = quote(self.app_db_password.get_secret_value(), safe="")
             self.database_url = f"postgresql+psycopg://keeper_app:{password}@localhost:5432/keeper"

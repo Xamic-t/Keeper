@@ -101,7 +101,6 @@ class PersonListItem(BaseModel):
 
     id: int
     nickname: str
-    avatar_path: str | None = None
     stage: str
     stage_source: str
     tags: list[str]
@@ -132,7 +131,6 @@ class PersonOut(BaseModel):
     nickname: str
     aliases: list[str]
     platform_ids: dict[str, Any]
-    avatar_path: str | None = None
     contact: dict[str, Any]
     note: str | None = None
     created_at: datetime
@@ -204,7 +202,6 @@ def _person_out(person: Person, relationship: Relationship) -> PersonOut:
         nickname=person.nickname,
         aliases=person.aliases,
         platform_ids=person.platform_ids,
-        avatar_path=person.avatar_path,
         contact=person.contact,
         note=person.note,
         created_at=person.created_at,
@@ -219,7 +216,6 @@ def _list_item(summary: PersonSummary) -> PersonListItem:
     return PersonListItem(
         id=summary.person.id,
         nickname=summary.person.nickname,
-        avatar_path=summary.person.avatar_path,
         stage=summary.relationship.stage,
         stage_source=summary.relationship.stage_source,
         tags=summary.tags,

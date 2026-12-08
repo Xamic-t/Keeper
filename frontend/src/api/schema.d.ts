@@ -191,6 +191,9 @@ export interface paths {
         /**
          * 时间线
          * @description 事实、往来、事件混排的时间线，新的在前。
+         *
+         *     `limit` 必须封顶：不封顶时 `?limit=99999` 会把一个人全部历史拉出来，
+         *     前端一次渲染几万条会卡死，数据库也白读。
          */
         get: operations["get_timeline_api_persons__person_id__timeline_get"];
         put?: never;
@@ -383,6 +386,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/conversation/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 对话历史（最近 N 条，正序）
+         * @description 刷新页面/换设备后接着聊。RLS 保证只拿到自己的。
+         */
+        get: operations["list_messages_api_conversation_messages_get"];
+        put?: never;
+        /**
+         * 发一条给助理（可附图）
+         * @description 同步等模型回。失败时 error.detail.user_message_id 可用于原消息重试。
+         */
+        post: operations["send_message_api_conversation_messages_post"];
+        /**
+         * 清空对话历史
+         * @description 只删自己的（RLS 保证）。不删已建出来的待办/事件。
+         */
+        delete: operations["clear_messages_api_conversation_messages_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/conversation/turn/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 发一条给助理（SSE 流式，Harness 编排；不可用时自动降级）
+         * @description 事件类型：thinking / tool_call / tool_result / final / notice / done。
+         *
+         *     前端用 fetch + ReadableStream 读，不用 EventSource（那个只能 GET、带不了 CSRF 头）。
+         */
+        post: operations["stream_turn_api_conversation_turn_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/today": {
         parameters: {
             query?: never;
@@ -488,6 +541,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 检索资料（RAG）
+         * @description 按语义（或关键词）找"哪份材料提过这件事"。
+         *
+         *     `semantic=false` 表示没配向量模型、这次走的是关键词匹配：
+         *     模型看到这个字段就该知道"没搜到不代表没记过"，而不是断言"你没提过"。
+         */
+        get: operations["assistant_search_api_assistant_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assistant/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 执行一条写操作（建待办 / 建事件 / 记事实 / 记往来）
+         * @description 白名单之外的类型直接拒（§19.7.10）。记事实只落 pending，不进档案。
+         *
+         *     返回 `ok=false` 时 `reason` 是给模型看的原因（"没认出是哪个人"），
+         *     模型据此反问用户，而不是硬编一个。
+         *
+         *     一轮最多 3 个写动作（§19.7.10 / `docs/40` H2）：`stream_events` 按
+         *     `(user_id, run_id)` 注册活跃轮，这里落库前先 `consume()` 占位，
+         *     超额直接返回 `ok=false` + 人话原因，不再进 `execute_actions`。
+         */
+        post: operations["assistant_action_api_assistant_actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/confirmations": {
         parameters: {
             query?: never;
@@ -502,6 +605,80 @@ export interface paths {
         get: operations["list_confirmations_api_confirmations_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/confirmations/events/{event_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 确认一条抽取出的事件
+         * @description D-16：确认后事件才参与提醒 / 日历 / 今日清单。
+         */
+        post: operations["confirm_event_api_confirmations_events__event_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/confirmations/events/{event_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 驳回一条抽取出的事件 */
+        post: operations["reject_event_api_confirmations_events__event_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/confirmations/ledger/{ledger_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 确认一笔抽取出的往来
+         * @description D-16：确认后重算累计，并把结款事件同步成已确认。
+         */
+        post: operations["confirm_ledger_api_confirmations_ledger__ledger_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/confirmations/ledger/{ledger_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 驳回一笔抽取出的往来 */
+        post: operations["reject_ledger_api_confirmations_ledger__ledger_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1071,6 +1248,26 @@ export interface paths {
         patch: operations["update_user_api_admin_users__user_id__patch"];
         trace?: never;
     };
+    "/api/admin/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 后台概览（账号状态 + 每个账号的行为量）
+         * @description 只有 owner 能看。返回的是**数量**，不返回任何人的内容。
+         */
+        get: operations["get_overview_api_admin_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/export": {
         parameters: {
             query?: never;
@@ -1095,6 +1292,80 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccountStatsOut */
+        AccountStatsOut: {
+            /** Total */
+            total: number;
+            /** Owners */
+            owners: number;
+            /** Active */
+            active: number;
+            /** Disabled */
+            disabled: number;
+        };
+        /**
+         * ActionIn
+         * @description 一条动作。字段名与 `execute_actions` 认的 payload 完全一致。
+         */
+        ActionIn: {
+            /**
+             * Type
+             * @description create_todo / create_event / add_fact / create_ledger
+             */
+            type: string;
+            /** Title */
+            title?: string | null;
+            /**
+             * Person
+             * @description 对方昵称，认不出就不会建
+             */
+            person?: string | null;
+            /** Due On */
+            due_on?: string | null;
+            /** Event Type */
+            event_type?: string | null;
+            /** Occurs On */
+            occurs_on?: string | null;
+            /** Content */
+            content?: string | null;
+            /** Category */
+            category?: string | null;
+            /**
+             * Direction
+             * @description in 对方给我 / out 我给对方
+             */
+            direction?: string | null;
+            /**
+             * Amount
+             * @description 金额，必须为正数
+             */
+            amount?: number | string | null;
+            /**
+             * Kind
+             * @description tip/order/gift/payment/refund
+             */
+            kind?: string | null;
+            /**
+             * Occurred On
+             * @description 发生日期 YYYY-MM-DD，不填算今天
+             */
+            occurred_on?: string | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** ActionResultOut */
+        ActionResultOut: {
+            /** Type */
+            type: string;
+            /** Ok */
+            ok: boolean;
+            /** Summary */
+            summary: string;
+            /** Ref Id */
+            ref_id?: number | null;
+            /** Reason */
+            reason?: string | null;
+        };
         /** AssignIn */
         AssignIn: {
             /**
@@ -1135,6 +1406,25 @@ export interface components {
              * @description jpg / png / webp，≤8MB
              */
             image?: string | null;
+        };
+        /** Body_send_message_api_conversation_messages_post */
+        Body_send_message_api_conversation_messages_post: {
+            /**
+             * Text
+             * @description 用户说的话，有图时可空
+             * @default
+             */
+            text: string;
+            /**
+             * Image
+             * @description jpg / png / webp，≤8MB
+             */
+            image?: string | null;
+            /**
+             * Reuse Message Id
+             * @description 重试时复用这条消息
+             */
+            reuse_message_id?: number | null;
         };
         /** Body_upload_images_api_ingest_image_post */
         Body_upload_images_api_ingest_image_post: {
@@ -1237,6 +1527,14 @@ export interface components {
              */
             pending_count: number;
         };
+        /** ClearOut */
+        ClearOut: {
+            /**
+             * Deleted
+             * @description 删掉的消息条数
+             */
+            deleted: number;
+        };
         /** ConfirmResultOut */
         ConfirmResultOut: {
             /** Fact Id */
@@ -1282,10 +1580,21 @@ export interface components {
              */
             kind: string;
             /**
+             * Extra
+             * @description 事件 / 往来的结构化细节（D-16）
+             */
+            extra?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+        };
+        /** DataResponse[ActionResultOut] */
+        DataResponse_ActionResultOut_: {
+            data: components["schemas"]["ActionResultOut"];
         };
         /** DataResponse[BatchOut] */
         DataResponse_BatchOut_: {
@@ -1299,6 +1608,10 @@ export interface components {
         DataResponse_ChatReplyOut_: {
             data: components["schemas"]["ChatReplyOut"];
         };
+        /** DataResponse[ClearOut] */
+        DataResponse_ClearOut_: {
+            data: components["schemas"]["ClearOut"];
+        };
         /** DataResponse[ConfirmResultOut] */
         DataResponse_ConfirmResultOut_: {
             data: components["schemas"]["ConfirmResultOut"];
@@ -1311,6 +1624,10 @@ export interface components {
         DataResponse_FactOut_: {
             data: components["schemas"]["app__api__facts__FactOut"];
         };
+        /** DataResponse[HealthOut] */
+        DataResponse_HealthOut_: {
+            data: components["schemas"]["HealthOut"];
+        };
         /** DataResponse[IngestData] */
         DataResponse_IngestData_: {
             data: components["schemas"]["IngestData"];
@@ -1322,6 +1639,10 @@ export interface components {
         /** DataResponse[MeData] */
         DataResponse_MeData_: {
             data: components["schemas"]["MeData"];
+        };
+        /** DataResponse[OverviewOut] */
+        DataResponse_OverviewOut_: {
+            data: components["schemas"]["OverviewOut"];
         };
         /** DataResponse[PersonDetailOut] */
         DataResponse_PersonDetailOut_: {
@@ -1355,6 +1676,10 @@ export interface components {
         DataResponse_ReminderOut_: {
             data: components["schemas"]["ReminderOut"];
         };
+        /** DataResponse[SearchOut] */
+        DataResponse_SearchOut_: {
+            data: components["schemas"]["SearchOut"];
+        };
         /** DataResponse[SettingsOut] */
         DataResponse_SettingsOut_: {
             data: components["schemas"]["SettingsOut"];
@@ -1370,6 +1695,10 @@ export interface components {
         /** DataResponse[TodoOut] */
         DataResponse_TodoOut_: {
             data: components["schemas"]["TodoOut"];
+        };
+        /** DataResponse[TurnOut] */
+        DataResponse_TurnOut_: {
+            data: components["schemas"]["TurnOut"];
         };
         /** DataResponse[UserOut] */
         DataResponse_UserOut_: {
@@ -1401,6 +1730,11 @@ export interface components {
         DataResponse_list_FactOut__: {
             /** Data */
             data: components["schemas"]["app__api__facts__FactOut"][];
+        };
+        /** DataResponse[list[MessageOut]] */
+        DataResponse_list_MessageOut__: {
+            /** Data */
+            data: components["schemas"]["MessageOut"][];
         };
         /** DataResponse[list[RawInputOut]] */
         DataResponse_list_RawInputOut__: {
@@ -1496,6 +1830,23 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HealthOut */
+        HealthOut: {
+            /** Status */
+            status: string;
+            /** App */
+            app: string;
+            /** Version */
+            version: string;
+            /** Env */
+            env: string;
+            /** Time */
+            time: string;
+            /** Checks */
+            checks: {
+                [key: string]: unknown;
+            };
         };
         /** IngestData */
         IngestData: {
@@ -1646,6 +1997,37 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** MessageOut */
+        MessageOut: {
+            /** Id */
+            id: number | null;
+            /** Role */
+            role: string;
+            /** Content */
+            content: string;
+            /**
+             * Actions
+             * @default []
+             */
+            actions: {
+                [key: string]: unknown;
+            }[];
+            /** Image Raw Input Id */
+            image_raw_input_id?: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** OverviewOut */
+        OverviewOut: {
+            accounts: components["schemas"]["AccountStatsOut"];
+            totals: components["schemas"]["TotalsOut"];
+            /** Users */
+            users: components["schemas"]["UserStatsOut"][];
+            system: components["schemas"]["SystemOut"];
+        };
         /**
          * PageMeta
          * @description 列表分页信息。字段名与 docs/10 第 3.1 节一致，前端直接可用。
@@ -1746,6 +2128,17 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /** PersonDateOut */
+        PersonDateOut: {
+            /** Type */
+            type: string;
+            /** Title */
+            title: string;
+            /** Occurs On */
+            occurs_on: string;
+            /** In Days */
+            in_days: number;
+        };
         /**
          * PersonDetail
          * @description 档案详情。tags 是标签值列表，summary 是人物综述（W7 生成）。
@@ -1761,8 +2154,6 @@ export interface components {
             platform_ids: {
                 [key: string]: unknown;
             };
-            /** Avatar Path */
-            avatar_path?: string | null;
             /** Contact */
             contact: {
                 [key: string]: unknown;
@@ -1840,6 +2231,11 @@ export interface components {
             counts: {
                 [key: string]: number;
             };
+            /**
+             * Dates
+             * @default []
+             */
+            dates: components["schemas"]["PersonDateOut"][];
         };
         /**
          * PersonListItem
@@ -1850,8 +2246,6 @@ export interface components {
             id: number;
             /** Nickname */
             nickname: string;
-            /** Avatar Path */
-            avatar_path?: string | null;
             /** Stage */
             stage: string;
             /** Stage Source */
@@ -1883,8 +2277,6 @@ export interface components {
             platform_ids: {
                 [key: string]: unknown;
             };
-            /** Avatar Path */
-            avatar_path?: string | null;
             /** Contact */
             contact: {
                 [key: string]: unknown;
@@ -2065,6 +2457,30 @@ export interface components {
              */
             created_at: string;
         };
+        /** SearchItemOut */
+        SearchItemOut: {
+            /** Content */
+            content: string;
+            /** Source Type */
+            source_type: string;
+            /** Source Id */
+            source_id?: number | null;
+            /** Person Id */
+            person_id?: number | null;
+            /** Scope */
+            scope: string;
+            /** Score */
+            score: number;
+        };
+        /** SearchOut */
+        SearchOut: {
+            /** Query */
+            query: string;
+            /** Semantic */
+            semantic: boolean;
+            /** Items */
+            items: components["schemas"]["SearchItemOut"][];
+        };
         /** SettingsIn */
         SettingsIn: {
             /** Keep Original Images */
@@ -2085,6 +2501,17 @@ export interface components {
             summary: string;
             /** Stale */
             stale: boolean;
+        };
+        /** SystemOut */
+        SystemOut: {
+            /** App Env */
+            app_env: string;
+            /** App Version */
+            app_version: string;
+            /** Migration */
+            migration?: string | null;
+            /** Today */
+            today: string;
         };
         /** TagOut */
         TagOut: {
@@ -2254,6 +2681,49 @@ export interface components {
             /** Ai Reason */
             ai_reason?: string | null;
         };
+        /** TotalsOut */
+        TotalsOut: {
+            /** Persons */
+            persons: number;
+            /** Facts */
+            facts: number;
+            /** Pending Confirmations */
+            pending_confirmations: number;
+            /** Todos Open */
+            todos_open: number;
+            /** Ledger */
+            ledger: number;
+            /** Reminders Sent */
+            reminders_sent: number;
+            /** Raw Inputs */
+            raw_inputs: number;
+            /** Chat Messages */
+            chat_messages: number;
+        };
+        /**
+         * TurnIn
+         * @description 一轮对话的入参。图片仍走上面的 `/messages`（multipart），这里只管文字。
+         */
+        TurnIn: {
+            /** Text */
+            text: string;
+        };
+        /** TurnOut */
+        TurnOut: {
+            /** Reply */
+            reply: string;
+            /**
+             * Actions
+             * @default []
+             */
+            actions: components["schemas"]["ActionResultOut"][];
+            /** User Message Id */
+            user_message_id?: number | null;
+            /** Assistant Message Id */
+            assistant_message_id?: number | null;
+            /** Raw Input Id */
+            raw_input_id?: number | null;
+        };
         /** UserCreateIn */
         UserCreateIn: {
             /**
@@ -2274,6 +2744,44 @@ export interface components {
              * @description 初始密码，必须由调用方指定
              */
             password: string;
+        };
+        /** UserStatsOut */
+        UserStatsOut: {
+            /** Persons */
+            persons: number;
+            /** Facts */
+            facts: number;
+            /** Pending Confirmations */
+            pending_confirmations: number;
+            /** Todos Open */
+            todos_open: number;
+            /** Ledger */
+            ledger: number;
+            /** Reminders Sent */
+            reminders_sent: number;
+            /** Raw Inputs */
+            raw_inputs: number;
+            /** Chat Messages */
+            chat_messages: number;
+            /** Id */
+            id: number | null;
+            /** Username */
+            username: string;
+            /** Display Name */
+            display_name?: string | null;
+            /** Role */
+            role: string;
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Last Login At */
+            last_login_at?: string | null;
+            /** Last Active At */
+            last_active_at?: string | null;
         };
         /** UserUpdateIn */
         UserUpdateIn: {
@@ -2498,7 +3006,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DataResponse_HealthOut_"];
                 };
             };
         };
@@ -3170,6 +3678,144 @@ export interface operations {
             };
         };
     };
+    list_messages_api_conversation_messages_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_list_MessageOut__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_message_api_conversation_messages_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_send_message_api_conversation_messages_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_TurnOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_messages_api_conversation_messages_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ClearOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_turn_api_conversation_turn_stream_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TurnIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     assistant_today_api_assistant_today_get: {
         parameters: {
             query?: never;
@@ -3337,6 +3983,75 @@ export interface operations {
             };
         };
     };
+    assistant_search_api_assistant_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: {
+                "X-Assistant-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_SearchOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assistant_action_api_assistant_actions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Assistant-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ActionResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_confirmations_api_confirmations_get: {
         parameters: {
             query?: never;
@@ -3353,6 +4068,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataResponse_list_ConfirmationGroupOut__"];
+                };
+            };
+        };
+    };
+    confirm_event_api_confirmations_events__event_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                event_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_event_api_confirmations_events__event_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                event_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_ledger_api_confirmations_ledger__ledger_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                ledger_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_ledger_api_confirmations_ledger__ledger_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                ledger_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4534,6 +5389,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overview_api_admin_overview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_OverviewOut_"];
                 };
             };
         };

@@ -216,7 +216,10 @@ async def build_snapshot(session: AsyncSession, *, focus_text: str = "") -> dict
         (
             await session.execute(
                 select(Event)
-                .where(Event.occurs_on.between(today, today + timedelta(days=7)))
+                .where(
+                    Event.occurs_on.between(today, today + timedelta(days=7)),
+                    Event.status == "confirmed",
+                )
                 .order_by(Event.occurs_on)
                 .limit(SNAPSHOT_LIMIT)
             )
@@ -602,6 +605,7 @@ async def execute_actions(
     actions: list[Any],
     *,
     idempotency_text: str = "",
+    pending_cache: list[tuple[str, dict[str, Any]]] | None = None,
 ) -> tuple[list[ActionResult], list[dict[str, Any]]]:
     """执行模型给的动作。返回 (结果, 被拒绝的动作原文)。
 
@@ -611,6 +615,11 @@ async def execute_actions(
     `idempotency_text` 是这一轮的用户原话（docs/37 T4）。原生对话有，
     Harness 工具路径没有（走 `run_single_action`，留空），键退化为
     「用户 + 动作 + 参数」。只缓存成功的动作：失败要留给用户改一句话重试。
+
+    **幂等缓存必须晚于 commit 落盘（D-17）**：原来 `put` 发生在 handler 之后、
+    事务提交之前——提交失败时缓存里还留着「已创建」，用户重试会拿到
+    「10 分钟内已记过」，而库里其实没有。现在调用方传 `pending_cache` 收集
+    (key, result)，**commit 成功之后**再统一 `idempotency.put`。
     """
     results: list[ActionResult] = []
     rejected: list[dict[str, Any]] = []
@@ -647,7 +656,12 @@ async def execute_actions(
             result = await handler(session, user_id, raw)
             results.append(result)
             if result.ok:
-                idempotency.put(key, result.as_dict())
+                if pending_cache is not None:
+                    # D-17：先收集，等调用方 commit 成功后再落缓存
+                    pending_cache.append((key, result.as_dict()))
+                else:
+                    # 没传收集器的调用方（老代码 / 单测）保持原行为
+                    idempotency.put(key, result.as_dict())
             else:
                 rejected.append(raw)
 
@@ -666,8 +680,9 @@ async def run_single_action(
     侧车只有工具参数、没有用户原话，所以 `idempotency_text` 留空：
     幂等键退化成「用户 + 动作 + 参数」，见 `services/idempotency.py`。
     """
+    pending_cache: list[tuple[str, dict[str, Any]]] = []
     results, _rejected = await execute_actions(
-        session, user_id, [payload], idempotency_text=""
+        session, user_id, [payload], idempotency_text="", pending_cache=pending_cache
     )
     if not results:
         raise AppError(
@@ -676,6 +691,9 @@ async def run_single_action(
             status_code=400,
         )
     await session.commit()
+    # D-17：提交成功之后才落幂等缓存
+    for key, payload_dict in pending_cache:
+        idempotency.put(key, payload_dict)
     return results[0]
 
 
@@ -778,8 +796,13 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
     actions = raw_actions if isinstance(raw_actions, list) else []
     if is_acknowledgement(user_message.content or ""):
         actions = []
+    pending_cache: list[tuple[str, dict[str, Any]]] = []
     results, _rejected = await execute_actions(
-        session, user_id, actions, idempotency_text=user_message.content or ""
+        session,
+        user_id,
+        actions,
+        idempotency_text=user_message.content or "",
+        pending_cache=pending_cache,
     )
 
     assistant_message = ChatMessage(
@@ -790,6 +813,9 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
     )
     session.add(assistant_message)
     await session.commit()
+    # D-17：提交成功之后才落幂等缓存
+    for key, payload_dict in pending_cache:
+        idempotency.put(key, payload_dict)
 
     return TurnResult(
         reply=reply_text,
@@ -872,8 +898,9 @@ async def run_turn(
         if actions:
             logger.warning("assistant dropped actions on acknowledgement user_id=%s", user_id)
         actions = []
+    pending_cache: list[tuple[str, dict[str, Any]]] = []
     results, _rejected = await execute_actions(
-        session, user_id, actions, idempotency_text=cleaned
+        session, user_id, actions, idempotency_text=cleaned, pending_cache=pending_cache
     )
 
     assistant_message = ChatMessage(
@@ -884,6 +911,9 @@ async def run_turn(
     )
     session.add(assistant_message)
     await session.commit()
+    # D-17：提交成功之后才落幂等缓存
+    for key, payload_dict in pending_cache:
+        idempotency.put(key, payload_dict)
 
     return TurnResult(
         reply=reply_text,

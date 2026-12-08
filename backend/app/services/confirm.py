@@ -18,8 +18,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.models.event import Event
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
+from app.models.ledger import Ledger
 from app.models.person import Person
 from app.services import ledger as ledger_service
 from app.services import rag
@@ -69,7 +71,10 @@ class ConfirmationItem:
     raw_input_id: int | None
     created_at: datetime
     # fact = 已归属的事实卡片；unassigned = 归属待定的材料（id 是 raw_input.id）
+    # event / ledger = D-16 新增：抽取出来待确认的事件与往来（id 是各自表的 id）
     kind: str = "fact"
+    # 事件 / 往来的结构化细节（occurs_on、amount、direction…），前端直接渲染
+    extra: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -242,6 +247,106 @@ async def reassign_fact(
     )
 
 
+async def confirm_event(session: AsyncSession, event_id: int) -> ConfirmResult:
+    """确认一条抽取出来的事件（D-16）。
+
+    确认前它只是 AI 的猜测：reminder / 日历 / 今日都不会看到它。
+    确认后立刻生效，下一轮定时任务就会按它生成提醒。
+    """
+    event = await session.get(Event, event_id)
+    if event is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
+    if event.status != "pending":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "这条已经处理过了",
+            status_code=400,
+            detail={"status": event.status},
+        )
+
+    event.status = "confirmed"
+    event.confirmed_at = datetime.now(UTC)
+    session.add(event)
+
+    if event.person_id is not None:
+        person = await session.get(Person, event.person_id)
+        if person is not None:
+            person.summary_stale = True
+            session.add(person)
+
+    await session.commit()
+    return ConfirmResult(
+        fact_id=event_id,
+        status="confirmed",
+        cascaded={"kind": "event", "summary_stale": event.person_id is not None},
+    )
+
+
+async def reject_event(session: AsyncSession, event_id: int) -> ConfirmResult:
+    """驳回一条事件。数据保留（用于改进抽取），但不再参与任何提醒与日历。"""
+    event = await session.get(Event, event_id)
+    if event is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
+    if event.status != "pending":
+        raise AppError(ErrorCode.INVALID_STATE, "这条已经处理过了", status_code=400)
+
+    event.status = "rejected"
+    session.add(event)
+    await session.commit()
+    return ConfirmResult(fact_id=event_id, status="rejected", cascaded={"kind": "event"})
+
+
+async def confirm_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
+    """确认一笔往来（D-16）。级联：重算累计 + 同步结款事件（事件继承确认态）。"""
+    entry = await session.get(Ledger, ledger_id)
+    if entry is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
+    if entry.status != "pending":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "这条已经处理过了",
+            status_code=400,
+            detail={"status": entry.status},
+        )
+
+    entry.status = "confirmed"
+    entry.confirmed_at = datetime.now(UTC)
+    session.add(entry)
+
+    await ledger_service.recalc_totals(session, entry.person_id)
+    await ledger_service.sync_due_event(session, entry)
+
+    person = await session.get(Person, entry.person_id)
+    if person is not None:
+        person.summary_stale = True
+        session.add(person)
+
+    await session.commit()
+    return ConfirmResult(
+        fact_id=ledger_id,
+        status="confirmed",
+        cascaded={"kind": "ledger", "totals_recalculated": True, "summary_stale": True},
+    )
+
+
+async def reject_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
+    """驳回一笔往来。派生的结款事件同步变成 rejected（所有查询都只认 confirmed）。"""
+    entry = await session.get(Ledger, ledger_id)
+    if entry is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
+    if entry.status != "pending":
+        raise AppError(ErrorCode.INVALID_STATE, "这条已经处理过了", status_code=400)
+
+    entry.status = "rejected"
+    session.add(entry)
+
+    await ledger_service.recalc_totals(session, entry.person_id)
+    await ledger_service.sync_due_event(session, entry)
+
+    await session.commit()
+    return ConfirmResult(fact_id=ledger_id, status="rejected", cascaded={"kind": "ledger"})
+
+
 async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int) -> BatchResult:
     """批量确认。某条不是 pending 就跳过，不整体失败。"""
     result = BatchResult()
@@ -290,6 +395,79 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
                 evidence=fact.evidence,
                 raw_input_id=fact.source_id,
                 created_at=fact.created_at,
+            )
+        )
+
+    # D-16：待确认的事件与往来也进队列。生日 / 金额抽错代价最高，
+    # 所以 confidence 记 0.0 —— 组内排序是「置信度低的在前」，它们会被顶到最上面。
+    event_rows = (
+        await session.execute(
+            select(Event, Person.nickname)
+            .outerjoin(Person, Person.id == Event.person_id)
+            .where(Event.status == "pending")
+            .order_by(Event.created_at.desc())
+        )
+    ).all()
+    for event, nickname in event_rows:
+        group = grouped.setdefault(
+            event.person_id,
+            ConfirmationGroup(
+                person_id=event.person_id,
+                nickname=nickname or "未挂人",
+                items=[],
+            ),
+        )
+        group.items.append(
+            ConfirmationItem(
+                id=event.id or 0,
+                content=f"{event.title}（{event.occurs_on.isoformat()}）",
+                category=f"event:{event.type}",
+                confidence=0.0,
+                evidence=None,
+                raw_input_id=event.source_id if event.source_type == "screenshot" else None,
+                created_at=event.created_at,
+                kind="event",
+                extra={
+                    "type": event.type,
+                    "occurs_on": event.occurs_on.isoformat(),
+                    "rrule": event.rrule,
+                    "lunar": event.lunar,
+                },
+            )
+        )
+
+    ledger_rows = (
+        await session.execute(
+            select(Ledger, Person.nickname)
+            .join(Person, Person.id == Ledger.person_id)
+            .where(Ledger.status == "pending")
+            .order_by(Ledger.created_at.desc())
+        )
+    ).all()
+    for entry, nickname in ledger_rows:
+        group = grouped.setdefault(
+            entry.person_id,
+            ConfirmationGroup(person_id=entry.person_id, nickname=nickname, items=[]),
+        )
+        direction = "他给我" if entry.direction == "in" else "我给他"
+        occurred = entry.occurred_at.isoformat()
+        group.items.append(
+            ConfirmationItem(
+                id=entry.id or 0,
+                content=f"{direction} {entry.kind} {entry.amount} 元（{occurred}）",
+                category=f"ledger:{entry.kind}",
+                confidence=0.0,
+                evidence=entry.note,
+                raw_input_id=entry.source_id if entry.source_type == "screenshot" else None,
+                created_at=entry.created_at,
+                kind="ledger",
+                extra={
+                    "direction": entry.direction,
+                    "kind": entry.kind,
+                    "amount": str(entry.amount),
+                    "occurred_at": entry.occurred_at.isoformat(),
+                    "due_date": entry.due_date.isoformat() if entry.due_date else None,
+                },
             )
         )
 

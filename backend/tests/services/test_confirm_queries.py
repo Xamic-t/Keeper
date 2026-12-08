@@ -109,8 +109,9 @@ async def test_query_count_is_constant_in_pending_raw_inputs(single_user: Accoun
     large = await _count_queries(single_user)
 
     assert large == small, f"待定材料增加后查询数从 {small} 涨到 {large}，N+1 又回来了"
-    # 两次查询就够：一次 pending facts，一次首句批量
-    assert large <= 3, f"预期 ≤3 条 SELECT，实际 {large} 条"
+    # 固定 5 条：pending facts + pending events + pending ledger + 待定材料 + 首句批量。
+    # D-16 起事件与往来也要进确认队列，各多一条**固定**查询（不随条目数增长）。
+    assert large <= 5, f"预期 ≤5 条 SELECT，实际 {large} 条"
 
 
 async def test_first_segment_is_still_the_earliest(single_user: Account) -> None:

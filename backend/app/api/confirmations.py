@@ -30,6 +30,9 @@ class ConfirmationItemOut(BaseModel):
     raw_input_id: int | None = None
     thumb_url: str | None = Field(default=None, description="有原图时给缩略图地址")
     kind: str = "fact"
+    extra: dict[str, Any] | None = Field(
+        default=None, description="事件 / 往来的结构化细节（D-16）"
+    )
     created_at: datetime
 
 
@@ -90,6 +93,7 @@ async def list_confirmations(
                         raw_input_id=item.raw_input_id,
                         thumb_url=_thumb(item.raw_input_id),
                         kind=item.kind,
+                        extra=item.extra,
                         created_at=item.created_at,
                     )
                     for item in group.items
@@ -97,6 +101,72 @@ async def list_confirmations(
             )
             for group in groups
         ]
+    )
+
+
+@router.post(
+    "/events/{event_id}/confirm",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="确认一条抽取出的事件",
+    dependencies=[Depends(require_csrf)],
+)
+async def confirm_event(
+    event_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """D-16：确认后事件才参与提醒 / 日历 / 今日清单。"""
+    result = await confirm_service.confirm_event(session, event_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
+    "/events/{event_id}/reject",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="驳回一条抽取出的事件",
+    dependencies=[Depends(require_csrf)],
+)
+async def reject_event(
+    event_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    result = await confirm_service.reject_event(session, event_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
+    "/ledger/{ledger_id}/confirm",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="确认一笔抽取出的往来",
+    dependencies=[Depends(require_csrf)],
+)
+async def confirm_ledger(
+    ledger_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """D-16：确认后重算累计，并把结款事件同步成已确认。"""
+    result = await confirm_service.confirm_ledger(session, ledger_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
+    "/ledger/{ledger_id}/reject",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="驳回一笔抽取出的往来",
+    dependencies=[Depends(require_csrf)],
+)
+async def reject_ledger(
+    ledger_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    result = await confirm_service.reject_ledger(session, ledger_id)
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
     )
 
 

@@ -93,7 +93,7 @@ async def test_channel_test_and_delete(
 
     created = await client.post(
         "/api/notification-channels",
-        json={"kind": "wecom", "name": "群", "webhook": "https://example.invalid/hook"},
+        json={"kind": "wecom", "name": "群", "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test"},
         headers=headers,
     )
     channel_id = created.json()["data"]["id"]

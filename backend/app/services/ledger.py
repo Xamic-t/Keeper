@@ -34,14 +34,18 @@ async def list_ledger(
     offset: int = 0,
     limit: int = 50,
 ) -> tuple[list[Ledger], int]:
-    """某人的往来明细，按发生时间倒序。"""
+    """某人的往来明细，按发生时间倒序。**只含已确认的**（D-16：pending 在确认队列里）。"""
     if await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
-    count_stmt = select(func.count()).select_from(Ledger).where(Ledger.person_id == person_id)
+    count_stmt = (
+        select(func.count())
+        .select_from(Ledger)
+        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+    )
     stmt = (
         select(Ledger)
-        .where(Ledger.person_id == person_id)
+        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
         .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
         .offset(offset)
         .limit(limit)
@@ -52,10 +56,13 @@ async def list_ledger(
 
 
 async def recalc_totals(session: AsyncSession, person_id: int) -> None:
-    """从 ledger 重算 total_in / total_out。**只实现这一份**，confirm 也调它。"""
+    """从 ledger 重算 total_in / total_out。**只实现这一份**，confirm 也调它。
+
+    D-16：只统计 `confirmed`。待确认的金额不算进累计——抽错的金额不该出现在「他一共给过我多少」里。
+    """
     stmt = (
         select(Ledger.direction, func.coalesce(func.sum(Ledger.amount), 0))
-        .where(Ledger.person_id == person_id)
+        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
         .group_by(Ledger.direction)
     )
     totals = {"in": Decimal("0"), "out": Decimal("0")}
@@ -75,7 +82,11 @@ async def recalc_totals(session: AsyncSession, person_id: int) -> None:
 
 
 async def sync_due_event(session: AsyncSession, ledger: Ledger) -> None:
-    """把结款日同步到日历。没有结款日或已结清 → 删事件。"""
+    """把结款日同步到日历。没有结款日或已结清 → 删事件。
+
+    D-16：派生出来的结款事件**继承往来本身的确认态**——往来还在 pending 时，
+    这条事件也必须是 pending，否则金额没确认就先把提醒发出去了。
+    """
     stmt = select(Event).where(Event.source_type == "ledger", Event.source_id == ledger.id)
     existing = (await session.execute(stmt)).scalar_one_or_none()
 
@@ -97,6 +108,8 @@ async def sync_due_event(session: AsyncSession, ledger: Ledger) -> None:
                 occurs_on=ledger.due_date,
                 source_type="ledger",
                 source_id=ledger.id,
+                status=ledger.status,
+                confirmed_at=ledger.confirmed_at,
             )
         )
         return
@@ -104,6 +117,8 @@ async def sync_due_event(session: AsyncSession, ledger: Ledger) -> None:
     existing.title = title
     existing.occurs_on = ledger.due_date
     existing.person_id = ledger.person_id
+    existing.status = ledger.status
+    existing.confirmed_at = ledger.confirmed_at
     session.add(existing)
 
 

@@ -52,7 +52,6 @@ const PERSONS: PersonListItem[] = [
   {
     id: 1,
     nickname: '王姐',
-    avatar_path: null,
     stage: 'core',
     stage_source: 'manual',
     tags: ['偏好 · 白茶', '行业 · 建材'],
@@ -61,7 +60,6 @@ const PERSONS: PersonListItem[] = [
   {
     id: 2,
     nickname: '张总',
-    avatar_path: null,
     stage: 'familiar',
     stage_source: 'manual',
     tags: ['近况 · 女儿留学'],
@@ -70,7 +68,6 @@ const PERSONS: PersonListItem[] = [
   {
     id: 3,
     nickname: '小赵',
-    avatar_path: null,
     stage: 'new',
     stage_source: 'auto',
     tags: [],
@@ -89,7 +86,6 @@ const DETAIL: PersonDetail = {
   nickname: '王姐',
   aliases: ['王姐', '王总'],
   platform_ids: {},
-  avatar_path: null,
   contact: {},
   note: '做建材生意，喜欢白茶，别问体重。',
   created_at: isoAt(-120, 9),

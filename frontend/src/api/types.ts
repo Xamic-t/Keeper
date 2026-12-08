@@ -10,7 +10,6 @@ export interface UserOut {
 export interface PersonListItem {
   id: number
   nickname: string
-  avatar_path: string | null
   stage: string
   stage_source: string
   tags: string[]
@@ -37,7 +36,6 @@ export interface PersonOut {
   nickname: string
   aliases: string[]
   platform_ids: Record<string, unknown>
-  avatar_path: string | null
   contact: Record<string, unknown>
   note: string | null
   created_at: string

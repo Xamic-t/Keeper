@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,7 +82,7 @@ async def list_ledger(
     person_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
     page: int = 1,
-    size: int = 50,
+    size: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict[str, Any]:
     """按发生时间倒序返回明细，附带总数。"""
     offset = max(page - 1, 0) * size

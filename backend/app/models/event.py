@@ -30,9 +30,14 @@ class Event(SQLModel, table=True):
             "type IN ('birthday', 'festival', 'payment_due', 'custom')",
             name="ck_event_type",
         ),
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'rejected')",
+            name="ck_event_status",
+        ),
         Index("ix_event_user_date", "user_id", "occurs_on"),
         Index("ix_event_user_type", "user_id", "type"),
         Index("ix_event_person", "person_id"),
+        Index("ix_event_user_status", "user_id", "status"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -46,6 +51,15 @@ class Event(SQLModel, table=True):
     lunar: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB))
     source_type: str | None = Field(default=None, max_length=20)
     source_id: int | None = Field(default=None)
+    # D-16（P0 红线）：抽取只写 pending。reminder 会扫所有 is_done=false 的事件，
+    # 抽错一个生日就等于给用户发一条假提醒 —— 只有 confirmed 才参与提醒 / 日历 / 今日。
+    status: str = Field(
+        default="confirmed",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": "confirmed"},
+    )
+    confirmed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     is_done: bool = Field(
         default=False, nullable=False, sa_column_kwargs={"server_default": text("false")}
     )
