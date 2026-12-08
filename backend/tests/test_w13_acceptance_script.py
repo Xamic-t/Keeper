@@ -29,14 +29,22 @@ def workspace() -> Iterator[Path]:
 
 
 async def test_owner_guard_blocks_by_default() -> None:
-    """不传 --user 时解析到 owner → 直接退出，而不是"帮你跑一下"。"""
-    with pytest.raises(SystemExit) as exit_info:
-        await _find_user(None)
+    """不传 --user 时解析到 owner → 直接退出，而不是"帮你跑一下"。
 
-    message = str(exit_info.value)
-    assert "owner" in message
-    assert "--allow-owner" in message, "提示里必须写清怎么继续"
-    assert "--user" in message, "首选方案是换隔离账号"
+    D-9 之后测试跑在独立库 `keeper_test` 上，那里默认没有 owner 账号，
+    所以这个用例自己造一个 owner —— 不能依赖"开发库里正好有 Admin"。
+    """
+    owner = create_user("w13o", role="owner")
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            await _find_user(None)
+
+        message = str(exit_info.value)
+        assert "owner" in message
+        assert "--allow-owner" in message, "提示里必须写清怎么继续"
+        assert "--user" in message, "首选方案是换隔离账号"
+    finally:
+        delete_users(owner.id)
 
 
 async def test_owner_guard_allows_member_account() -> None:
