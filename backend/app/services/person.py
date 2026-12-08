@@ -111,6 +111,9 @@ async def list_persons(
     """分页查人，关键词同时搜昵称和别名。返回 (当页数据, 总数)。"""
     rows_stmt = select(Person, Relationship).join(Relationship, Relationship.person_id == Person.id)
     count_stmt = select(func.count()).select_from(Person)
+    # D-11：待确认的新人不出现在人列表里 —— 它们只在确认队列里等用户点头
+    rows_stmt = rows_stmt.where(Person.status == "confirmed")
+    count_stmt = count_stmt.where(Person.status == "confirmed")
 
     text_keyword = (keyword or "").strip()
     if text_keyword:
@@ -140,11 +143,36 @@ async def list_persons(
     return items, total
 
 
+async def resolve_by_name(session: AsyncSession, name: str) -> int | None:
+    """按昵称 / 别名找一个**已确认**的人（D-11 熟人自动合并）。
+
+    只认 confirmed：pending 的人还没被用户确认，不能再拿它去合并下一条截图，
+    否则同一个人会被合并到一个「还没确认」的壳上。
+    """
+    keyword = (name or "").strip()
+    if not keyword:
+        return None
+    stmt = (
+        select(Person.id)
+        .where(
+            Person.status == "confirmed",
+            or_(
+                func.lower(Person.nickname) == keyword.lower(),
+                Person.aliases.contains([keyword]),
+            ),
+        )
+        .order_by(Person.id)
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDetailData:
     """一次拿齐档案页数据：身份 + 关系 + 标签 + 四类计数。"""
     person = await session.get(Person, person_id)
-    if person is None:
-        # 不存在与越权返回同一个 404——不告诉对方"这个资源存在"
+    # D-11：不存在、越权、**还没确认**三种情况统一 404——
+    # 待确认的人只在确认队列里出现，档案页 / 助理都不该看到它。
+    if person is None or person.status != "confirmed":
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     relationship = await _relationship_of(session, person_id)
@@ -177,14 +205,22 @@ async def create_person(
     aliases: list[str] | None = None,
     platform_ids: dict[str, Any] | None = None,
     note: str | None = None,
+    status: str = "confirmed",
+    detected_name_confidence: float | None = None,
 ) -> PersonSummary:
-    """建人 + 建关系。两个 insert 在同一事务里，第二个失败要回滚第一个。"""
+    """建人 + 建关系。两个 insert 在同一事务里，第二个失败要回滚第一个。
+
+    `status="pending"` 只给抽取链路用（D-11）：AI 从截图里读出一个候选名单里
+    没有的名字时，先建 pending，人确认后才进档案。
+    """
     person = Person(
         user_id=user_id,
         nickname=nickname.strip(),
         aliases=aliases or [],
         platform_ids=platform_ids or {},
         note=note,
+        status=status,
+        detected_name_confidence=detected_name_confidence,
     )
     session.add(person)
     await session.flush()  # 拿到自增 id，关系记录要用

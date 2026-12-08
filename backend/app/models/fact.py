@@ -62,6 +62,10 @@ class Fact(SQLModel, table=True):
         nullable=False,
         sa_column_kwargs={"server_default": "pending"},
     )
+    # D-28：三层数据（元数据 / 行为 / 态度）。态度层必须带采集方式与时间。
+    layer: str | None = Field(default=None, max_length=20)
+    captured_by: str | None = Field(default=None, max_length=20)
+    captured_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     last_confirmed_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
     )

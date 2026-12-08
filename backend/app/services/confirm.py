@@ -354,6 +354,43 @@ async def reject_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
     return ConfirmResult(fact_id=ledger_id, status="rejected", cascaded={"kind": "ledger"})
 
 
+async def confirm_person(session: AsyncSession, person_id: int) -> ConfirmResult:
+    """确认一个 AI 抽出来的新人（D-11）：pending → confirmed，从此进档案。"""
+    person = await session.get(Person, person_id)
+    if person is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认的人", status_code=404)
+    if person.status != "pending":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "这个人已经处理过了",
+            status_code=400,
+            detail={"status": person.status},
+        )
+
+    person.status = "confirmed"
+    session.add(person)
+    await session.commit()
+    return ConfirmResult(fact_id=person_id, status="confirmed", cascaded={"kind": "new_person"})
+
+
+async def reject_person(session: AsyncSession, person_id: int) -> ConfirmResult:
+    """驳回新人：**删掉这个人**，挂在它名下的 pending 事实 / 事件 / 往来随之级联删除。
+
+    为什么删而不是留个 rejected：pending 人本来就是「还没进档案的壳」，
+    留着会让列表 / 助理找人到处要过滤；原文仍在 `extraction_logs` 与
+    `raw_inputs` 里，排障与改进抽取都不受影响。
+    """
+    person = await session.get(Person, person_id)
+    if person is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认的人", status_code=404)
+    if person.status != "pending":
+        raise AppError(ErrorCode.INVALID_STATE, "这个人已经处理过了", status_code=400)
+
+    await session.delete(person)
+    await session.commit()
+    return ConfirmResult(fact_id=person_id, status="rejected", cascaded={"kind": "new_person"})
+
+
 async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int) -> BatchResult:
     """批量确认。某条不是 pending 就跳过，不整体失败。"""
     result = BatchResult()
@@ -402,6 +439,40 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
                 evidence=fact.evidence,
                 raw_input_id=fact.source_id,
                 created_at=fact.created_at,
+            )
+        )
+
+    # D-11：AI 抽出来的新人。它和这个人名下的事实共用同一个分组（同一个 person_id）。
+    pending_persons = (
+        (
+            await session.execute(
+                select(Person)
+                .where(Person.status == "pending")
+                .order_by(Person.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for person in pending_persons:
+        group = grouped.setdefault(
+            person.id,
+            ConfirmationGroup(person_id=person.id, nickname=person.nickname, items=[]),
+        )
+        group.items.append(
+            ConfirmationItem(
+                id=person.id or 0,
+                content=f"新联系人：{person.nickname}",
+                category="new_person",
+                confidence=person.detected_name_confidence or 0.0,
+                evidence=None,
+                raw_input_id=None,
+                created_at=person.created_at,
+                kind="new_person",
+                extra={
+                    "detected_name": person.nickname,
+                    "confidence": person.detected_name_confidence,
+                },
             )
         )
 
