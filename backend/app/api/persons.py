@@ -59,6 +59,7 @@ class PersonCreate(BaseModel):
     aliases: list[str] | None = None
     platform_ids: dict[str, str] | None = None
     note: str | None = Field(default=None, max_length=2000)
+    subject_type: Literal["personal", "company", "end_user", "decision_team"] = "personal"
 
 
 class PersonUpdate(BaseModel):
@@ -69,6 +70,8 @@ class PersonUpdate(BaseModel):
     platform_ids: dict[str, str] | None = None
     contact: dict[str, str] | None = None
     note: str | None = Field(default=None, max_length=2000)
+    subject_type: Literal["personal", "company", "end_user", "decision_team"] | None = None
+    profile: dict[str, Any] | None = None
 
 
 class RelationshipUpdate(BaseModel):
@@ -97,10 +100,11 @@ class RelationshipUpdate(BaseModel):
 
 
 class PersonListItem(BaseModel):
-    """列表一行：6 个字段，不查关联明细。"""
+    """列表一行：不查关联明细。"""
 
     id: int
     nickname: str
+    subject_type: str = "personal"
     stage: str
     stage_source: str
     tags: list[str]
@@ -129,6 +133,8 @@ class PersonOut(BaseModel):
 
     id: int
     nickname: str
+    subject_type: str = "personal"
+    profile: dict[str, Any] = {}
     aliases: list[str]
     platform_ids: dict[str, Any]
     contact: dict[str, Any]
@@ -200,6 +206,8 @@ def _person_out(person: Person, relationship: Relationship) -> PersonOut:
     return PersonOut(
         id=person.id,
         nickname=person.nickname,
+        subject_type=person.subject_type,
+        profile=person.profile,
         aliases=person.aliases,
         platform_ids=person.platform_ids,
         contact=person.contact,
@@ -216,6 +224,7 @@ def _list_item(summary: PersonSummary) -> PersonListItem:
     return PersonListItem(
         id=summary.person.id,
         nickname=summary.person.nickname,
+        subject_type=summary.person.subject_type,
         stage=summary.relationship.stage,
         stage_source=summary.relationship.stage_source,
         tags=summary.tags,
@@ -285,6 +294,7 @@ async def create_person(
         aliases=payload.aliases,
         platform_ids=payload.platform_ids,
         note=payload.note,
+        subject_type=payload.subject_type,
     )
     response.headers["Location"] = f"/api/persons/{summary.person.id}"
     return ok(_person_out(summary.person, summary.relationship))

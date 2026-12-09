@@ -20,7 +20,7 @@
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -512,6 +512,10 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
             reason=await _unknown_person_reason(session, payload.get("person")),
         )
 
+    # D-30：对话里补的事实也可以标三层；态度数据必须留采集方式与时间
+    layer = str(payload.get("layer") or "").strip() or None
+    if layer not in {"meta", "behavior", "attitude"}:
+        layer = None
     fact = Fact(
         user_id=user_id,
         person_id=person.id,
@@ -520,6 +524,9 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
         confidence=0.6,
         source_type="manual",
         status="pending",
+        layer=layer,
+        captured_by="chat",
+        captured_at=datetime.now(UTC) if layer == "attitude" else None,
     )
     session.add(fact)
     await session.flush()

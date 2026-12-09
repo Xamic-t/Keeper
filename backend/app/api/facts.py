@@ -29,6 +29,9 @@ class FactOut(BaseModel):
     confidence: float
     evidence: str | None = None
     status: str
+    layer: str | None = None
+    captured_by: str | None = None
+    captured_at: datetime | None = None
     last_confirmed_at: datetime | None = None
     created_at: datetime
 
@@ -50,6 +53,16 @@ class FactUpdateIn(BaseModel):
     weight: float | None = Field(default=None, ge=0, le=1)
 
 
+class FactCreateIn(BaseModel):
+    """手填一条事实（D-30 手填入口）。人填的可以直接 confirmed。"""
+
+    content: str = Field(min_length=1, max_length=2000)
+    category: Literal[
+        "permanent", "taboo", "structure", "preference", "situation", "mood"
+    ] = "preference"
+    layer: Literal["meta", "behavior", "attitude"] | None = None
+
+
 class SummaryOut(BaseModel):
     person_id: int
     summary: str
@@ -66,6 +79,9 @@ def _fact_out(fact: Fact) -> FactOut:
         confidence=fact.confidence,
         evidence=fact.evidence,
         status=fact.status,
+        layer=fact.layer,
+        captured_by=fact.captured_by,
+        captured_at=fact.captured_at,
         last_confirmed_at=fact.last_confirmed_at,
         created_at=fact.created_at,
     )
@@ -95,6 +111,33 @@ async def list_facts(
     """档案页的事实列表。默认只给已确认的。"""
     facts = await profile_service.facts_of(session, person_id, include_pending=include_pending)
     return ok([_fact_out(fact) for fact in facts])
+
+
+@router.post(
+    "/persons/{person_id}/facts",
+    response_model=DataResponse[FactOut],
+    summary="手填一条事实",
+    dependencies=[Depends(require_csrf)],
+)
+async def create_fact(
+    person_id: int,
+    payload: FactCreateIn,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """人自己填的：直接 confirmed，`captured_by='manual'`。
+
+    与 AI 走的 `add_fact` 不同——那条只落 pending，人确认才生效（ARCHITECTURE 17）。
+    """
+    fact = await facts_service.create_manual_fact(
+        session,
+        user.id,
+        person_id,
+        content=payload.content,
+        category=payload.category,
+        layer=payload.layer,
+    )
+    return ok(_fact_out(fact))
 
 
 @router.patch(

@@ -81,6 +81,23 @@ const DIRECTIONS = [
   { value: 'in', label: '他给我' },
 ]
 
+const SUBJECT_LABELS: Record<string, string> = {
+  personal: '个人关系',
+  company: '企业客户',
+  end_user: '终端用户',
+  decision_team: '决策团队',
+}
+const LAYER_LABELS: Record<string, string> = {
+  meta: '元数据',
+  behavior: '行为',
+  attitude: '态度',
+}
+const subjectLabel = computed(
+  () => SUBJECT_LABELS[detail.value?.subject_type ?? 'personal'] ?? '个人关系',
+)
+const layerLabel = (layer: string | null | undefined) =>
+  layer ? (LAYER_LABELS[layer] ?? layer) : ''
+
 const stageLabel = computed(
   () => STAGES.find((item) => item.value === detail.value?.relationship.stage)?.label ?? '未知',
 )
@@ -520,6 +537,10 @@ onMounted(load)
           </span>
         </div>
         <div class="flex items-center justify-between px-4 py-3 text-sm">
+          <span class="text-ink-soft">主体</span>
+          <span>{{ subjectLabel }}</span>
+        </div>
+        <div class="flex items-center justify-between px-4 py-3 text-sm">
           <span class="text-ink-soft">生日</span>
           <span>{{ birthdayText }}</span>
         </div>
@@ -640,8 +661,9 @@ onMounted(load)
                   </NButton>
                 </div>
               </div>
-              <div class="mt-1 flex items-center gap-2 text-xs text-ink-soft">
+              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
                 <NTag size="small">{{ fact.category }}</NTag>
+                <NTag v-if="fact.layer" size="small" type="info">{{ layerLabel(fact.layer) }}</NTag>
                 <span>权重 {{ fact.weight.toFixed(2) }}</span>
                 <span v-if="fact.evidence" class="truncate">出处：{{ fact.evidence }}</span>
               </div>

@@ -31,7 +31,15 @@ from app.models.todo import Todo
 logger = logging.getLogger(__name__)
 
 # PATCH 允许改的字段白名单。user_id 故意不在里面——所有权不能改。
-PERSON_EDITABLE = ("nickname", "aliases", "platform_ids", "contact", "note")
+PERSON_EDITABLE = (
+    "nickname",
+    "aliases",
+    "platform_ids",
+    "contact",
+    "note",
+    "subject_type",
+    "profile",
+)
 RELATIONSHIP_EDITABLE = (
     "roles",
     "stage",
@@ -207,6 +215,8 @@ async def create_person(
     note: str | None = None,
     status: str = "confirmed",
     detected_name_confidence: float | None = None,
+    subject_type: str = "personal",
+    profile: dict[str, Any] | None = None,
 ) -> PersonSummary:
     """建人 + 建关系。两个 insert 在同一事务里，第二个失败要回滚第一个。
 
@@ -221,6 +231,8 @@ async def create_person(
         note=note,
         status=status,
         detected_name_confidence=detected_name_confidence,
+        subject_type=subject_type,
+        profile=profile or {},
     )
     session.add(person)
     await session.flush()  # 拿到自增 id，关系记录要用

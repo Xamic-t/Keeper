@@ -10,6 +10,7 @@ export interface UserOut {
 export interface PersonListItem {
   id: number
   nickname: string
+  subject_type?: string
   stage: string
   stage_source: string
   tags: string[]
@@ -34,6 +35,8 @@ export interface RelationshipOut {
 export interface PersonOut {
   id: number
   nickname: string
+  subject_type?: string
+  profile?: Record<string, unknown>
   aliases: string[]
   platform_ids: Record<string, unknown>
   contact: Record<string, unknown>
@@ -59,6 +62,9 @@ export interface FactOut {
   confidence: number
   evidence: string | null
   status: string
+  layer?: 'meta' | 'behavior' | 'attitude' | null
+  captured_by?: string | null
+  captured_at?: string | null
   last_confirmed_at: string | null
   created_at: string
 }

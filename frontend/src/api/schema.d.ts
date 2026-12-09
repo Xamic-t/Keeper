@@ -224,6 +224,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/profile-fields": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 自定义字段列表 */
+        get: operations["list_fields_api_profile_fields_get"];
+        put?: never;
+        /** 新增自定义字段 */
+        post: operations["create_field_api_profile_fields_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/profile-fields/{field_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** 改字段 / 停用字段 */
+        patch: operations["update_field_api_profile_fields__field_id__patch"];
+        trace?: never;
+    };
     "/api/ingest/image": {
         parameters: {
             query?: never;
@@ -611,6 +646,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/confirmations/persons/{person_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 确认一个 AI 抽出来的新人
+         * @description D-11：确认前这个人不进人列表 / 档案 / 助理找人结果。
+         */
+        post: operations["confirm_person_api_confirmations_persons__person_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/confirmations/persons/{person_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 驳回一个 AI 抽出来的新人
+         * @description 驳回 = 删掉这个 pending 人，挂在他名下的 pending 事实/事件/往来级联删除。
+         */
+        post: operations["reject_person_api_confirmations_persons__person_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/confirmations/events/{event_id}/confirm": {
         parameters: {
             query?: never;
@@ -781,7 +856,13 @@ export interface paths {
          */
         get: operations["list_facts_api_persons__person_id__facts_get"];
         put?: never;
-        post?: never;
+        /**
+         * 手填一条事实
+         * @description 人自己填的：直接 confirmed，`captured_by='manual'`。
+         *
+         *     与 AI 走的 `add_fact` 不同——那条只落 pending，人确认才生效（ARCHITECTURE 17）。
+         */
+        post: operations["create_fact_api_persons__person_id__facts_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1248,6 +1329,26 @@ export interface paths {
         patch: operations["update_user_api_admin_users__user_id__patch"];
         trace?: never;
     };
+    "/api/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理员操作审计（D-8）
+         * @description 谁在什么时候对谁做了什么。只有 owner 能看；只出摘要，不出密码。
+         */
+        get: operations["list_audit_logs_api_admin_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/overview": {
         parameters: {
             query?: never;
@@ -1373,6 +1474,26 @@ export interface components {
              * @description 把这批材料指给这个人
              */
             person_id: number;
+        };
+        /** AuditLogOut */
+        AuditLogOut: {
+            /** Id */
+            id: number;
+            /** Actor Id */
+            actor_id: number;
+            /** Action */
+            action: string;
+            /** Target Id */
+            target_id?: number | null;
+            /** Detail */
+            detail: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** BatchIn */
         BatchIn: {
@@ -1624,6 +1745,10 @@ export interface components {
         DataResponse_FactOut_: {
             data: components["schemas"]["app__api__facts__FactOut"];
         };
+        /** DataResponse[FieldOut] */
+        DataResponse_FieldOut_: {
+            data: components["schemas"]["FieldOut"];
+        };
         /** DataResponse[HealthOut] */
         DataResponse_HealthOut_: {
             data: components["schemas"]["HealthOut"];
@@ -1731,6 +1856,11 @@ export interface components {
             /** Data */
             data: components["schemas"]["app__api__facts__FactOut"][];
         };
+        /** DataResponse[list[FieldOut]] */
+        DataResponse_list_FieldOut__: {
+            /** Data */
+            data: components["schemas"]["FieldOut"][];
+        };
         /** DataResponse[list[MessageOut]] */
         DataResponse_list_MessageOut__: {
             /** Data */
@@ -1799,6 +1929,22 @@ export interface components {
             /** Is Done */
             is_done?: boolean | null;
         };
+        /**
+         * FactCreateIn
+         * @description 手填一条事实（D-30 手填入口）。人填的可以直接 confirmed。
+         */
+        FactCreateIn: {
+            /** Content */
+            content: string;
+            /**
+             * Category
+             * @default preference
+             * @enum {string}
+             */
+            category: "permanent" | "taboo" | "structure" | "preference" | "situation" | "mood";
+            /** Layer */
+            layer?: ("meta" | "behavior" | "attitude") | null;
+        };
         /** FactListOut */
         FactListOut: {
             /** Person Id */
@@ -1825,6 +1971,70 @@ export interface components {
             category?: ("permanent" | "taboo" | "structure" | "preference" | "situation" | "mood") | null;
             /** Weight */
             weight?: number | null;
+        };
+        /** FieldCreateIn */
+        FieldCreateIn: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "number" | "date" | "select" | "multi_select" | "bool";
+            /** Options */
+            options?: unknown[];
+            /**
+             * Layer
+             * @default meta
+             * @enum {string}
+             */
+            layer: "meta" | "behavior" | "attitude";
+            /** Subject Type */
+            subject_type?: ("personal" | "company" | "end_user" | "decision_team") | null;
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+        };
+        /** FieldOut */
+        FieldOut: {
+            /** Id */
+            id: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Type */
+            type: string;
+            /** Options */
+            options: unknown[];
+            /** Layer */
+            layer: string;
+            /** Subject Type */
+            subject_type?: string | null;
+            /** Required */
+            required: boolean;
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** FieldUpdateIn */
+        FieldUpdateIn: {
+            /** Label */
+            label?: string | null;
+            /** Options */
+            options?: unknown[] | null;
+            /** Required */
+            required?: boolean | null;
+            /** Is Active */
+            is_active?: boolean | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2059,6 +2269,12 @@ export interface components {
              */
             has_next: boolean;
         };
+        /** PageResponse[AuditLogOut] */
+        PageResponse_AuditLogOut_: {
+            /** Data */
+            data: components["schemas"]["AuditLogOut"][];
+            meta: components["schemas"]["PageMeta"];
+        };
         /** PageResponse[LedgerOut] */
         PageResponse_LedgerOut_: {
             /** Data */
@@ -2127,6 +2343,12 @@ export interface components {
             } | null;
             /** Note */
             note?: string | null;
+            /**
+             * Subject Type
+             * @default personal
+             * @enum {string}
+             */
+            subject_type: "personal" | "company" | "end_user" | "decision_team";
         };
         /** PersonDateOut */
         PersonDateOut: {
@@ -2148,6 +2370,18 @@ export interface components {
             id: number;
             /** Nickname */
             nickname: string;
+            /**
+             * Subject Type
+             * @default personal
+             */
+            subject_type: string;
+            /**
+             * Profile
+             * @default {}
+             */
+            profile: {
+                [key: string]: unknown;
+            };
             /** Aliases */
             aliases: string[];
             /** Platform Ids */
@@ -2239,13 +2473,18 @@ export interface components {
         };
         /**
          * PersonListItem
-         * @description 列表一行：6 个字段，不查关联明细。
+         * @description 列表一行：不查关联明细。
          */
         PersonListItem: {
             /** Id */
             id: number;
             /** Nickname */
             nickname: string;
+            /**
+             * Subject Type
+             * @default personal
+             */
+            subject_type: string;
             /** Stage */
             stage: string;
             /** Stage Source */
@@ -2271,6 +2510,18 @@ export interface components {
             id: number;
             /** Nickname */
             nickname: string;
+            /**
+             * Subject Type
+             * @default personal
+             */
+            subject_type: string;
+            /**
+             * Profile
+             * @default {}
+             */
+            profile: {
+                [key: string]: unknown;
+            };
             /** Aliases */
             aliases: string[];
             /** Platform Ids */
@@ -2314,6 +2565,12 @@ export interface components {
             } | null;
             /** Note */
             note?: string | null;
+            /** Subject Type */
+            subject_type?: ("personal" | "company" | "end_user" | "decision_team") | null;
+            /** Profile */
+            profile?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * PlainOk
@@ -2905,6 +3162,12 @@ export interface components {
             evidence?: string | null;
             /** Status */
             status: string;
+            /** Layer */
+            layer?: string | null;
+            /** Captured By */
+            captured_by?: string | null;
+            /** Captured At */
+            captured_at?: string | null;
             /** Last Confirmed At */
             last_confirmed_at?: string | null;
             /**
@@ -3387,6 +3650,113 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataResponse_dict_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_fields_api_profile_fields_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_list_FieldOut__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_field_api_profile_fields_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FieldCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_FieldOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_field_api_profile_fields__field_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                field_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FieldUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_FieldOut_"];
                 };
             };
             /** @description Validation Error */
@@ -4072,6 +4442,76 @@ export interface operations {
             };
         };
     };
+    confirm_person_api_confirmations_persons__person_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                person_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_person_api_confirmations_persons__person_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                person_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_ConfirmResultOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     confirm_event_api_confirmations_events__event_id__confirm_post: {
         parameters: {
             query?: never;
@@ -4378,6 +4818,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataResponse_list_FactOut__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_fact_api_persons__person_id__facts_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                person_id: number;
+            };
+            cookie?: {
+                csrf?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataResponse_FactOut_"];
                 };
             };
             /** @description Validation Error */
@@ -5380,6 +5859,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataResponse_UserOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_audit_logs_api_admin_audit_logs_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageResponse_AuditLogOut_"];
                 };
             };
             /** @description Validation Error */
