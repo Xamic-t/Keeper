@@ -71,11 +71,14 @@ class Settings(BaseSettings):
     dashscope_api_key: SecretStr | None = None
     vision_timeout_s: float = 60.0
     # 助理对话预算（docs/37 F6）：只约束主服务原生/降级对话，不约束 Harness 编排。
-    # 助理只记事、不写长文，800 token 够用且能压住慢模型；20 秒是**整轮**上限
-    # （含两次 JSON 重试 + 主备切换 + 纯文本兜底），超了直接给人话 + 空动作。
+    # 2026-12-09 从 800 提到 4096（`docs/50` A3）：原值是按"只记事、不写长文"定的，
+    # 但用户让它出建议时，方案 + 取舍 + 下一步会被硬切在半句上（finish_reason=length）。
+    # 4096 够写一份分点方案，又不至于让慢模型把整轮拖到预算外；撞上限会标 `truncated`。
     # 范围校验（docs/40 M6）：不给 0 / 负数 / 大到失去意义的数钻空子。
-    assistant_max_tokens: int = Field(default=800, ge=1, le=8000)
-    assistant_budget_s: float = Field(default=20.0, gt=0, le=120)
+    assistant_max_tokens: int = Field(default=4096, ge=1, le=8000)
+    # 一轮的**整轮**上限（含两次 JSON 重试 + 主备切换 + 纯文本兜底），超了直接给人话 + 空动作。
+    # 4096 token 在 deepseek-flash 上实测约 12–18 秒写完，20 秒卡得太紧，给到 45 秒。
+    assistant_budget_s: float = Field(default=45.0, gt=0, le=120)
 
     # ---- 推送 ----
     wecom_webhook: str | None = None
