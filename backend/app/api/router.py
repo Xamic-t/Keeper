@@ -16,6 +16,7 @@ from app.api import (
     ingest,
     ledger,
     persons,
+    profile_fields,
     reminders,
     settings,
     today,
@@ -30,6 +31,7 @@ api_router.include_router(health.router)
 # 业务模块（按 07-后端设计 逐个加）
 api_router.include_router(auth.router)
 api_router.include_router(persons.router)
+api_router.include_router(profile_fields.router)
 api_router.include_router(ingest.router)
 api_router.include_router(chat.router)
 api_router.include_router(conversation.router)

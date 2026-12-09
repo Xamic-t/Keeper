@@ -16,6 +16,39 @@ from app.services import rag
 logger = logging.getLogger(__name__)
 
 
+async def create_manual_fact(
+    session: AsyncSession,
+    user_id: int,
+    person_id: int,
+    *,
+    content: str,
+    category: str,
+    layer: str | None = None,
+) -> Fact:
+    """手填一条事实（D-30）。人填的=人已确认，直接 confirmed。"""
+    if await session.get(Person, person_id) is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    fact = Fact(
+        user_id=user_id,
+        person_id=person_id,
+        content=content.strip(),
+        category=category,
+        half_life_days=profile_service.HALF_LIFE.get(category),
+        weight=1.0,
+        confidence=1.0,
+        source_type="manual",
+        status="confirmed",
+        layer=layer,
+        captured_by="manual",
+        captured_at=datetime.now(UTC) if layer == "attitude" else None,
+        last_confirmed_at=datetime.now(UTC),
+    )
+    session.add(fact)
+    await session.commit()
+    return fact
+
+
 async def update_fact(
     session: AsyncSession,
     fact_id: int,

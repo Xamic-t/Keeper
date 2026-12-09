@@ -46,6 +46,18 @@ class Person(SQLModel, table=True):
     )
     # 模型对「这是谁」的把握，供确认页展示；人工建的人为 null
     detected_name_confidence: float | None = Field(default=None)
+    # D-27：主体类型。个人关系 / 企业客户 / 终端用户 / 决策团队
+    subject_type: str = Field(
+        default="personal",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": "personal"},
+    )
+    # D-29：自定义字段的值（定义在 profile_fields）
+    profile: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
     # 画像综述（W7 起懒生成，≤150 字）。stale=True 表示"事实变了，该重写"
     summary: str | None = Field(default=None, sa_column=Column(Text))
     summary_stale: bool = Field(
