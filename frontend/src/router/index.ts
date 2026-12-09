@@ -6,9 +6,10 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue') },
-    { path: '/', name: 'today', component: () => import('@/views/TodayView.vue') },
+    // D-26：首页 = 对话。今日清单退到 /today，仍是一级菜单。
+    { path: '/', name: 'assistant', component: () => import('@/views/AssistantChatView.vue') },
+    { path: '/today', name: 'today', component: () => import('@/views/TodayView.vue') },
     { path: '/ingest', name: 'ingest', component: () => import('@/views/IngestView.vue') },
-    { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
     { path: '/persons', name: 'persons', component: () => import('@/views/PersonsView.vue') },
     {
       path: '/persons/:id',
@@ -26,7 +27,8 @@ const router = createRouter({
       // 独立后台：不套业务外壳（见 App.vue），只有 owner 能进
       meta: { layout: 'admin', ownerOnly: true },
     },
-    { path: '/assistant', name: 'assistant', component: () => import('@/views/AssistantChatView.vue') },
+    // 旧链接兼容：/assistant 直接回到首页，不留重复入口
+    { path: '/assistant', redirect: { name: 'assistant' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
@@ -39,7 +41,8 @@ router.beforeEach(async (to) => {
   if (!user) return { name: 'login', query: { redirect: to.fullPath } }
 
   // 管理后台只给 owner：非 owner 直接回业务首页，别留一个 403 白页
-  if (to.meta.ownerOnly && user.role !== 'owner') return { name: 'today' }
+  // D-26：首页是对话，非 owner 撞 /admin 回首页而不是今日页
+  if (to.meta.ownerOnly && user.role !== 'owner') return { name: 'assistant' }
   return true
 })
 

@@ -20,12 +20,10 @@ export interface NavItem {
 
 /** 业务区一级菜单。桌面侧栏与手机底部 tab 共用这一份。 */
 export const BUSINESS_NAV: NavItem[] = [
+  // D-31：一级菜单收成 4 项。对话是入口，其余是「可被对话调起、也能直接翻」的视图。
+  { name: 'assistant', label: '对话', icon: '✦' },
   { name: 'today', label: '今日', icon: '◎' },
-  { name: 'ingest', label: '投喂', icon: '↥' },
-  { name: 'assistant', label: '助理', icon: '✦' },
   { name: 'persons', label: '人', icon: '☺' },
-  { name: 'confirm', label: '确认', icon: '✓' },
-  { name: 'calendar', label: '日历', icon: '▦' },
   { name: 'todos', label: '待办', icon: '☑' },
 ]
 
@@ -37,14 +35,19 @@ export const SECONDARY_ROUTES: Record<string, string> = {
   settings: '左下角账号区「设置」',
   person: '「人」列表点进详情',
   admin: '左下角账号区「管理后台」（仅 owner）',
+  calendar: '今日页「看日历」/ 人详情里的日期',
+  // 投喂不再占 tab：手机底部中间的「＋」，桌面右上角的「＋ 投喂」
+  ingest: '手机底部「＋」/ 桌面右上角「＋ 投喂」',
+  // 「确认」是流程态，不是常驻导航：收进今日页的待确认区块
+  confirm: '今日页「待确认」区块 / 对话里的待确认卡',
 }
 
 /**
  * 已知的孤儿路由：**从界面上到不了**，只能手输地址。
  * 放在这里不是"允许它存在"，而是让它显形——`ia.test.ts` 会把它当作"待清理项"报出来。
- * 目前只有对话式投喂 `/chat`（与「投喂」「助理」语义重叠，见 docs/36 D-4）。
+ * D-31 已删掉唯一的孤儿 `/chat`（与「投喂」「对话」语义重叠，见 docs/36 D-4）。
  */
-export const ORPHAN_ROUTES: string[] = ['chat']
+export const ORPHAN_ROUTES: string[] = []
 
 /** 没有外壳的页面：登录页、管理后台（有自己的侧栏）。 */
 export const BARE_LAYOUT_ROUTES: string[] = ['login', 'admin']

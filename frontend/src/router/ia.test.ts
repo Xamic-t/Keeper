@@ -55,10 +55,19 @@ describe('信息架构', () => {
     expect(record?.meta.layout).toBe('admin')
   })
 
-  it('孤儿路由只减不增：新增必须显式写进 ORPHAN_ROUTES 并说明原因', () => {
-    // 这条现在只锁"已知的两个"（login 不算孤儿）。想让 /chat 复活，就把它接进入口、
-    // 从 ORPHAN_ROUTES 删掉；想删页面，也一并从这里删。
-    expect(ORPHAN_ROUTES).toEqual(['chat'])
+  it('孤儿路由必须为 0（D-31）', () => {
+    // 2026-12-08：唯一一个孤儿 /chat 已删（与「投喂」「对话」语义重叠）。
+    // 以后想恢复某个页面，先给它一个入口，再从这里删——不准"能访问但点不到"。
+    expect(ORPHAN_ROUTES).toEqual([])
+  })
+
+  it('一级菜单不超过 5 项（D-31：手机上一屏放得下）', () => {
+    expect(BUSINESS_NAV.length).toBeLessThanOrEqual(5)
+  })
+
+  it('一级菜单里的文案不许重复（同一功能两个名字＝用户找不到）', () => {
+    const labels = BUSINESS_NAV.map((item) => item.label)
+    expect(new Set(labels).size).toBe(labels.length)
   })
 
   it('裸布局（无业务外壳）的页面是名单里的那几个', () => {

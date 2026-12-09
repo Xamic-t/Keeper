@@ -10,20 +10,21 @@ import { expect } from '../lib/harness.mjs'
 export const meta = {
   name: 'assistant',
   smoke: true,
-  describe: '助理是主界面一级菜单，页面有可用输入框；不再依赖 Harness 侧车',
+  describe: '对话是首页一级入口，页面有可用输入框；不再依赖 Harness 侧车',
 }
 
 export async function run({ page, config, shot }) {
-  // 先确认导航里有「助理」——它以前只在桌面侧栏、手机上要从设置绕进去
+  // D-31：一级菜单第一项是「对话」，手机底部 4 个 tab 里也有它
   await page.goto(`${config.baseURL}/today`, { waitUntil: 'domcontentloaded' })
   const navText = await page.locator('body').innerText()
-  expect(navText, '导航里应该有助理').toContain('助理')
+  expect(navText, '导航里应该有对话').toContain('对话')
 
-  await page.goto(`${config.baseURL}/assistant`, { waitUntil: 'domcontentloaded' })
+  // 首页就是对话（D-26）；旧的 /assistant 只做重定向，仍要能落到同一个页面
+  await page.goto(`${config.baseURL}/`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(800)
 
   const body = await page.locator('body').innerText()
-  expect(body, '应该是助理页').toContain('助理')
+  expect(body, '首页应该是对话页').toContain('对话')
 
   // 不能有任何 Harness 的残留：这是这次改版最重要的一条
   expect(body.toLowerCase().includes('harness'), '不该再出现 harness 字样').toBe(false)
