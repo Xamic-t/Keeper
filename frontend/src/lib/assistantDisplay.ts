@@ -137,3 +137,56 @@ export function stepMark(step: TimelineStep): string {
   const outcome = stepOutcome(step)
   return outcome === 'failed' ? '×' : outcome === 'ok' ? '✓' : '·'
 }
+
+/**
+ * 进行中的一步该怎么说（2026-12-09，`docs/50` A1）。
+ *
+ * 用户的原话是「执行过程要边跑边写：Agent 在找人、在读待办，一步步显示」。
+ * 之前时间线只有工具名（「找人」），看不出**在找谁**；这里把入参里
+ * 最有信息量的那个值拼进去，一句人话交代"它现在在干嘛"。
+ */
+const STEP_VERBS: Record<string, string> = {
+  keeper_today: '在读今日待办',
+  keeper_find_person: '在找人',
+  keeper_person: '在读档案',
+  keeper_facts: '在读事实',
+  keeper_ledger: '在读往来',
+  keeper_search: '在检索资料',
+  keeper_create_todo: '在建待办',
+  keeper_create_event: '在建事件',
+  keeper_add_fact: '在记事实',
+  keeper_create_ledger: '在记往来',
+}
+
+/** 入参里第一个有值的关键字段（不带标签），用来拼「在找人：小赵」。 */
+export function primaryArg(args: Record<string, unknown> | null | undefined): string {
+  if (!args || typeof args !== 'object') return ''
+  for (const key of ARG_ORDER) {
+    const value = args[key]
+    if (value === undefined || value === null || value === '') continue
+    return String(value)
+  }
+  return ''
+}
+
+/** 一步的标题：「在找人：小赵」；认不出的工具退回后端给的中文标签。 */
+export function stepTitle(step: TimelineStep): string {
+  const verb = STEP_VERBS[step.tool] || step.label || step.tool || '在做一步'
+  const arg = primaryArg(step.args)
+  return arg ? `${verb}：${arg}` : verb
+}
+
+/**
+ * 一轮结束后那行摘要：「查了 3 个工具 · 2.4 秒」。
+ *
+ * 秒数只有走流式才有（降级 / 历史没有计时），没有就只说工具数，
+ * 不编一个 0 秒出来。
+ */
+export function stepsSummary(steps: TimelineStep[], seconds?: number | null): string {
+  const count = steps.length
+  if (!count) return ''
+  const head = `查了 ${count} 个工具`
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return head
+  return `${head} · ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} 秒`
+}
+
