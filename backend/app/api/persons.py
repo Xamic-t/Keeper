@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import BaseModel, Field, PlainSerializer, model_validator
+from pydantic import BaseModel, Field, PlainSerializer, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.response import DataResponse, PageResponse, ok, page_meta
@@ -24,12 +24,19 @@ from app.deps import (
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import person as person_service
+from app.services import person_tag as person_tag_service
 from app.services.person import PersonDetailData, PersonSummary
 
 router = APIRouter(prefix="/persons", tags=["persons"])
 
-# V1 只有两种关系角色（docs/02 2.5：一个人可同时是哥姐和客户）
-Role = Literal["ge_jie", "customer"]
+# 角色（v3.8，docs/50 D1）：两级 = subject_type × roles。
+# roles 不再用 Literal 白名单——用户要"允许自定义"，写死白名单反而挡住。
+# 已知值（前端显示中文）：customer 客户 / ge_jie 哥姐 / dealer 经销商 /
+# supplier 供应商 / decision_maker 决策人 / end_user 终端用户。
+# 校验在 `RolesField`：长度 1–20、≤5 个、去重、不能空。
+KNOWN_ROLES = ("customer", "ge_jie", "dealer", "supplier", "decision_maker", "end_user")
+MAX_ROLES = 5
+MAX_ROLE_LENGTH = 20
 Stage = Literal["new", "familiar", "core", "cold"]
 BirthdayType = Literal["solar", "lunar"]
 
@@ -41,6 +48,22 @@ Money = Annotated[
 
 
 # ---------- 请求模型 ----------
+
+
+def _clean_roles(values: list[str]) -> list[str]:
+    """角色校验：去空白、去重、长度与个数上限。库里没 CHECK，这里必须卡住。"""
+    cleaned: list[str] = []
+    for item in values:
+        text = str(item or "").strip()
+        if not text or len(text) > MAX_ROLE_LENGTH:
+            raise ValueError(f"角色名要 1–{MAX_ROLE_LENGTH} 个字")
+        if text not in cleaned:
+            cleaned.append(text)
+    if not cleaned:
+        raise ValueError("至少要有一个角色")
+    if len(cleaned) > MAX_ROLES:
+        raise ValueError(f"最多 {MAX_ROLES} 个角色")
+    return cleaned
 
 
 class LunarBirthday(BaseModel):
@@ -55,7 +78,12 @@ class PersonCreate(BaseModel):
     """建人。roles 不传默认哥姐。"""
 
     nickname: str = Field(min_length=1, max_length=50)
-    roles: list[Role] = Field(default_factory=lambda: ["ge_jie"])
+    roles: list[str] = Field(default_factory=lambda: ["customer"])
+
+    @field_validator("roles")
+    @classmethod
+    def _roles_ok(cls, value: list[str]) -> list[str]:
+        return _clean_roles(value)
     aliases: list[str] | None = None
     platform_ids: dict[str, str] | None = None
     note: str | None = Field(default=None, max_length=2000)
@@ -77,8 +105,13 @@ class PersonUpdate(BaseModel):
 class RelationshipUpdate(BaseModel):
     """改关系状态。改 stage 会自动打上 manual 标记。"""
 
-    roles: list[Role] | None = None
+    roles: list[str] | None = None
     stage: Stage | None = None
+
+    @field_validator("roles")
+    @classmethod
+    def _roles_ok(cls, value: list[str] | None) -> list[str] | None:
+        return _clean_roles(value) if value is not None else None
     birthday_type: BirthdayType | None = None
     birthday_solar: date | None = None
     birthday_lunar: LunarBirthday | None = None
@@ -171,13 +204,42 @@ class TimelineItem(BaseModel):
     direction: str | None = None
 
 
+class PersonTagOut(BaseModel):
+    """人设标签（v3.8）：人工维护，可置顶。"""
+
+    id: int
+    label: str
+    category: str = "custom"
+    is_pinned: bool = False
+    created_at: datetime
+
+
 class PersonDetail(PersonOut):
-    """档案详情。tags 是标签值列表，summary 是人物综述（W7 生成）。"""
+    """档案详情。tags 是列表口径的标签值；person_tags 是可编辑的人设标签。"""
 
     tags: list[str]
     counts: PersonCounts
     summary: str | None = None
     summary_stale: bool = False
+    person_tags: list[PersonTagOut] = Field(default_factory=list)
+    derived_tags: list[str] = Field(default_factory=list)
+
+
+class TagCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=30)
+    category: Literal["role", "career", "age", "wealth", "custom"] = "custom"
+    is_pinned: bool = False
+
+
+class TagUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=30)
+    category: Literal["role", "career", "age", "wealth", "custom"] | None = None
+    is_pinned: bool | None = None
+
+
+class TagsOut(BaseModel):
+    person_tags: list[PersonTagOut]
+    derived_tags: list[str]
 
 
 # ---------- 转换（model → 响应模型） ----------
@@ -232,14 +294,28 @@ def _list_item(summary: PersonSummary) -> PersonListItem:
     )
 
 
+def _tag_out(item: Any) -> PersonTagOut:
+    return PersonTagOut(
+        id=item.id or 0,
+        label=item.label,
+        category=item.category,
+        is_pinned=bool(item.is_pinned),
+        created_at=item.created_at,
+    )
+
+
 def _detail(data: PersonDetailData) -> PersonDetail:
     base = _person_out(data.person, data.relationship)
+    persona = [_tag_out(item) for item in data.person_tags]
+    derived = [value for value in data.tags if value not in {item.label for item in persona}]
     return PersonDetail(
         **base.model_dump(),
         tags=data.tags,
         counts=PersonCounts(**data.counts),
         summary=data.person.summary,
         summary_stale=bool(data.person.summary_stale),
+        person_tags=persona,
+        derived_tags=derived,
     )
 
 
@@ -352,6 +428,103 @@ async def delete_person(
 ) -> Response:
     """真删：级联 10 张表 + 删文件，待办保留但失去归属。204 无 body。"""
     await person_service.delete_person(session, person_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{person_id}/events",
+    response_model=DataResponse[list[dict]],
+    summary="某人的全部事件（v3.8）",
+)
+async def list_person_events(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+) -> dict[str, Any]:
+    """档案页事件区用：全量 + 按发生日倒序，前端固定高度滚动。"""
+    items = await person_service.events_of(session, person_id, limit=limit)
+    return ok(
+        [
+            {
+                "id": item.id,
+                "title": item.title,
+                "type": item.type,
+                "occurs_on": item.occurs_on,
+            }
+            for item in items
+        ]
+    )
+
+
+@router.get(
+    "/{person_id}/tags",
+    response_model=DataResponse[TagsOut],
+    summary="标签（人设 + 派生）",
+)
+async def list_tags(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """人设标签可编辑；派生标签只读，只做检索用（v3.8）。"""
+    items = await person_tag_service.list_tags(session, person_id)
+    derived = await person_service.derived_tags(session, person_id)
+    return ok(TagsOut(person_tags=[_tag_out(item) for item in items], derived_tags=derived))
+
+
+@router.post(
+    "/{person_id}/tags",
+    response_model=DataResponse[PersonTagOut],
+    status_code=status.HTTP_201_CREATED,
+    summary="新增人设标签",
+    dependencies=[Depends(require_csrf)],
+)
+async def create_tag(
+    person_id: int,
+    payload: TagCreate,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    item = await person_tag_service.create_tag(
+        session,
+        user.id,
+        person_id,
+        label=payload.label,
+        category=payload.category,
+        is_pinned=payload.is_pinned,
+    )
+    return ok(_tag_out(item))
+
+
+@router.patch(
+    "/{person_id}/tags/{tag_id}",
+    response_model=DataResponse[PersonTagOut],
+    summary="改标签 / 置顶",
+    dependencies=[Depends(require_csrf)],
+)
+async def update_tag(
+    person_id: int,
+    tag_id: int,
+    payload: TagUpdate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    item = await person_tag_service.update_tag(
+        session, person_id, tag_id, payload.model_dump(exclude_unset=True)
+    )
+    return ok(_tag_out(item))
+
+
+@router.delete(
+    "/{person_id}/tags/{tag_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="删人设标签",
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_tag(
+    person_id: int,
+    tag_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    await person_tag_service.delete_tag(session, person_id, tag_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

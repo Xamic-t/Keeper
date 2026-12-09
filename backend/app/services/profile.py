@@ -8,6 +8,7 @@
   ③ 综述不能每次读都算：用 summary_stale 标记，懒生成，失败就留着旧的
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.db import scoped_session
 from app.models.fact import Fact, Tag
 from app.models.person import Person
 from app.models.relationship import Relationship
@@ -157,6 +159,38 @@ async def rewrite_summary(session: AsyncSession, person_id: int) -> str:
     session.add(person)
     await session.commit()
     return summary
+
+
+async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task[None] | None:
+    """确认事实 / 新增往来之后**异步**重写综述（v3.8，`docs/50` D2）。
+
+    为什么要异步：重写要调一次模型，同步等会把确认接口拖到十几秒，
+    用户点「确认」的体感会从"秒回"变成"卡住"。
+    失败保留旧文案（`rewrite_summary` 内部已处理），只记一条日志。
+
+    返回 task 是给测试用的：单测可以 `await` 它，生产直接丢掉引用。
+    没有事件循环（脚本 / 同步上下文）时返回 None，不抛。
+    """
+    async def _run() -> None:
+        try:
+            async with scoped_session(user_id) as session:
+                person = await session.get(Person, person_id)
+                if person is None:
+                    return
+                # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
+                person.summary_stale = True
+                session.add(person)
+                await session.commit()
+                await rewrite_summary(session, person_id)
+        except Exception as exc:  # noqa: BLE001 — 后台任务不许把异常抛给没人接的地方
+            logger.warning(
+                "summary auto refresh failed person_id=%s error=%s", person_id, type(exc).__name__
+            )
+
+    try:
+        return asyncio.create_task(_run())
+    except RuntimeError:
+        return None
 
 
 async def refresh_weights(session: AsyncSession) -> int:

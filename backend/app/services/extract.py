@@ -39,7 +39,7 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v5"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -112,6 +112,8 @@ class ExtractionResult:
     # D-11：模型从截图里读到的「对方是谁」，候选里没命中时用来建新人
     detected_name: str | None = None
     detected_name_confidence: float | None = None
+    # v5（docs/50 D1）：投喂时先判哥姐/客户，默认客户；只用于**新建 pending 人**
+    detected_role: str = "customer"
     is_chat: bool = True
     segments: list[SegmentDraft] = field(default_factory=list)
     facts: list[FactDraft] = field(default_factory=list)
@@ -195,10 +197,13 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
 
     detected_name = raw.get("detected_name")
     detected_name = str(detected_name).strip()[:50] if detected_name else None
+    role = str(raw.get("detected_role") or "").strip().lower()
     result = ExtractionResult(
         person_id=person_id,
         detected_name=detected_name,
         detected_name_confidence=_as_float(raw.get("detected_name_confidence")) or None,
+        # 非法值一律落 customer：模型给别的词不等于换了个角色口径
+        detected_role="ge_jie" if role == "ge_jie" else "customer",
         is_chat=bool(raw.get("is_chat", True)),
     )
 
@@ -369,7 +374,7 @@ async def _resolve_or_create_person(
         session,
         user_id,
         nickname=name,
-        roles=["ge_jie"],
+        roles=[result.detected_role],
         status="pending",
         detected_name_confidence=result.detected_name_confidence,
     )
