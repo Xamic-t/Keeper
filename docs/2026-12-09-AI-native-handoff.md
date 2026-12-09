@@ -20,11 +20,13 @@
 | 架构版本 | `ARCHITECTURE` **v3.6**（新增 §23 决策落地约束） |
 | 数据库迁移 | head = **`0016`**（`0011` 待确认态 / `0012` todos 唯一约束 / `0013` 删 avatar_path / `0014` 审计表 / `0015` 新人+layer / `0016` 主体类型+自定义字段） |
 | 抽取 prompt | **`v4_extract.md`（当前）**；`v1/v2/v3` 保留可回滚；`PROMPT_VERSION="v4"` 在 `backend/app/services/extract.py` |
-| 其他 prompt | `v1_assistant.md` / `v1_reminder.md` / `v1_summary.md` |
-| 测试基线 | **pytest 587**（跑在独立库 `keeper_test`）· **vitest 58** · **e2e 10/10** · vue-tsc 干净 · 构建入口 **283.16 KB** |
+| 助理 prompt | **`v2_assistant.md`（当前，2026-12-09 第 1 轮新建）**；`v1` 保留可回滚；`PROMPT_VERSION="v2"` 在 `backend/app/services/conversation.py`；Harness 任务头在 `services/assistant_stream.py::_TASK_HEAD`（同步了方案类规范） |
+| 其他 prompt | `v1_reminder.md` / `v1_summary.md` |
+| 测试基线 | **pytest 588**（跑在独立库 `keeper_test`）· **vitest 75** · **e2e 10/10** · vue-tsc 干净 · 构建入口 **283.20 KB** |
+| 助理预算 | `assistant_max_tokens=4096` / `assistant_budget_s=45`（第 1 轮由 800 / 20 上调，见 `docs/51`） |
 | 服务 | 后端 `127.0.0.1:8000`（受管后台任务 `vvVVsB`）· 前端 `127.0.0.1:5173`（`xvEJyl`）；手机同 Wi-Fi `http://192.168.5.36:5173` |
 | 账号 | `Admin / adminadmin`（owner，真实数据）· `w13-verify / Verify-pass-123`（member，**含 11 张验收数据**：已确认「小赵」+39 条事实+1 个自定义字段）· `keeper-e2e`（e2e 专用，已 purge 业务数据） |
-| 未完成项 | `docs/50` 里的 24 条功能反馈（分 4 轮）；`A-8` 删 5 个测试账号；`D-34` 标签去重 |
+| 未完成项 | `docs/50` 里的 24 条功能反馈：**第 1 轮（A1–A4）已完成**（见 `docs/51`），剩第 2/3/4 轮；`A-8` 删 5 个测试账号；`D-34` 标签去重 |
 
 ---
 
@@ -148,6 +150,10 @@ docs/
 ## 5. 本轮要做什么：`docs/50` 的 24 条，分 4 轮
 
 > **优先级 = 下面顺序，不要跳轮**。每轮结束跑「验证四件套」并 push。
+
+> **进度**：第 1 轮（A1–A4）已于 2026-12-09 完成并验收，记录见 `docs/51`。**从第 2 轮开工。**
+> 特别注意 A1 暴露的那个坑：**流式气泡必须写响应式代理**（`messages.value[len-1]`），
+> 写 push 进去的原始对象不会触发重渲染——看起来就是「等答案生成完才出东西」。
 
 ### 第 1 轮 · 对话体验（约 1.5 天）
 
