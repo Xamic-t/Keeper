@@ -29,6 +29,9 @@ class TaskItemOut(BaseModel):
     # 提醒没推出去（没配通道 / 通道失败）时 true，界面标「未发送」并给原因
     unsent: bool = False
     unsent_reason: str | None = None
+    detail: str | None = None
+    remind_policy: str | None = None
+    remind_offsets: list[int] | None = None
 
 
 class PendingPreviewOut(BaseModel):
@@ -71,6 +74,9 @@ def _today_out(view: TodayView) -> TodayOut:
                 priority=item.priority,
                 unsent=item.unsent,
                 unsent_reason=item.unsent_reason,
+                detail=item.detail,
+                remind_policy=item.remind_policy,
+                remind_offsets=item.remind_offsets,
             )
             for item in view.tasks
         ],

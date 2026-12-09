@@ -30,6 +30,9 @@ class TodoOut(BaseModel):
     status: str
     done_at: datetime | None = None
     created_at: datetime
+    # v3.8（docs/50 E2/E3）
+    remind_policy: str = "once"
+    remind_offsets: list[int] = Field(default_factory=lambda: [0])
 
 
 class TodoCreateIn(BaseModel):
@@ -39,6 +42,8 @@ class TodoCreateIn(BaseModel):
     person_id: int | None = None
     source: Literal["template", "ai", "reminder", "manual"] = "manual"
     ai_reason: str | None = Field(default=None, max_length=2000)
+    remind_policy: Literal["none", "once", "daily", "weekly", "custom"] | None = None
+    remind_offsets: list[int] | None = Field(default=None, max_length=5)
 
 
 class TodoUpdateIn(BaseModel):
@@ -48,6 +53,28 @@ class TodoUpdateIn(BaseModel):
     person_id: int | None = None
     status: Literal["open", "done", "dropped"] | None = None
     ai_reason: str | None = Field(default=None, max_length=2000)
+    remind_policy: Literal["none", "once", "daily", "weekly", "custom"] | None = None
+    remind_offsets: list[int] | None = Field(default=None, max_length=5)
+
+
+class TodoReminderOut(BaseModel):
+    """一条提醒计划（v3.8）。`status` 只有 pending/sent/skipped。"""
+
+    id: int
+    remind_on: date
+    offset_days: int
+    status: str
+    sent_at: datetime | None = None
+
+
+def _reminder_out(item: Any) -> TodoReminderOut:
+    return TodoReminderOut(
+        id=item.id or 0,
+        remind_on=item.remind_on,
+        offset_days=item.offset_days,
+        status=item.status,
+        sent_at=item.sent_at,
+    )
 
 
 def _out(item: Any) -> TodoOut:
@@ -63,6 +90,8 @@ def _out(item: Any) -> TodoOut:
         status=item.status,
         done_at=item.done_at,
         created_at=item.created_at,
+        remind_policy=item.remind_policy,
+        remind_offsets=list(item.remind_offsets or []),
     )
 
 
@@ -104,6 +133,8 @@ async def create_todo(
         person_id=payload.person_id,
         source=payload.source,
         ai_reason=payload.ai_reason,
+        remind_policy=payload.remind_policy,
+        remind_offsets=payload.remind_offsets,
     )
     return ok(_out(item))
 
@@ -132,6 +163,20 @@ async def update_todo(
 
     item = await todo_service.update_todo(session, todo_id, payload.model_dump(exclude_unset=True))
     return ok(_out(item))
+
+
+@router.get(
+    "/{todo_id}/reminders",
+    response_model=DataResponse[list[TodoReminderOut]],
+    summary="这条待办的提醒计划",
+)
+async def list_todo_reminders(
+    todo_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """按日期升序。改策略 / 改截止日之后重算的结果也在这里看。"""
+    items = await todo_service.list_reminders(session, todo_id)
+    return ok([_reminder_out(item) for item in items])
 
 
 @router.delete(

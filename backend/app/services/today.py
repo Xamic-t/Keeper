@@ -28,7 +28,7 @@ from app.services import todo as todo_service
 logger = logging.getLogger(__name__)
 
 TASK_LIMIT = 20
-RECENT_LIMIT = 3
+RECENT_LIMIT = 10  # docs/50 B4：默认 10 条，界面固定高度滚动 + 「查看全部」
 TODO_WINDOW_DAYS = 3
 
 # 提醒档位权重：T-0 最急
@@ -51,6 +51,10 @@ class TaskItem:
     # 界面要标出来，否则用户以为"没提醒就不用做"，实际生日就在明天。
     unsent: bool = False
     unsent_reason: str | None = None
+    # v3.8：待办编辑抽屉要能直接带出备注与提醒策略，不额外打一次详情接口
+    detail: str | None = None
+    remind_policy: str | None = None
+    remind_offsets: list[int] | None = None
 
 
 @dataclass(slots=True)
@@ -126,6 +130,9 @@ async def collect_tasks(session: AsyncSession, today: date) -> list[TaskItem]:
                 due=todo.due_date,
                 # 无截止日的排最后
                 priority=6 if todo.due_date is None else 5,
+                detail=todo.detail,
+                remind_policy=todo.remind_policy,
+                remind_offsets=list(todo.remind_offsets or []),
             )
         )
 
