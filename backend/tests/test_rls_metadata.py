@@ -32,7 +32,7 @@ RLS_EXEMPT: dict[str, str] = {
 # 不是业务表：Alembic 自己的版本表，不参与隔离审计。
 NON_BUSINESS: frozenset[str] = frozenset({"alembic_version"})
 
-# 业务表**写死清单**（19 张 = 20 张模型表 - `users` 白名单）。
+# 业务表**写死清单**（20 张 = 21 张模型表 - `users` 白名单）。
 # 2026-12-09 增 `todo_templates` / `todo_reminders`（docs/50 B2/E2/E3，迁移 0017）。
 # 故意不从 SQLModel.metadata 派生：拿派生集合和自身比是恒真断言，
 # 新增一张表忘了开 RLS 也会照样通过（docs/40 M10）。
@@ -48,6 +48,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "facts",
         "ledger",
         "notification_channels",
+        "person_tags",
         "persons",
         "profile_fields",
         "raw_inputs",
@@ -156,9 +157,9 @@ def test_business_table_count_matches_architecture() -> None:
 
     2026-11-03 增 `chat_messages`；2026-11-04 增 `vector_chunks`（RAG 切片）；
     2026-11-05 增 `agent_runs`（运行审计，迁移 0009）；
-    2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）。
+    2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）与 `person_tags`（迁移 0018）。
     """
-    assert len(_business_tables()) == 19
+    assert len(_business_tables()) == 20
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 

@@ -10,7 +10,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -30,16 +30,13 @@ from app.services import rag
 logger = logging.getLogger(__name__)
 
 # 事实类别 → 标签 key（tags 表的 CHECK 白名单只有这 6 个）
+# v3.8（docs/50 C1/C2）：只从 structure / preference 派生。
+# situation（半衰期 60 天）/ mood（14 天）是**状态**不是共性，
+# 升格成标签会让「最近睡得晚」挂到人列表上误导用户——用户原话是
+# 「标签应该是共性，不是短期状态」。
 CATEGORY_TO_KEY = {
     "structure": "industry",
     "preference": "preference",
-    "situation": "situation",
-}
-
-# 半衰期短的事实派生出来的标签也要过期，否则"最近在装修"会挂一辈子
-TAG_TTL_DAYS = {
-    "situation": 60,
-    "mood": 14,
 }
 
 # 这些前缀在派生标签时剥掉，剩下的才像"标签值"
@@ -104,7 +101,8 @@ async def derive_tags(session: AsyncSession, fact: Fact, user_id: int) -> int:
     """按事实的 category 派生标签。重复的忽略，抽不出值就跳过。"""
     key = CATEGORY_TO_KEY.get(fact.category)
     if key is None:
-        # permanent / taboo / mood 不建标签：生日进关系表，禁忌单独存，情绪不值得沉淀
+        # permanent / taboo / situation / mood 不建标签：
+        # 生日进关系表，禁忌单独存，短期状态与情绪不值得沉淀
         return 0
 
     value = _tag_value(fact.content)
@@ -117,9 +115,8 @@ async def derive_tags(session: AsyncSession, fact: Fact, user_id: int) -> int:
     ):
         key = "family"
 
+    # 剩下的两类半衰期都够长（structure 365 / preference 180），不需要过期时间
     expires_at = None
-    if fact.category in TAG_TTL_DAYS:
-        expires_at = datetime.now(UTC) + timedelta(days=TAG_TTL_DAYS[fact.category])
 
     await session.execute(
         insert(Tag)
@@ -177,6 +174,9 @@ async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> Con
         await rag.index_fact(session, fact)
     except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮确认
         logger.warning("index fact failed fact_id=%s error=%s", fact_id, type(exc).__name__)
+
+    # D2（docs/50）：确认事实后异步重写综述，不再等用户手动点「重写」
+    await profile_service.schedule_summary_refresh(user_id, fact.person_id)
 
     return ConfirmResult(
         fact_id=fact_id,

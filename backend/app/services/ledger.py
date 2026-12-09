@@ -21,6 +21,7 @@ from app.models.event import Event
 from app.models.ledger import Ledger
 from app.models.person import Person
 from app.models.relationship import Relationship
+from app.services import profile as profile_service
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,8 @@ async def create_ledger(
     await recalc_totals(session, person_id)
     await sync_due_event(session, ledger)
     await session.commit()
+    # D2（docs/50）：新增往来后异步重写综述
+    await profile_service.schedule_summary_refresh(user_id, person_id)
     return ledger
 
 

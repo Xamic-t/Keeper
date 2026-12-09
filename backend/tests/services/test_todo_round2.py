@@ -86,11 +86,13 @@ def test_offsets_are_deduplicated() -> None:
 
 
 def test_normalize_rejects_out_of_range() -> None:
-    with pytest.raises(Exception):
+    from app.core.errors import AppError
+
+    with pytest.raises(AppError):
         todo_service.normalize_remind("once", [0, 99])
-    with pytest.raises(Exception):
+    with pytest.raises(AppError):
         todo_service.normalize_remind("every-hour", [0])
-    with pytest.raises(Exception):
+    with pytest.raises(AppError):
         todo_service.normalize_remind("once", [0, 1, 2, 3, 4, 5])
 
 

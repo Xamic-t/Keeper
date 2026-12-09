@@ -11,7 +11,7 @@
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from pathlib import Path
 from typing import Any
@@ -25,8 +25,10 @@ from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
+from app.models.person_tag import PersonTag
 from app.models.relationship import Relationship
 from app.models.todo import Todo
+from app.services import person_tag as person_tag_service
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,8 @@ class PersonDetailData:
     relationship: Relationship
     tags: list[str]
     counts: dict[str, int]
+    # v3.8：人设标签（人工维护），档案页要能增删改 / 置顶
+    person_tags: list[PersonTag] = field(default_factory=list)
 
 
 def _escape_like(keyword: str) -> str:
@@ -78,21 +82,77 @@ def _escape_like(keyword: str) -> str:
 
 
 async def _tags_of(session: AsyncSession, person_ids: list[int]) -> dict[int, list[str]]:
-    """批量取标签（一次查询，不循环查）。过期标签不返回。"""
+    """列表页的标签（v3.8，`docs/50` C1）：人设标签在前（置顶优先），
+    再补**最多 2 个** preference 派生标签。
+
+    为什么不再直接用派生标签：派生出来的是「最近睡得晚」这类短期状态，
+    挂在人列表上会被用户当成画像。用户原话：「列表上挂的标签是最近记的事实，不对」。
+    """
     if not person_ids:
         return {}
 
-    now = datetime.now(UTC)
-    stmt = (
-        select(Tag.person_id, Tag.value)
-        .where(Tag.person_id.in_(person_ids))
-        .where(or_(Tag.expires_at.is_(None), Tag.expires_at > now))
-        .order_by(Tag.created_at)
-    )
     grouped: dict[int, list[str]] = {}
-    for person_id, value in (await session.execute(stmt)).all():
+    persona = await person_tag_service.tags_of_many(session, person_ids)
+    for person_id, rows in persona.items():
+        grouped[person_id] = [row.label for row in rows]
+
+    now = datetime.now(UTC)
+    derived = (
+        await session.execute(
+            select(Tag.person_id, Tag.value)
+            .where(
+                Tag.person_id.in_(person_ids),
+                Tag.key == "preference",
+                or_(Tag.expires_at.is_(None), Tag.expires_at > now),
+            )
+            .order_by(Tag.person_id, Tag.created_at.desc())
+        )
+    ).all()
+    counts: dict[int, int] = {}
+    for person_id, value in derived:
+        if counts.get(person_id, 0) >= 2:
+            continue
+        counts[person_id] = counts.get(person_id, 0) + 1
         grouped.setdefault(person_id, []).append(value)
     return grouped
+
+
+async def events_of(session: AsyncSession, person_id: int, *, limit: int = 200) -> list[Event]:
+    """这个人的全部事件，按发生日倒序（v3.8，`docs/50` D9：档案页要能看全、能滚）。
+
+    只返回 `confirmed`：待确认的事件（抽取产物）不该出现在档案时间线里（D-16 红线）。
+    """
+    return list(
+        (
+            await session.execute(
+                select(Event)
+                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .order_by(Event.occurs_on.desc(), Event.id.desc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def derived_tags(session: AsyncSession, person_id: int) -> list[str]:
+    """这个人的**事实派生标签**（只读，只做检索）。过期的不返回。
+
+    v3.8 起 `derive_tags` 只从 structure / preference 派生，短期状态不再是标签。
+    """
+    now = datetime.now(UTC)
+    rows = (
+        await session.execute(
+            select(Tag.value)
+            .where(
+                Tag.person_id == person_id,
+                or_(Tag.expires_at.is_(None), Tag.expires_at > now),
+            )
+            .order_by(Tag.created_at)
+        )
+    ).scalars().all()
+    return list(rows)
 
 
 async def _relationship_of(session: AsyncSession, person_id: int) -> Relationship:
@@ -201,6 +261,7 @@ async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDeta
         relationship=relationship,
         tags=tag_map.get(person_id, []),
         counts=counts,
+        person_tags=await person_tag_service.list_tags(session, person_id),
     )
 
 
