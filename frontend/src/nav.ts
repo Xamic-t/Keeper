@@ -24,6 +24,7 @@ export const BUSINESS_NAV: NavItem[] = [
   { name: 'assistant', label: '对话', icon: '✦' },
   { name: 'today', label: '今日', icon: '◎' },
   { name: 'persons', label: '人', icon: '☺' },
+  { name: 'calendar', label: '日历', icon: '▦' },
   { name: 'todos', label: '待办', icon: '☑' },
 ]
 
@@ -35,7 +36,6 @@ export const SECONDARY_ROUTES: Record<string, string> = {
   settings: '左下角账号区「设置」',
   person: '「人」列表点进详情',
   admin: '左下角账号区「管理后台」（仅 owner）',
-  calendar: '今日页「看日历」/ 人详情里的日期',
   // 投喂不再占 tab：手机底部中间的「＋」，桌面右上角的「＋ 投喂」
   ingest: '手机底部「＋」/ 桌面右上角「＋ 投喂」',
   // 「确认」是流程态，不是常驻导航：收进今日页的待确认区块
