@@ -32,7 +32,7 @@ export async function run({ page, config, shot }) {
   expect(head.includes('core（manual）'), '不该出现英文枚举').toBe(false)
 
   // ① 改昵称 → 刷新还在
-  await page.getByRole('button', { name: '编辑' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
   const nicknameInput = page.getByLabel('称呼')
   await nicknameInput.waitFor({ timeout: 5000 })
   await nicknameInput.fill(RENAMED)
@@ -44,7 +44,7 @@ export async function run({ page, config, shot }) {
   await shot('renamed')
 
   // 改回去，别把种子数据搞脏
-  await page.getByRole('button', { name: '编辑' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
   await page.getByLabel('称呼').waitFor({ timeout: 5000 })
   await page.getByLabel('称呼').fill(ORIGINAL)
   await page.getByTestId('info-save').click()
