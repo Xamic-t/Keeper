@@ -55,6 +55,29 @@ export interface PersonTagOut {
   created_at: string
 }
 
+/** 关系温度与需求感知落点（v3.9，ARCHITECTURE §23.12） */
+export interface TemperatureFactor {
+  label: string
+  raw: number
+  normalized: number
+  weight: number
+}
+
+export interface TemperatureOut {
+  score: number | null
+  insufficient: boolean
+  trend: number | null
+  direction: 'up' | 'down' | 'flat' | 'unknown'
+  scenario: boolean
+  quadrant: 'act' | 'hold' | 'maintain' | 'care' | 'unknown'
+  quadrant_label: string
+  declining_factors: number
+  alert_allowed: boolean
+  factors: Record<string, TemperatureFactor>
+  history: { day: string; score: number | null; trend: number | null }[]
+  computed_at: string | null
+}
+
 /** 档案页事件区用（v3.8，D9 全量滚动） */
 export interface PersonEventOut {
   id: number

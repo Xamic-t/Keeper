@@ -18,6 +18,7 @@ from app.core.clock import local_today
 from app.db import SessionLocal, scoped_session
 from app.models.user import User
 from app.services import profile, reminder
+from app.services import temperature as temperature_service
 from app.services import todo as todo_service
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,8 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
                 todo_sent, todo_pending = await todo_service.send_due_reminders(
                     session, reference
                 )
+                # v3.9（ARCHITECTURE §23.12）：每天给每个人算一条温度快照（同日重跑是覆盖）
+                await temperature_service.snapshot_all(session, user_id, reference)
         except Exception as exc:  # noqa: BLE001 - 定时任务必须隔离单用户故障
             # 只记异常类型：异常字符串可能带 SQL 参数（隐私红线 §14.3）
             logger.exception("daily failed for user=%s error=%s", user_id, type(exc).__name__)
