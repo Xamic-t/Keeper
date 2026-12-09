@@ -11,17 +11,38 @@ from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings as app_settings
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.models.notification import NotificationChannel
+from app.services import conversation as conversation_service
+from app.services import extract as extract_service
 from app.services import settings as settings_service
 
 router = APIRouter(tags=["settings"])
 
 
+class PromptVersionsOut(BaseModel):
+    """当前生效的 prompt 版本（v3.8 · docs/50 D3）：只读展示，不开放编辑。"""
+
+    extract: str
+    assistant: str
+    reminder: str
+    summary: str
+
+
+class ModelsOut(BaseModel):
+    """当前模型（只给名字，不给 key）。设置页「助理」分组只读展示。"""
+
+    vision: str
+    fallback: str
+
+
 class SettingsOut(BaseModel):
     keep_original_images: bool
     channels: list["ChannelOut"]
+    prompt_versions: PromptVersionsOut
+    models: ModelsOut
 
 
 class SettingsIn(BaseModel):
@@ -50,6 +71,24 @@ class TestResultOut(BaseModel):
     channel: str
 
 
+def _settings_out(keep_images: bool, channels: list[NotificationChannel]) -> SettingsOut:
+    """GET 与 PATCH 共用同一个响应构造：少写一处就不会漏字段（v3.8 加过 prompt 版本）。"""
+    return SettingsOut(
+        keep_original_images=keep_images,
+        channels=[_channel_out(item) for item in channels],
+        prompt_versions=PromptVersionsOut(
+            extract=extract_service.PROMPT_VERSION,
+            assistant=conversation_service.PROMPT_VERSION,
+            reminder="v1",
+            summary="v1",
+        ),
+        models=ModelsOut(
+            vision=app_settings.vision_model,
+            fallback=app_settings.fallback_model,
+        ),
+    )
+
+
 def _channel_out(channel: NotificationChannel) -> ChannelOut:
     return ChannelOut(
         id=channel.id or 0,
@@ -68,12 +107,7 @@ async def get_settings(
 ) -> dict[str, Any]:
     """返回用户设置与已配置的推送通道。"""
     keep_images, channels = await settings_service.load(session, user.id)
-    return ok(
-        SettingsOut(
-            keep_original_images=keep_images,
-            channels=[_channel_out(item) for item in channels],
-        )
-    )
+    return ok(_settings_out(keep_images, channels))
 
 
 @router.patch(
@@ -91,12 +125,7 @@ async def update_settings(
     keep_images, channels = await settings_service.update_keep_images(
         session, user.id, payload.keep_original_images
     )
-    return ok(
-        SettingsOut(
-            keep_original_images=keep_images,
-            channels=[_channel_out(item) for item in channels],
-        )
-    )
+    return ok(_settings_out(keep_images, channels))
 
 
 @router.get(
