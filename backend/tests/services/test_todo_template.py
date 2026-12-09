@@ -37,7 +37,7 @@ async def test_concurrent_ensure_creates_one_batch(single_user: Account) -> None
     # 两个请求同时进来，模拟"今日页被并行打开"
     first, second = await asyncio.gather(ensure(), ensure())
 
-    expected = len(todo_service.DAILY_TEMPLATE)
+    expected = len(todo_service.DEFAULT_TEMPLATES)
     # 一个负责插入，另一个看到已存在返回 0
     assert first + second == expected
     assert await _count_template(single_user.id, day) == expected
@@ -48,9 +48,9 @@ async def test_ensure_is_idempotent_when_called_twice(single_user: Account) -> N
 
     async with rls_session(single_user.id) as session:
         created = await todo_service.ensure_daily_template(session, single_user.id, day)
-    assert created == len(todo_service.DAILY_TEMPLATE)
+    assert created == len(todo_service.DEFAULT_TEMPLATES)
 
     async with rls_session(single_user.id) as session:
         again = await todo_service.ensure_daily_template(session, single_user.id, day)
     assert again == 0
-    assert await _count_template(single_user.id, day) == len(todo_service.DAILY_TEMPLATE)
+    assert await _count_template(single_user.id, day) == len(todo_service.DEFAULT_TEMPLATES)

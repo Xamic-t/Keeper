@@ -13,7 +13,7 @@ import {
 } from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { SettingsOut } from '@/api/types'
+import type { SettingsOut, TodoTemplateOut } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import { inputTestId } from '@/lib/testid'
 import { demoEnabled, disableDemo } from '@/demo/flag'
@@ -47,6 +47,49 @@ async function guard<T>(action: () => Promise<T>, fallback: string): Promise<T |
 async function load() {
   const data = await guard(() => api.get<SettingsOut>('/settings'), '设置没取到，刷新试试')
   if (data) settings.value = data
+}
+
+// ── 每日待办模板（docs/50 B2）─────────────────────────────
+// 原来是硬编码 3 条，现在存表：能改、能停用。停用不删除，
+// 所以「全关掉」之后不会再被种回默认 3 条。
+const templates = ref<TodoTemplateOut[]>([])
+const newTemplateTitle = ref('')
+
+async function loadTemplates() {
+  const items = await guard(
+    () => api.get<TodoTemplateOut[]>('/todo-templates'),
+    '模板没取到',
+  )
+  if (items) templates.value = items
+}
+
+async function addTemplate() {
+  const title = newTemplateTitle.value.trim()
+  if (!title) {
+    error.value = '模板标题不能空着'
+    return
+  }
+  const created = await guard(
+    () => api.post('/todo-templates', { title }),
+    '模板没加上',
+  )
+  if (created === null) return
+  newTemplateTitle.value = ''
+  await loadTemplates()
+}
+
+async function setTemplateActive(item: TodoTemplateOut, value: boolean) {
+  const done = await guard(
+    () => api.patch(`/todo-templates/${item.id}`, { is_active: value }),
+    '没改成功',
+  )
+  if (done !== null) await loadTemplates()
+}
+
+/** DELETE 是停用不是真删（后端语义），按钮文案写「停用」免得用户以为没了。 */
+async function deactivateTemplate(id: number) {
+  const done = await guard(() => api.delete(`/todo-templates/${id}`), '停用失败')
+  if (done !== null) await loadTemplates()
 }
 
 async function toggleKeepOriginal(value: boolean) {
@@ -143,7 +186,10 @@ async function changePassword() {
   message.value = '密码已修改，下次登录用新密码'
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadTemplates()
+})
 
 // NSwitch 是受控组件：读 settings、把切换直接转发给原来的 PATCH 函数，
 // 保证「每次切换即保存」与服务端回填的时机都不变。
@@ -179,6 +225,51 @@ const keepOriginal = computed({
         </span>
         <NSwitch v-model:value="keepOriginal" aria-label="保留聊天原图" />
       </label>
+    </NCard>
+
+    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+      <h2 class="mb-1 text-sm font-medium">每日待办模板</h2>
+      <p class="mb-3 text-xs text-ink-soft">
+        每天自动加到「今日」清单里的固定动作。关掉就不再生成；停用不会删除，改天可以再打开。
+      </p>
+
+      <div v-if="templates.length" class="mb-3 space-y-2">
+        <div
+          v-for="item in templates"
+          :key="item.id"
+          class="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
+        >
+          <span :class="item.is_active ? '' : 'text-ink-soft line-through'">{{ item.title }}</span>
+          <span class="flex items-center gap-3">
+            <NSwitch
+              :value="item.is_active"
+              size="small"
+              :aria-label="`启用模板：${item.title}`"
+              @update:value="setTemplateActive(item, $event)"
+            />
+            <NButton
+              v-if="item.is_active"
+              quaternary
+              size="tiny"
+              class="text-ink-soft"
+              @click="deactivateTemplate(item.id)"
+            >
+              停用
+            </NButton>
+          </span>
+        </div>
+      </div>
+
+      <div class="flex gap-2">
+        <NInput
+          v-model:value="newTemplateTitle"
+          placeholder="加一条每天固定要做的事"
+          :input-props="inputTestId('template-title')"
+          maxlength="200"
+          @keydown.enter="addTemplate"
+        />
+        <NButton data-testid="template-add" @click="addTemplate">添加</NButton>
+      </div>
     </NCard>
 
     <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">

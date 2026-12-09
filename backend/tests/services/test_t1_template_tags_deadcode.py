@@ -76,8 +76,8 @@ async def test_concurrent_template_creation_inserts_once(single_user: Account) -
             .scalars()
             .all()
         )
-    assert len(rows) == len(todo_service.DAILY_TEMPLATE), (
-        f"同一天的模板任务应该只有 {len(todo_service.DAILY_TEMPLATE)} 条，实际 {len(rows)} 条"
+    assert len(rows) == len(todo_service.DEFAULT_TEMPLATES), (
+        f"同一天的模板任务应该只有 {len(todo_service.DEFAULT_TEMPLATES)} 条，实际 {len(rows)} 条"
     )
 
 
@@ -100,7 +100,7 @@ async def test_stale_template_is_dropped_without_breaking_today(single_user: Acc
 
     async with rls_session(single_user.id) as session:
         created = await todo_service.ensure_daily_template(session, single_user.id, today)
-    assert created == len(todo_service.DAILY_TEMPLATE)
+    assert created == len(todo_service.DEFAULT_TEMPLATES)
 
     async with rls_session(single_user.id) as session:
         stale = (
