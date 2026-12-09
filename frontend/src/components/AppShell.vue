@@ -74,8 +74,20 @@ async function signOut() {
     </header>
 
     <main class="px-4 pt-4 pb-24 lg:ml-56 lg:px-10 lg:pt-10 lg:pb-16">
-      <slot />
+      <!-- D-31 版式规范：内容有最大宽度，宽屏不再把正文拉满整屏 -->
+      <div class="mx-auto w-full max-w-[1040px]">
+        <slot />
+      </div>
     </main>
+
+    <!-- 投喂不再占 tab：手机中间一个「＋」（D-31） -->
+    <RouterLink
+      :to="{ name: 'ingest' }"
+      class="fixed bottom-16 left-1/2 z-10 flex h-12 w-12 -translate-x-1/2 items-center justify-center rounded-full bg-accent text-xl text-white shadow-lg lg:hidden"
+      aria-label="投喂"
+    >
+      ＋
+    </RouterLink>
 
     <!-- 手机：底部 tab -->
     <nav class="fixed inset-x-0 bottom-0 z-10 flex border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">

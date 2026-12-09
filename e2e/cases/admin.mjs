@@ -24,7 +24,7 @@ export async function run({ page, config, shot }) {
   const url = new URL(page.url())
   expect(url.pathname, 'member 访问 /admin 应被送回首页').toBe('/')
   const after = await page.locator('body').innerText()
-  expect(after.includes('今日'), '回到的是业务首页').toBe(true)
+  expect(after.includes('对话'), '回到的是业务首页（D-26 起首页是对话）').toBe(true)
 
   await shot('page')
 }

@@ -432,12 +432,47 @@ function onKeydown(event: KeyboardEvent) {
 
 const actionView = (action: AssistantAction) => describeAction(action)
 
+/** 撤销只做「已建出来的东西」，而且只覆盖有稳定 DELETE 接口的两类（D-26 轻量审批）。 */
+const UNDO_PATHS: Record<string, string> = {
+  create_todo: '/todos',
+  create_event: '/events',
+}
+
+const undoingKey = ref<string | null>(null)
+const undoState = ref<Record<string, string>>({})
+const actionKey = (action: AssistantAction) => `${action.type}:${action.ref_id ?? 0}`
+
+function canUndo(action: AssistantAction): boolean {
+  return (
+    action.ok &&
+    action.ref_id !== null &&
+    Object.prototype.hasOwnProperty.call(UNDO_PATHS, action.type) &&
+    !undoState.value[actionKey(action)]
+  )
+}
+
+async function undoAction(action: AssistantAction) {
+  const key = actionKey(action)
+  undoingKey.value = key
+  try {
+    await api.delete(`${UNDO_PATHS[action.type]}/${action.ref_id}`)
+    undoState.value = { ...undoState.value, [key]: '已撤销' }
+  } catch (err) {
+    undoState.value = {
+      ...undoState.value,
+      [key]: err instanceof Error ? err.message : '撤销失败',
+    }
+  } finally {
+    undoingKey.value = null
+  }
+}
+
 onMounted(loadHistory)
 </script>
 
 <template>
   <div class="flex h-[calc(100vh-8rem)] flex-col lg:h-[calc(100vh-10rem)]">
-    <PageHeader title="助理" subtitle="说一句话就能记事、建待办、查人。图片也可以直接发。" />
+    <PageHeader title="对话" subtitle="说一句话就能记事、建待办、查人；图片也可以直接发。" />
 
     <div class="flex items-center justify-between pb-2 text-xs text-ink-soft">
       <span v-if="loading" class="flex items-center gap-1">
@@ -549,24 +584,40 @@ onMounted(loadHistory)
               </ul>
             </details>
 
-            <!-- 原生路径（降级/历史）的动作条 -->
-            <div v-if="bubble.actions.length" class="space-y-1">
+            <!-- 动作卡片（D-26）：不只是文字，能行动 -->
+            <div v-if="bubble.actions.length" class="space-y-2">
               <div
                 v-for="(action, index) in bubble.actions"
                 :key="index"
-                class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg-alt/60 px-2.5 py-1.5 text-xs"
+                class="rounded-xl border border-border bg-surface/70 px-3 py-2 text-xs"
               >
-                <span :class="action.ok ? 'text-accent' : 'text-ink-soft'">
-                  {{ actionView(action).icon }} {{ action.summary }}
-                </span>
-                <RouterLink
-                  v-if="actionView(action).link"
-                  :to="actionView(action).link!.to"
-                  class="text-accent hover:underline"
-                >
-                  {{ actionView(action).link!.label }}
-                </RouterLink>
-                <span v-else-if="!action.ok" class="text-ink-soft">{{ failureText(action) }}</span>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm" :class="action.ok ? 'text-accent' : 'text-ink-soft'">
+                    {{ actionView(action).icon }}
+                  </span>
+                  <span class="font-medium">{{ action.summary }}</span>
+                  <span v-if="!action.ok" class="text-ink-soft">{{ failureText(action) }}</span>
+                </div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-3">
+                  <RouterLink
+                    v-if="actionView(action).link"
+                    :to="actionView(action).link!.to"
+                    class="text-accent hover:underline"
+                  >
+                    {{ actionView(action).link!.label }}
+                  </RouterLink>
+                  <button
+                    v-if="canUndo(action)"
+                    class="text-ink-soft underline-offset-2 hover:text-ink hover:underline disabled:opacity-50"
+                    :disabled="undoingKey !== null"
+                    @click="undoAction(action)"
+                  >
+                    撤销
+                  </button>
+                  <span v-if="undoState[actionKey(action)]" class="text-ink-soft">
+                    {{ undoState[actionKey(action)] }}
+                  </span>
+                </div>
               </div>
             </div>
           </div>

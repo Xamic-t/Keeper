@@ -13,12 +13,16 @@ export async function run({ page, config, shot }) {
 
   await page.goto(`${config.baseURL}/login?demo=1`, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: /离线演示/ }).click()
+  // 演示入口直接进 /today（预录数据最完整的一屏）；首页在 D-26 之后是对话
   await page.waitForURL(
-    (url) => url.pathname === '/' && url.searchParams.get('demo') === '1',
+    (url) => url.pathname === '/today' && url.searchParams.get('demo') === '1',
     { timeout: 10_000 },
   )
   await page.waitForTimeout(500)
 
+  // D-26：首页是对话；今日清单在 /today
+  await page.goto(`${config.baseURL}/today?demo=1`, { waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(400)
   const today = await page.locator('body').innerText()
   expect(today, '今日页应有演示任务').toContain('王姐生日')
   await shot('today')
