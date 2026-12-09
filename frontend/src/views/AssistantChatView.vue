@@ -164,7 +164,10 @@ async function deliverWithImage(bubble: Bubble) {
   if (bubble.content) body.append('text', bubble.content)
   if (bubble.file) body.append('image', bubble.file)
 
-  const turn = await api.post<AssistantTurn>('/conversation/messages', body)
+  // 带图的一轮要走视觉模型，默认 30 秒会被中途掐断（和 D-33 同一类问题）
+  const turn = await api.post<AssistantTurn>('/conversation/messages', body, {
+    timeoutMs: 120_000,
+  })
   bubble.status = 'ok'
   bubble.serverId = turn.user_message_id ?? bubble.serverId
   messages.value.push({

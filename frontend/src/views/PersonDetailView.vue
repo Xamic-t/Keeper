@@ -404,7 +404,8 @@ async function rewriteSummary() {
   rewriting.value = true
   message.value = ''
   try {
-    await api.post(`/persons/${personId}/summary/rewrite`)
+    // 重写综述要调模型，30 秒不够
+    await api.post(`/persons/${personId}/summary/rewrite`, undefined, { timeoutMs: 90_000 })
     message.value = '综述已重新生成'
     await load()
   } catch (err) {
@@ -417,7 +418,10 @@ async function rewriteSummary() {
 /** 导出成 JSON 下载。手机上也能存到「文件」里。 */
 async function exportJson() {
   try {
-    const data = await api.get<Record<string, unknown>>(`/persons/${personId}/export`)
+    const data = await api.get<Record<string, unknown>>(`/persons/${personId}/export`, undefined, {
+      // 导出要跨表取数并组装，大账号会超过 30 秒
+      timeoutMs: 120_000,
+    })
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')

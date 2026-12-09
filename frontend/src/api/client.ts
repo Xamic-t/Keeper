@@ -179,8 +179,10 @@ async function request<T>(
 }
 
 export const api = {
-  get: <T>(path: string, query?: Record<string, unknown>) => request<T>(path, { query }),
-  post: <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body }),
+  get: <T>(path: string, query?: Record<string, unknown>, options?: { timeoutMs?: number }) =>
+    request<T>(path, { query, timeoutMs: options?.timeoutMs }),
+  post: <T>(path: string, body?: unknown, options?: { timeoutMs?: number }) =>
+    request<T>(path, { method: 'POST', body, timeoutMs: options?.timeoutMs }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   raw: <T>(path: string) => request<T>(path, { raw: true }),
