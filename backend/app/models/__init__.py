@@ -16,6 +16,7 @@ from app.models.person import Person
 from app.models.person_tag import PersonTag
 from app.models.profile_field import ProfileField
 from app.models.relationship import Relationship
+from app.models.temperature import TemperatureSnapshot
 from app.models.todo import Todo
 from app.models.todo_reminder import TodoReminder
 from app.models.todo_template import TodoTemplate
@@ -37,6 +38,7 @@ __all__ = [
     "ProfileField",
     "RawInput",
     "Relationship",
+    "TemperatureSnapshot",
     "Reminder",
     "Tag",
     "Todo",

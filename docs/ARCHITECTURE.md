@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.8 · 2026-12-09（`docs/50` 第 2/3 轮落地：待办模板表化 + 提醒策略（§23.10）、标签分两类 + 角色两级（§23.11）；新增表 `todo_templates` / `todo_reminders` / `person_tags`，`todos` 加 `remind_policy` / `remind_offsets`）
+> 版本：v3.9 · 2026-12-09（新增 **§23.12 关系温度与需求感知**：五维加权口径以 `docs/03` §5.4 为准、新表 `temperature_snapshots`、2×2 落点**第一阶段只读**、误报控制四条；顺带修 `docs/06` / `docs/29` 的口径漂移）
 
 ---
 
@@ -1701,6 +1701,23 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive UI 三条坑
 （`v-model:value`、`:input-props` 走 `inputTestId()`、换实现层必须真跑 e2e）。
 
+### 23.12 关系温度与需求感知（v3.9，`docs/02` 模块五 / `docs/03` §5.4）
+
+> 毕设题目里的「需求感知」在 v3.9 之前**一行代码都没有**。本节是它的落地约束。
+> 口径**不在这里重新设计**，以 `docs/03` §5.4 的五维因子表 + 公式 + 误报控制为准。
+
+| 规则 | 说明 |
+|---|---|
+| **五维加权，不让模型打分** | `recency` 30% / `frequency` 25% / `quality` 20% / `value` 15% / `initiative` 10%；`temp = 100 × Σ(权重 × 因子)`，每个因子归一到 0–1。**可复现、可解释、可答辩**——温度不是 AI 说的，是算出来的 |
+| **频率必须相对自己的基线** | `frequency = 近 30 天互动次数 ÷ 历史月均`（历史月均按该人第一条材料到现在算，最少 1 个月）。用绝对值会把所有人都判成冷的 |
+| **"互动"的定义（唯一口径）** | 一次互动 = 一条挂到这个人的 `raw_inputs`（一张截图 / 一句话）；轮次 = 该材料的 `chat_segments` 条数；"他主动" = 该材料第一条 segment 的 `speaker='other'`；金额 = `ledger`（`status='confirmed'`） |
+| **冷启动不评分** | 互动 < 2 次 → `score = null`，界面显示「数据不足」，**不许给一个编出来的分** |
+| **快照幂等** | `temperature_snapshots` 加 `day date` + `UNIQUE (person_id, day)`；调度器重跑当天不会多出一条 |
+| **趋势** | `temp_trend = 本次分 − 上一次快照分`；`≥ +5` 升、`≤ −5` 降、其余为「平」 |
+| **2×2 落点（`docs/01` §6.2）** | 升×有场景 = 该出手；**降×有场景 = 别打扰，先记着**；升×无场景 = 正常维护；降×无场景 = 去关心一句。场景信号 = 近 60 天内 `category='situation'` 的已确认事实 ≥ 1 条 |
+| **第一阶段只读** | 温度与落点**只展示，不改提醒行为**；把 2×2 接进提醒（尤其"别打扰"）要等用户看过实际效果再定 |
+| **误报控制（`docs/03` 硬要求）** | ① 至少三个因子同降才允许提示"降温"；② 措辞留余地（"可能""也许只是忙"）；③ **温度只用于排序和提示，不用于自动发消息**；④ 下降超过 20 分才允许推送 |
+
 ### 23.9 死代码与启动校验
 
 | 项 | 约束 | 决策 |
@@ -1739,6 +1756,7 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-09 | v3.9 | **关系温度与需求感知落地（第一阶段只读）**：① 新增 **§23.12**——五维加权（recency 30 / frequency 25 / quality 20 / value 15 / initiative 10）、「互动」的唯一口径、冷启动不评分、快照幂等（`UNIQUE (person_id, day)`）、趋势阈值 ±5、2×2 落点定义、误报控制四条；② **新表 `temperature_snapshots`**（RLS + FORCE + 授权）；③ `relationships.temp_score/temp_trend/temp_updated_at` 从预留转为**实际写入**；④ 温度与落点**只展示不改提醒行为**，接进提醒等用户看过再定。**接口前缀、认证、部署拓扑未变**。 |
 | 2026-12-09 | v3.8 | **`docs/50` 第 2/3 轮落地**：① 新增 **§23.10**——待办模板表化（`todo_templates`，停用不删除）、提醒策略（`todos.remind_policy` / `remind_offsets`）+ 计划表 `todo_reminders`（`UNIQUE (user_id, todo_id, remind_on)` 保幂等）、`/todos` 降级为引导页；② 新增 **§23.11**——标签分两类（`person_tags` 人设标签 vs `tags` 事实派生）、派生只允许 `structure/preference`、角色两级（`subject_type` × `roles`，允许自定义）+ 抽取 prompt `v5` 判哥姐/客户、综述异步自动更新。**新增表 3 张**（`todo_templates` / `todo_reminders` / `person_tags`），`todos` 加 2 列；**部署拓扑、认证、接口前缀一律未变**。 |
 | 2026-12-09 | v3.7 | **`docs/50` 第 1 轮（对话体验）落地**：① §7.6.1 新增前端依赖 **`markdown-it` 15.x**（只给助理气泡渲染 Markdown）+ 三条安全落地约束（`html:false` / 外链 `noopener noreferrer nofollow` / 唯一出口 `lib/markdown.ts`）；② §23.8「过程默认折叠」改为**流式时步骤条实时展开、结束后折叠成「查了 N 个工具 · X 秒」**（SSE 契约与 `callId` 配对不变）；③ 助理回答上限 `assistant_max_tokens` 默认 **800 → 4096**、整轮预算 **20 → 45 秒**（原值是按"只记事不写长文"设的，实测建议类回答会被截断；两者必须同时调，只调上限会大面积触发超时兜底），`final` 事件新增 `truncated` 口径；④ 助理 prompt 新增 `v2_assistant.md`（方案类回答规范），`PROMPT_VERSION` v1 → **v2**。**表结构、部署拓扑、接口路径、认证一律未变**；新增前端依赖仅 1 个。 |
 | 2026-12-08 | v3.6 | **用户批量拍板落地（`docs/29` C-9）**：① 新增 **§23**——抽取产物一律待确认态（P0 红线，D-16）、推送与外部出口（D-15/D-19/D-20）、列表上限（D-21）、事务与幂等（D-17/D-18/D-23）、隐私与审计（D-25/D-8/D-6）、数据模型变更（D-1/D-27/D-28/D-29）、抽取行为变更（D-11）、前端「对话即入口」IA（D-26/D-31）、死代码与启动校验（D-2/D-3）；② §8.11 新增硬规则 6「测试库与开发库必须隔离」（D-9，独立 `keeper_test`）；③ §15.2 补「RLS 登记实现只有一处、调用点可有多处」（D-22，`db.scoped_session(user_id)`）；④ §22 变更纪律新增三行（改表结构 / 改测试库拓扑 / 改前端信息架构）。**部署拓扑**：仅 Dockerfile CMD 增加 `--proxy-headers --forwarded-allow-ips="*"`；**新增表**：`admin_audit_logs`、`profile_fields`（阶段 G）；**删除字段**：`persons.avatar_path`。 |

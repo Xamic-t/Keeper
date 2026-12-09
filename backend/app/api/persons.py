@@ -25,6 +25,7 @@ from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import person as person_service
 from app.services import person_tag as person_tag_service
+from app.services import temperature as temperature_service
 from app.services.person import PersonDetailData, PersonSummary
 
 router = APIRouter(prefix="/persons", tags=["persons"])
@@ -454,6 +455,23 @@ async def list_person_events(
             for item in items
         ]
     )
+
+
+@router.get(
+    "/{person_id}/temperature",
+    response_model=DataResponse[dict],
+    summary="关系温度与需求感知落点（v3.9）",
+)
+async def get_temperature(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """分数 / 五维分解 / 趋势 / 2×2 落点 / 近 30 天历史。
+
+    今天还没有快照就现算一条（档案页打开时补算），同一天重算只是覆盖。
+    冷启动（互动 < 2 次）`score` 为 null + `insufficient=true`，不给编出来的分。
+    """
+    return ok(await temperature_service.read(session, person_id))
 
 
 @router.get(

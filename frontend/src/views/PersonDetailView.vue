@@ -25,6 +25,7 @@ import type {
   PersonEventOut,
   PersonTagOut,
   ProfileFieldOut,
+  TemperatureOut,
 } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -55,6 +56,8 @@ const addingField = ref(false)
 const newField = reactive({ label: '', type: 'text', layer: 'meta' })
 const ledger = ref<LedgerOut[]>([])
 const events = ref<PersonEventOut[]>([])
+// 关系温度与需求感知（v3.9）：只读展示，**不改提醒行为**
+const temperature = ref<TemperatureOut | null>(null)
 const timeline = ref<TimelineItem[]>([])
 // 人设标签（v3.8）：人工维护，可增删改 / 置顶；派生标签只读
 const newTag = reactive({ label: '', category: 'custom' as PersonTagOut['category'] })
@@ -194,15 +197,18 @@ function todayInput() {
 async function load() {
   loading.value = true
   try {
-    const [person, factList, ledgerList, timelineList, eventList] = await Promise.all([
+    const [person, factList, ledgerList, timelineList, eventList, temperatureData] =
+      await Promise.all([
       api.get<PersonDetail>(`/persons/${personId}`),
       api.get<FactOut[]>(`/persons/${personId}/facts`),
       api.get<LedgerOut[]>(`/persons/${personId}/ledger`),
       api.get<TimelineItem[]>(`/persons/${personId}/timeline`),
       // 事件区是增强信息：拿不到不影响档案主体
       api.get<PersonEventOut[]>(`/persons/${personId}/events`).catch(() => []),
+      api.get<TemperatureOut>(`/persons/${personId}/temperature`).catch(() => null),
     ])
     detail.value = person
+    temperature.value = temperatureData
     for (const key of Object.keys(profileForm)) delete profileForm[key]
     Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
     // 字段定义是增强信息：拿不到不影响档案主体
@@ -781,6 +787,66 @@ onMounted(load)
             添加
           </NButton>
         </div>
+      </NCard>
+
+      <!-- 关系温度与需求感知（v3.9，docs/01 §6.2 的 2×2）：只读展示 -->
+      <NCard v-if="temperature" class="mb-4 p-4" :content-style="{ padding: 0 }">
+        <div class="mb-2 flex items-center justify-between">
+          <h2 class="text-sm font-medium text-ink-soft">关系温度</h2>
+          <span v-if="temperature.insufficient" class="text-[11px] text-ink-soft">数据不足</span>
+          <span v-else class="text-[11px] tabular-nums text-ink-soft">
+            {{ temperature.trend === null ? '首次' : temperature.trend > 0 ? `↑ ${temperature.trend}` : temperature.trend < 0 ? `↓ ${-temperature.trend}` : '持平' }}
+          </span>
+        </div>
+
+        <div v-if="temperature.insufficient" class="text-xs text-ink-soft">
+          互动还不到 2 次，先不评分——给一个编出来的分不如不给。
+        </div>
+
+        <template v-else>
+          <div class="mb-3 flex items-baseline gap-3">
+            <span class="text-3xl font-medium tabular-nums">{{ temperature.score }}</span>
+            <span class="text-xs text-ink-soft">/ 100</span>
+            <span
+              class="ml-auto rounded-md px-2 py-1 text-xs"
+              :class="temperature.quadrant === 'hold' ? 'bg-bg-alt text-ink' : 'bg-accent-soft/60 text-accent-deep'"
+              data-testid="temperature-quadrant"
+            >
+              {{ temperature.quadrant_label }}
+            </span>
+          </div>
+
+          <!-- 五维分解：答辩要能讲"78 分怎么来的" -->
+          <div class="mb-3 space-y-1.5">
+            <div
+              v-for="(factor, key) in temperature.factors"
+              :key="key"
+              class="flex items-center gap-2 text-xs"
+            >
+              <span class="w-14 shrink-0 text-ink-soft">{{ factor.label }}</span>
+              <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-bg-alt">
+                <span
+                  class="block h-full rounded-full bg-accent"
+                  :style="{ width: `${Math.round(factor.normalized * 100)}%` }"
+                ></span>
+              </span>
+              <span class="w-8 shrink-0 text-right tabular-nums text-ink-soft">
+                {{ Math.round(factor.normalized * 100) }}
+              </span>
+              <span class="w-9 shrink-0 text-right tabular-nums text-ink-soft/60">
+                ×{{ Math.round(factor.weight * 100) }}%
+              </span>
+            </div>
+          </div>
+
+          <p v-if="temperature.alert_allowed" class="mb-2 text-xs text-warn">
+            可能只是忙——最近有 {{ temperature.declining_factors }} 个维度同时在降，降幅超过 20 分。
+          </p>
+          <p class="text-[11px] text-ink-soft">
+            温度只用于排序和提示，不会自动发消息。「别打扰」那一格是有意为之：
+            关系在降、对方又正遇上事的时候，先记着比追问更有用。
+          </p>
+        </template>
       </NCard>
 
       <!-- 综述 -->
