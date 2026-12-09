@@ -16,7 +16,7 @@
 | 项 | 值 |
 |---|---|
 | 分支 / 提交 | `main` @ **`bc41c07`**，**已 push**，与 `origin/main` 同步 |
-| 远端 | `https://github.com/Xamic-t/Keeper.git`（HTTPS；机器有 `insteadof` 会把 ssh 地址改写成 https，用 keychain 凭据） |
+| 远端 | **`ssh://git@github.com/Xamic-t/Keeper.git`**（2026-12-09 10:57 起。HTTPS 通道当时报 `HTTP2 framing layer` / `CONNECT tunnel failed 502`，切成 `ssh://` 前缀可绕过机器上 `url.https://github.com/.insteadOf git@github.com:` 的改写规则，走 ed25519 key） |
 | 架构版本 | `ARCHITECTURE` **v3.6**（新增 §23 决策落地约束） |
 | 数据库迁移 | head = **`0016`**（`0011` 待确认态 / `0012` todos 唯一约束 / `0013` 删 avatar_path / `0014` 审计表 / `0015` 新人+layer / `0016` 主体类型+自定义字段） |
 | 抽取 prompt | **`v4_extract.md`（当前）**；`v1/v2/v3` 保留可回滚；`PROMPT_VERSION="v4"` 在 `backend/app/services/extract.py` |
