@@ -48,6 +48,62 @@ function dropItem(itemId: number) {
   groups.value = next
 }
 
+/** D-16 / D-11：事件 / 往来 / 新人各有自己的确认接口 */
+const KIND_ENDPOINTS: Record<string, string> = {
+  event: 'events',
+  ledger: 'ledger',
+  new_person: 'persons',
+}
+
+const KIND_LABELS: Record<string, string> = {
+  event: '日程',
+  ledger: '往来',
+  new_person: '新联系人',
+}
+
+const itemKey = (item: { kind: string; id: number }) => `${item.kind}-${item.id}`
+
+function dropTyped(item: { kind: string; id: number }) {
+  const next: ConfirmationGroup[] = []
+  for (const group of groups.value) {
+    const items = group.items.filter((it) => !(it.kind === item.kind && it.id === item.id))
+    if (items.length) next.push({ ...group, items })
+  }
+  groups.value = next
+}
+
+async function confirmTyped(item: { kind: string; id: number }) {
+  const path = KIND_ENDPOINTS[item.kind]
+  if (!path) return
+  busy.value = item.id
+  error.value = ''
+  try {
+    await api.post(`/confirmations/${path}/${item.id}/confirm`)
+    dropTyped(item)
+    message.success('已确认')
+  } catch (err) {
+    showError(err, '确认失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+async function rejectTyped(item: { kind: string; id: number }) {
+  const path = KIND_ENDPOINTS[item.kind]
+  if (!path) return
+  busy.value = item.id
+  error.value = ''
+  try {
+    await api.post(`/confirmations/${path}/${item.id}/reject`)
+    dropTyped(item)
+    message.success('已驳回')
+  } catch (err) {
+    showError(err, '驳回失败')
+  } finally {
+    busy.value = null
+  }
+}
+
 async function confirmOne(factId: number) {
   busy.value = factId
   error.value = ''
@@ -242,10 +298,12 @@ onMounted(async () => {
         </h2>
 
         <div class="space-y-2">
-          <NCard v-for="item in group.items" :key="item.id" class="p-4" :content-style="{ padding: 0 }">
+          <NCard v-for="item in group.items" :key="itemKey(item)" class="p-4" :content-style="{ padding: 0 }">
             <div class="mb-1 text-sm">{{ item.content }}</div>
             <div class="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-              <NTag size="small">{{ item.category }}</NTag>
+              <NTag size="small">
+                {{ KIND_LABELS[item.kind] ?? item.category }}
+              </NTag>
               <span v-if="item.kind === 'fact'">置信度 {{ (item.confidence * 100).toFixed(0) }}%</span>
               <a
                 v-if="item.thumb_url"
@@ -282,7 +340,27 @@ onMounted(async () => {
               </NButton>
             </div>
 
-            <!-- 已归属：确认 / 驳回 / 改正后确认 -->
+            <!-- 事件 / 往来 / 新人：走各自的确认接口（D-16 / D-11） -->
+            <div v-else-if="KIND_ENDPOINTS[item.kind]" class="flex gap-2">
+              <NButton
+                type="primary"
+                size="small"
+                :disabled="busy !== null"
+                @click="confirmTyped(item)"
+              >
+                确认
+              </NButton>
+              <NButton
+                size="small"
+                quaternary
+                :disabled="busy !== null"
+                @click="rejectTyped(item)"
+              >
+                驳回
+              </NButton>
+            </div>
+
+            <!-- 已归属事实：确认 / 驳回 / 改正后确认 -->
             <div v-else-if="editingId === item.id" class="space-y-2">
               <NInput
                 v-model:value="editForm.content"
