@@ -18,7 +18,14 @@ import {
 } from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { FactOut, LedgerOut, PersonDetail, ProfileFieldOut } from '@/api/types'
+import type {
+  FactOut,
+  LedgerOut,
+  PersonDetail,
+  PersonEventOut,
+  PersonTagOut,
+  ProfileFieldOut,
+} from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -47,7 +54,11 @@ const savingProfile = ref(false)
 const addingField = ref(false)
 const newField = reactive({ label: '', type: 'text', layer: 'meta' })
 const ledger = ref<LedgerOut[]>([])
+const events = ref<PersonEventOut[]>([])
 const timeline = ref<TimelineItem[]>([])
+// 人设标签（v3.8）：人工维护，可增删改 / 置顶；派生标签只读
+const newTag = reactive({ label: '', category: 'custom' as PersonTagOut['category'] })
+const tagBusy = ref(false)
 const loading = ref(true)
 const rewriting = ref(false)
 const message = ref('')
@@ -60,8 +71,15 @@ const editingFactId = ref<number | null>(null)
 const showLedgerForm = ref(false)
 const saving = ref(false)
 
-const infoForm = reactive({ nickname: '', note: '' })
-const relationForm = reactive({ stage: '', taboo: '', birthday_solar: '' })
+const infoForm = reactive({ nickname: '', note: '', subject_type: 'personal' })
+const relationForm = reactive({
+  stage: '',
+  taboo: '',
+  birthday_solar: '',
+  roles: [] as string[],
+  budget_min: '',
+  budget_max: '',
+})
 const factForm = reactive({ content: '', weight: 1 })
 const ledgerForm = reactive({
   direction: 'out',
@@ -89,6 +107,29 @@ const DIRECTIONS = [
   { value: 'in', label: '他给我' },
 ]
 
+/** 角色中文化（docs/50 D1）：未知值原样显示——用户允许自定义角色。 */
+const ROLE_LABELS: Record<string, string> = {
+  customer: '客户',
+  ge_jie: '哥姐',
+  dealer: '经销商',
+  supplier: '供应商',
+  decision_maker: '决策人',
+  end_user: '终端用户',
+}
+const ROLE_OPTIONS = Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label }))
+const roleLabel = (role: string) => ROLE_LABELS[role] ?? role
+const rolesText = computed(() =>
+  (detail.value?.relationship.roles ?? []).map(roleLabel).join(' / '),
+)
+
+const TAG_CATEGORIES = [
+  { label: '自定义', value: 'custom' },
+  { label: '角色', value: 'role' },
+  { label: '职业', value: 'career' },
+  { label: '年龄段', value: 'age' },
+  { label: '财富层级', value: 'wealth' },
+]
+
 const SUBJECT_LABELS: Record<string, string> = {
   personal: '个人关系',
   company: '企业客户',
@@ -114,6 +155,12 @@ const LAYER_LABELS: Record<string, string> = {
   behavior: '行为',
   attitude: '态度',
 }
+const SUBJECT_OPTIONS = Object.entries(SUBJECT_LABELS).map(([value, label]) => ({ value, label }))
+const budgetText = computed(() => {
+  const rel = detail.value?.relationship
+  if (!rel?.gift_budget_min && !rel?.gift_budget_max) return '没设'
+  return `${rel.gift_budget_min ?? '—'} ~ ${rel.gift_budget_max ?? '—'}`
+})
 const subjectLabel = computed(
   () => SUBJECT_LABELS[detail.value?.subject_type ?? 'personal'] ?? '个人关系',
 )
@@ -147,11 +194,13 @@ function todayInput() {
 async function load() {
   loading.value = true
   try {
-    const [person, factList, ledgerList, timelineList] = await Promise.all([
+    const [person, factList, ledgerList, timelineList, eventList] = await Promise.all([
       api.get<PersonDetail>(`/persons/${personId}`),
       api.get<FactOut[]>(`/persons/${personId}/facts`),
       api.get<LedgerOut[]>(`/persons/${personId}/ledger`),
       api.get<TimelineItem[]>(`/persons/${personId}/timeline`),
+      // 事件区是增强信息：拿不到不影响档案主体
+      api.get<PersonEventOut[]>(`/persons/${personId}/events`).catch(() => []),
     ])
     detail.value = person
     for (const key of Object.keys(profileForm)) delete profileForm[key]
@@ -165,10 +214,73 @@ async function load() {
     facts.value = factList
     ledger.value = ledgerList
     timeline.value = timelineList
+    events.value = eventList
   } catch (err) {
     message.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+// ── 人设标签（v3.8，docs/50 D4/D6/D9）──────────────────────
+const personaTags = computed<PersonTagOut[]>(() => detail.value?.person_tags ?? [])
+const derivedTags = computed<string[]>(() => detail.value?.derived_tags ?? [])
+
+async function addTag() {
+  const label = newTag.label.trim()
+  if (!label || tagBusy.value) return
+  tagBusy.value = true
+  try {
+    await api.post(`/persons/${personId}/tags`, { label, category: newTag.category })
+    newTag.label = ''
+    message.value = '标签已加'
+    await load()
+  } catch (err) {
+    fail(err, '标签没加上')
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+async function togglePin(tag: PersonTagOut) {
+  if (tagBusy.value) return
+  tagBusy.value = true
+  try {
+    await api.patch(`/persons/${personId}/tags/${tag.id}`, { is_pinned: !tag.is_pinned })
+    await load()
+  } catch (err) {
+    fail(err, '置顶没改成功')
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+async function removeTag(tag: PersonTagOut) {
+  if (tagBusy.value) return
+  tagBusy.value = true
+  try {
+    await api.delete(`/persons/${personId}/tags/${tag.id}`)
+    message.value = '标签已删'
+    await load()
+  } catch (err) {
+    fail(err, '标签删不掉')
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+/** 事件「设为标签」：把这条事件标题写进人设标签（docs/50 D9）。 */
+async function tagFromEvent(item: PersonEventOut) {
+  if (tagBusy.value) return
+  tagBusy.value = true
+  try {
+    await api.post(`/persons/${personId}/tags`, { label: item.title.slice(0, 30), category: 'custom' })
+    message.value = `已把「${item.title}」设为标签`
+    await load()
+  } catch (err) {
+    fail(err, '设为标签失败')
+  } finally {
+    tagBusy.value = false
   }
 }
 
@@ -253,6 +365,7 @@ function startEditInfo() {
   if (!detail.value) return
   infoForm.nickname = detail.value.nickname
   infoForm.note = detail.value.note ?? ''
+  infoForm.subject_type = detail.value.subject_type ?? 'personal'
   editingInfo.value = true
   message.value = ''
 }
@@ -268,6 +381,7 @@ async function saveInfo() {
       nickname: infoForm.nickname.trim(),
       // 备注允许清空：传空串时后端存空字符串，比 null 更符合"我确实写了个空"
       note: infoForm.note.trim(),
+      subject_type: infoForm.subject_type,
     })
     editingInfo.value = false
     message.value = '已保存'
@@ -286,6 +400,9 @@ function startEditRelation() {
   relationForm.stage = rel.stage
   relationForm.taboo = rel.taboo.join('、')
   relationForm.birthday_solar = rel.birthday_solar ?? ''
+  relationForm.roles = [...(rel.roles ?? [])]
+  relationForm.budget_min = rel.gift_budget_min ?? ''
+  relationForm.budget_max = rel.gift_budget_max ?? ''
   editingRelation.value = true
   message.value = ''
 }
@@ -295,6 +412,14 @@ async function saveRelation() {
   try {
     const body: Record<string, unknown> = {
       stage: relationForm.stage,
+      roles: relationForm.roles,
+      // 预算传空串表示清空；后端是 Decimal，空串会 422，所以只在有值时带
+      ...(relationForm.budget_min.trim()
+        ? { gift_budget_min: relationForm.budget_min.trim() }
+        : { gift_budget_min: null }),
+      ...(relationForm.budget_max.trim()
+        ? { gift_budget_max: relationForm.budget_max.trim() }
+        : { gift_budget_max: null }),
       // 中文顿号、逗号、空格都当分隔符：用户不会记得该用哪个
       taboo: relationForm.taboo
         .split(/[、,，\s]+/)
@@ -566,7 +691,7 @@ onMounted(load)
 
     <template v-else-if="detail">
       <div class="flex items-start justify-between gap-3">
-        <PageHeader :title="detail.nickname" :subtitle="detail.relationship.roles.join(' / ')" />
+        <PageHeader :title="detail.nickname" :subtitle="rolesText" />
         <NButton secondary class="shrink-0" @click="startEditInfo">编辑</NButton>
       </div>
 
@@ -579,6 +704,10 @@ onMounted(load)
         <label class="block text-xs text-ink-soft">
           称呼
           <NInput v-model:value="infoForm.nickname" class="mt-1" maxlength="50" />
+        </label>
+        <label class="block text-xs text-ink-soft">
+          主体
+          <NSelect v-model:value="infoForm.subject_type" :options="SUBJECT_OPTIONS" class="mt-1" />
         </label>
         <label class="block text-xs text-ink-soft">
           备注
@@ -596,6 +725,61 @@ onMounted(load)
             保存
           </NButton>
           <NButton secondary @click="editingInfo = false">取消</NButton>
+        </div>
+      </NCard>
+
+      <!-- 标签（v3.8：用户说"核心应是标签"——置顶、置顶优先、可增删改） -->
+      <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+        <div class="mb-2 flex items-center justify-between">
+          <h2 class="text-sm font-medium text-ink-soft">标签</h2>
+          <span class="text-[11px] text-ink-soft">人设标签 {{ personaTags.length }} / 20</span>
+        </div>
+
+        <div v-if="personaTags.length" class="mb-2 flex flex-wrap gap-1.5">
+          <NTag
+            v-for="tag in personaTags"
+            :key="tag.id"
+            size="small"
+            :type="tag.is_pinned ? 'warning' : 'default'"
+            closable
+            @close="removeTag(tag)"
+          >
+            <span class="cursor-pointer" :title="tag.is_pinned ? '取消置顶' : '置顶'" @click="togglePin(tag)">
+              {{ tag.is_pinned ? '📌 ' : '' }}{{ tag.label }}
+            </span>
+          </NTag>
+        </div>
+        <p v-else class="mb-2 text-xs text-ink-soft">
+          还没有人设标签。角色 / 职业 / 年龄段 / 财富层级这类"共性"写在这里，会出现在人列表上。
+        </p>
+
+        <div v-if="derivedTags.length" class="mb-3">
+          <p class="mb-1 text-[11px] text-ink-soft">从事实派生（只读，仅用于检索）</p>
+          <div class="flex flex-wrap gap-1">
+            <NTag v-for="tag in derivedTags" :key="tag" size="small" :bordered="false" class="opacity-70">
+              {{ tag }}
+            </NTag>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <NInput
+            v-model:value="newTag.label"
+            placeholder="加一个标签，如 经销商 / 采购总监 / 40 岁"
+            class="min-w-0 flex-1"
+            maxlength="30"
+            data-testid="tag-input"
+            @keydown.enter="addTag"
+          />
+          <NSelect
+            v-model:value="newTag.category"
+            :options="TAG_CATEGORIES"
+            class="w-28 shrink-0"
+            data-testid="tag-category"
+          />
+          <NButton data-testid="tag-add" :loading="tagBusy" :disabled="tagBusy" @click="addTag">
+            添加
+          </NButton>
         </div>
       </NCard>
 
@@ -636,7 +820,17 @@ onMounted(load)
         </div>
         <div class="flex items-center justify-between px-4 py-3 text-sm">
           <span class="text-ink-soft">主体</span>
-          <span>{{ subjectLabel }}</span>
+          <span class="flex items-center gap-2">
+            {{ subjectLabel }}
+            <NButton
+              quaternary
+              size="tiny"
+              class="text-xs text-accent hover:text-accent-deep"
+              @click="startEditInfo"
+            >
+              改
+            </NButton>
+          </span>
         </div>
         <div class="flex items-center justify-between px-4 py-3 text-sm">
           <span class="text-ink-soft">生日</span>
@@ -645,6 +839,20 @@ onMounted(load)
         <div class="flex items-center justify-between px-4 py-3 text-sm">
           <span class="text-ink-soft">收 / 付</span>
           <span>{{ detail.relationship.total_in }} / {{ detail.relationship.total_out }}</span>
+        </div>
+        <div class="flex items-center justify-between px-4 py-3 text-sm">
+          <span class="text-ink-soft">礼品预算</span>
+          <span class="flex items-center gap-2">
+            {{ budgetText }}
+            <NButton
+              quaternary
+              size="tiny"
+              class="text-xs text-accent hover:text-accent-deep"
+              @click="startEditRelation"
+            >
+              改
+            </NButton>
+          </span>
         </div>
         <div
           v-if="detail.relationship.taboo.length"
@@ -662,9 +870,31 @@ onMounted(load)
       <!-- 改关系状态 -->
       <NCard v-if="editingRelation" class="mb-4 space-y-3 p-4" :content-style="{ padding: 0 }">
         <label class="block text-xs text-ink-soft">
+          角色（可多选，也可直接输入自定义）
+          <NSelect
+            v-model:value="relationForm.roles"
+            :options="ROLE_OPTIONS"
+            multiple
+            filterable
+            tag
+            class="mt-1"
+            data-testid="roles-select"
+          />
+        </label>
+        <label class="block text-xs text-ink-soft">
           阶段
           <NSelect v-model:value="relationForm.stage" :options="STAGES" class="mt-1" />
         </label>
+        <div class="flex gap-2">
+          <label class="block flex-1 text-xs text-ink-soft">
+            礼品预算下限
+            <NInput v-model:value="relationForm.budget_min" inputmode="decimal" placeholder="可空" />
+          </label>
+          <label class="block flex-1 text-xs text-ink-soft">
+            礼品预算上限
+            <NInput v-model:value="relationForm.budget_max" inputmode="decimal" placeholder="可空" />
+          </label>
+        </div>
         <label class="block text-xs text-ink-soft">
           生日（公历，可留空）
           <NDatePicker v-model:value="birthdaySolarModel" type="date" class="mt-1 w-full" />
@@ -683,10 +913,6 @@ onMounted(load)
         </div>
       </NCard>
 
-      <!-- 标签 -->
-      <section v-if="detail.tags.length" class="mb-4 flex flex-wrap gap-1">
-        <NTag v-for="tag in detail.tags" :key="tag" size="small">{{ tag }}</NTag>
-      </section>
 
       <!-- 自定义字段（D-29） -->
       <section class="mb-6">
@@ -776,18 +1002,63 @@ onMounted(load)
         </NCard>
       </section>
 
+      <!-- 事件（v3.8 D9：全量、固定高度滚动、可一键设为标签） -->
+      <section v-if="events.length" class="mb-6">
+        <div class="mb-2 flex items-baseline justify-between">
+          <h2 class="text-sm font-medium text-ink-soft">事件</h2>
+          <span class="text-[11px] text-ink-soft">{{ events.length }} 条</span>
+        </div>
+        <NCard :content-style="{ padding: 0 }">
+          <div class="max-h-[360px] divide-y divide-border overflow-y-auto">
+            <div
+              v-for="item in events"
+              :key="item.id"
+              class="flex items-start justify-between gap-3 px-4 py-3"
+              data-testid="event-row"
+            >
+              <div class="min-w-0">
+                <div class="text-[11px] tabular-nums text-ink-soft">{{ item.occurs_on }}</div>
+                <div class="mt-0.5 text-sm leading-relaxed">{{ item.title }}</div>
+              </div>
+              <NButton
+                quaternary
+                size="tiny"
+                class="shrink-0 text-xs text-ink-soft hover:text-accent"
+                :disabled="tagBusy"
+                @click="tagFromEvent(item)"
+              >
+                设为标签
+              </NButton>
+            </div>
+          </div>
+        </NCard>
+      </section>
+
       <!-- 时间线 -->
       <section class="mb-6">
         <h2 class="mb-2 text-sm font-medium text-ink-soft">时间线</h2>
         <NCard v-if="timeline.length" :content-style="{ padding: 0 }">
-          <NTimeline class="p-4">
-            <NTimelineItem v-for="(item, index) in timeline" :key="index">
-              <div class="text-xs tabular-nums text-ink-soft">{{ formatAt(item) }}</div>
-              <div class="mt-0.5 text-[11px] text-ink-soft/60">{{ kindLabel(item.kind) }}</div>
-              <div class="mt-1 text-sm leading-relaxed">{{ item.title }}</div>
-              <p v-if="item.detail" class="mt-1 text-xs text-ink-soft">{{ item.detail }}</p>
-            </NTimelineItem>
-          </NTimeline>
+          <div class="max-h-[420px] overflow-y-auto p-4">
+            <NTimeline>
+              <NTimelineItem v-for="(item, index) in timeline" :key="index">
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] tabular-nums text-ink-soft">{{ formatAt(item) }}</span>
+                  <NTag size="tiny" :bordered="false">{{ kindLabel(item.kind) }}</NTag>
+                </div>
+                <div class="mt-1 flex items-baseline justify-between gap-3">
+                  <span class="text-sm leading-relaxed">{{ item.title }}</span>
+                  <span
+                    v-if="item.amount"
+                    class="shrink-0 text-sm font-medium tabular-nums"
+                    :class="item.direction === 'out' ? 'text-ink' : 'text-success'"
+                  >
+                    {{ item.direction === 'out' ? '-' : '+' }}{{ item.amount }}
+                  </span>
+                </div>
+                <p v-if="item.detail" class="mt-1 text-xs text-ink-soft">{{ item.detail }}</p>
+              </NTimelineItem>
+            </NTimeline>
+          </div>
         </NCard>
         <EmptyState v-else title="时间线还是空的" hint="确认几条事实后，这里按时间排出来" />
       </section>

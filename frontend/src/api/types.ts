@@ -46,11 +46,30 @@ export interface PersonOut {
   relationship: RelationshipOut
 }
 
+/** 人设标签（v3.8）：人工维护，可置顶 */
+export interface PersonTagOut {
+  id: number
+  label: string
+  category: 'role' | 'career' | 'age' | 'wealth' | 'custom'
+  is_pinned: boolean
+  created_at: string
+}
+
+/** 档案页事件区用（v3.8，D9 全量滚动） */
+export interface PersonEventOut {
+  id: number
+  title: string
+  type: string
+  occurs_on: string
+}
+
 export interface PersonDetail extends PersonOut {
   tags: string[]
   counts: { facts: number; ledger: number; events: number; todos: number }
   summary: string | null
   summary_stale: boolean
+  person_tags?: PersonTagOut[]
+  derived_tags?: string[]
 }
 
 export interface FactOut {
