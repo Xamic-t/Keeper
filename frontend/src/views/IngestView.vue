@@ -6,6 +6,7 @@ import { NButton, NCard, NInput, useDialog } from 'naive-ui'
 import { api } from '@/api/client'
 import type { RawInputOut } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import { validateUploadFiles } from '@/lib/uploadLimits'
 
 const router = useRouter()
 const dialog = useDialog()
@@ -72,14 +73,24 @@ async function uploadImages(event: Event) {
   const files = Array.from(input.files ?? [])
   if (!files.length) return
 
+  // D-33：先按张数 / 单张大小拦一次，别等 30 秒超时才报「请求超时」
+  const invalid = validateUploadFiles(files)
+  if (invalid) {
+    message.value = invalid
+    input.value = ''
+    return
+  }
+
   uploading.value = true
   message.value = ''
   try {
     const body = new FormData()
     files.forEach((file) => body.append('files', file))
+    // 上传 10 张可能十几 MB：默认 30 秒太短，单张读过还要落盘 + 去重
     const result = await api.post<{ items: { raw_input_id: number | null }[]; queued: number }>(
       '/ingest/image',
       body,
+      { timeoutMs: 120_000 },
     )
     message.value = `已接收 ${result.queued} 张，正在后台识别…`
     input.value = ''
@@ -197,7 +208,7 @@ onUnmounted(stopPolling)
       <p class="mb-3 text-xs text-ink-soft">
         一次最多 10 张，单张不超过 8MB，支持 jpg / png / webp。同一张图不会重复处理。
       </p>
-      <NButton type="primary" :loading="uploading" @click="pickFiles">
+      <NButton type="primary" :loading="uploading" :disabled="uploading" @click="pickFiles">
         {{ uploading ? '上传中…' : '选择图片' }}
       </NButton>
       <input

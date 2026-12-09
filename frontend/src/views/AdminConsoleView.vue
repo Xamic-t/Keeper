@@ -185,6 +185,7 @@ const auditColumns = computed<DataTableColumns<AdminAuditLog>>(() => [
 ])
 
 async function createUser() {
+  if (creating.value) return
   error.value = ''
   message.value = ''
   if (!form.value.username.trim() || form.value.password.length < 8) {

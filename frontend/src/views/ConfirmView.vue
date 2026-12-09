@@ -93,7 +93,8 @@ async function confirmAll() {
     let done = 0
     for (let start = 0; start < factIds.length; start += BATCH_CHUNK) {
       const slice = factIds.slice(start, start + BATCH_CHUNK)
-      await api.post('/confirmations/batch', { fact_ids: slice })
+      // 每片 50 条逐条提交 + 建索引，30 秒容易不够
+      await api.post('/confirmations/batch', { fact_ids: slice }, { timeoutMs: 90_000 })
       done += slice.length
     }
 
