@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -392,6 +392,12 @@ async def persist_candidates(
         if person_id is None:
             # 归属待定：只留对话原文，等用户在确认队列里指定人
             return
+        # 归属回填：事实已经挂到这个人身上了，raw_input 也必须写同一个 person_id，
+        # 否则「归属待定」列表里还会出现这张图，用户会以为没识别出来
+        # （2026-12-09 用 11 张真实截图验收时抓到：9096 的 facts 有人、raw_input 却是 NULL）
+        await session.execute(
+            update(RawInput).where(RawInput.id == raw_input_id).values(person_id=person_id)
+        )
 
     for fact in result.facts:
         session.add(
