@@ -10,12 +10,30 @@ export async function run({ page, config, shot }) {
   await page.goto(`${config.baseURL}/settings`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1500)
 
+  // 分组后（docs/50 G1）：默认停在「账号与安全」，其余分组要点开才在
   const body = await page.locator('body').innerText()
   expect(body, '设置页应能打开').toContain('设置')
-  expect(body, '应有保留原图的开关').toContain('保留聊天原图')
-  expect(body, '应有推送通道区块').toContain('推送通道')
-  expect(body, '应有改密码区块').toContain('改密码')
+  expect(body, '默认分组应有改密码区块').toContain('改密码')
+  expect(body, '左导航应有 6 组').toContain('提醒与推送')
+  expect(body, '左导航应有助理分组').toContain('助理')
   await shot('page')
+
+  // 数据与隐私：保留原图开关在
+  await page.getByTestId('settings-tab-data').click()
+  await page.waitForTimeout(400)
+  expect(
+    await page.getByText('保留聊天原图').count(),
+    '数据组应有保留原图开关',
+  ).toBeGreaterThan(0)
+
+  // 助理组：prompt 版本只读展示
+  await page.getByTestId('settings-tab-assistant').click()
+  await page.waitForTimeout(400)
+  expect(await page.getByText('抽取 prompt').count(), '助理组应展示 prompt 版本').toBeGreaterThan(0)
+
+  // 回到账号组做密码校验
+  await page.getByTestId('settings-tab-account').click()
+  await page.waitForTimeout(400)
 
   // 两次新密码不一致 → 就地报错，不能静默什么都不做
   // 定位口径（ARCHITECTURE §8.1）：NInput 内部 DOM 由组件库生成，

@@ -6,6 +6,7 @@ import {
   NButton,
   NCard,
   NInput,
+  NPopconfirm,
   NRadioButton,
   NRadioGroup,
   NSwitch,
@@ -28,6 +29,38 @@ const channelName = ref('')
 const channelSecret = ref('')
 const error = ref('')
 const message = ref('')
+
+/** 设置分组（docs/50 G1）：原来 4 块平铺，现在左导航 + 6 组。 */
+type Group = 'account' | 'remind' | 'data' | 'look' | 'assistant' | 'about'
+const group = ref<Group>('account')
+const GROUPS: { key: Group; label: string; hint: string }[] = [
+  { key: 'account', label: '账号与安全', hint: '密码、退出' },
+  { key: 'remind', label: '提醒与推送', hint: '通道、每日模板' },
+  { key: 'data', label: '数据与隐私', hint: '原图、导出、清空对话' },
+  { key: 'look', label: '外观', hint: '字号' },
+  { key: 'assistant', label: '助理', hint: '模型与 prompt 版本' },
+  { key: 'about', label: '关于', hint: '版本与文档' },
+]
+
+// 外观：字号只影响根字号，15px 是设计基准（ARCHITECTURE §23.8 版式规范）
+const FONT_KEY = 'keeper-font-size'
+const fontSize = ref<'base' | 'large'>(
+  window.localStorage.getItem(FONT_KEY) === 'large' ? 'large' : 'base',
+)
+function applyFontSize(value: 'base' | 'large') {
+  fontSize.value = value
+  window.localStorage.setItem(FONT_KEY, value)
+  document.documentElement.style.fontSize = value === 'large' ? '17px' : ''
+}
+
+const clearingChat = ref(false)
+async function clearChat() {
+  if (clearingChat.value) return
+  clearingChat.value = true
+  const done = await guard(() => api.delete('/conversation/messages'), '清空失败')
+  clearingChat.value = false
+  if (done !== null) message.value = '对话记录已清空'
+}
 
 /**
  * 统一收口：每个会调接口的动作都过一遍。
@@ -189,6 +222,17 @@ async function changePassword() {
 onMounted(() => {
   void load()
   void loadTemplates()
+  applyFontSize(fontSize.value)
+})
+
+const promptRows = computed(() => {
+  const versions = settings.value?.prompt_versions
+  return [
+    { label: '抽取 prompt', version: versions?.extract ?? '—' },
+    { label: '助理 prompt', version: versions?.assistant ?? '—' },
+    { label: '提醒 prompt', version: versions?.reminder ?? '—' },
+    { label: '综述 prompt', version: versions?.summary ?? '—' },
+  ]
 })
 
 // NSwitch 是受控组件：读 settings、把切换直接转发给原来的 PATCH 函数，
@@ -200,7 +244,7 @@ const keepOriginal = computed({
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl">
+  <div class="mx-auto max-w-4xl">
     <PageHeader title="设置" />
 
     <NCard v-if="demoMode" class="mb-4 border-accent/40 p-4" :content-style="{ padding: 0 }">
@@ -211,11 +255,30 @@ const keepOriginal = computed({
       <NButton secondary @click="exitDemo">退出演示</NButton>
     </NCard>
 
+    <div class="mb-4 flex flex-col gap-4 lg:flex-row">
+      <nav class="flex gap-2 overflow-x-auto lg:w-44 lg:shrink-0 lg:flex-col">
+        <NButton
+          v-for="item in GROUPS"
+          :key="item.key"
+          :type="group === item.key ? 'primary' : 'default'"
+          :quaternary="group !== item.key"
+          class="shrink-0 justify-start text-left"
+          :data-testid="`settings-tab-${item.key}`"
+          @click="group = item.key"
+        >
+          <span class="flex flex-col items-start">
+            <span>{{ item.label }}</span>
+            <span class="mt-0.5 hidden text-[11px] opacity-70 lg:block">{{ item.hint }}</span>
+          </span>
+        </NButton>
+      </nav>
+
+      <div class="min-w-0 flex-1">
     <NAlert v-if="error" type="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
       {{ error }}
     </NAlert>
 
-    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+    <NCard v-if="group === 'data'" class="mb-4 p-4" :content-style="{ padding: 0 }">
       <label class="flex items-center justify-between">
         <span>
           <span class="block text-sm font-medium">保留聊天原图</span>
@@ -227,7 +290,7 @@ const keepOriginal = computed({
       </label>
     </NCard>
 
-    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+    <NCard v-if="group === 'remind'" class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-1 text-sm font-medium">每日待办模板</h2>
       <p class="mb-3 text-xs text-ink-soft">
         每天自动加到「今日」清单里的固定动作。关掉就不再生成；停用不会删除，改天可以再打开。
@@ -272,7 +335,7 @@ const keepOriginal = computed({
       </div>
     </NCard>
 
-    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+    <NCard v-if="group === 'remind'" class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-1 text-sm font-medium">推送通道</h2>
       <p class="mb-3 text-xs text-ink-soft">
         按优先级从上往下试，前一个失败自动降级到下一个。至少配一个，否则每日提醒只落库、不推送。
@@ -325,7 +388,7 @@ const keepOriginal = computed({
       <NAlert v-if="message" type="info" class="mt-2 text-xs text-accent-deep">{{ message }}</NAlert>
     </NCard>
 
-    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+    <NCard v-if="group === 'account'" class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">改密码</h2>
       <form class="space-y-2" @submit.prevent="changePassword">
         <NInput
@@ -361,12 +424,71 @@ const keepOriginal = computed({
       </form>
     </NCard>
 
-    <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
+    <NCard v-if="group === 'data'" class="mb-4 p-4" :content-style="{ padding: 0 }">
       <h2 class="mb-2 text-sm font-medium">数据</h2>
       <p class="mb-3 text-xs text-ink-soft">导出会打包成 ZIP，里面是你全部人的档案。</p>
-      <NButton tag="a" href="/api/export" download secondary>导出全部数据</NButton>
+      <div class="flex flex-wrap gap-2">
+        <NButton tag="a" href="/api/export" download secondary>导出全部数据</NButton>
+        <NPopconfirm @positive-click="clearChat">
+          <template #trigger>
+            <NButton quaternary :loading="clearingChat" :disabled="clearingChat">
+              清空对话记录
+            </NButton>
+          </template>
+          清空后对话页历史就没了，档案不受影响。
+        </NPopconfirm>
+      </div>
     </NCard>
 
-    <NButton secondary class="w-full" @click="signOut">退出登录</NButton>
+    <!-- 外观 -->
+    <NCard v-if="group === 'look'" class="mb-4 p-4" :content-style="{ padding: 0 }">
+      <h2 class="mb-2 text-sm font-medium">字号</h2>
+      <p class="mb-3 text-xs text-ink-soft">光线暗或者手机字号偏小时，用大号更省眼。</p>
+      <NRadioGroup :value="fontSize" @update:value="applyFontSize">
+        <NRadioButton value="base" label="标准" />
+        <NRadioButton value="large" label="大号" />
+      </NRadioGroup>
+    </NCard>
+
+    <!-- 助理（docs/50 D3：prompt 版本只读展示） -->
+    <NCard v-if="group === 'assistant'" class="mb-4 p-4" :content-style="{ padding: 0 }">
+      <h2 class="mb-2 text-sm font-medium">模型与 prompt 版本</h2>
+      <p class="mb-3 text-xs text-ink-soft">
+        只读。要改 prompt 先看 <code>docs/prompts/README.md</code>，改完必须新建 vN 并升版本。
+      </p>
+      <div class="space-y-2 text-sm">
+        <div class="flex justify-between border-b border-border pb-2">
+          <span class="text-ink-soft">主模型</span>
+          <span>{{ settings?.models?.vision ?? '—' }}</span>
+        </div>
+        <div class="flex justify-between border-b border-border pb-2">
+          <span class="text-ink-soft">备用模型</span>
+          <span>{{ settings?.models?.fallback ?? '—' }}</span>
+        </div>
+        <div
+          v-for="row in promptRows"
+          :key="row.label"
+          class="flex justify-between border-b border-border pb-2 last:border-b-0"
+        >
+          <span class="text-ink-soft">{{ row.label }}</span>
+          <span class="tabular-nums">{{ row.version }}</span>
+        </div>
+      </div>
+    </NCard>
+
+    <!-- 关于 -->
+    <NCard v-if="group === 'about'" class="mb-4 p-4" :content-style="{ padding: 0 }">
+      <h2 class="mb-2 text-sm font-medium">关于 Keeper</h2>
+      <p class="mb-2 text-sm">私域关系维护 AI Agent：投喂聊天截图 → 抽取 → 你确认 → 档案与提醒。</p>
+      <p class="text-xs text-ink-soft">
+        唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。
+      </p>
+    </NCard>
+
+    <NButton v-if="group === 'account'" secondary class="w-full" @click="signOut">
+      退出登录
+    </NButton>
+      </div>
+    </div>
   </div>
 </template>

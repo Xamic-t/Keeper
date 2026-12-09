@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NCard, NInput, useDialog } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { RawInputOut } from '@/api/types'
+import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { validateUploadFiles } from '@/lib/uploadLimits'
 
@@ -17,6 +18,41 @@ const uploading = ref(false)
 const sendingText = ref(false)
 const message = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+
+/**
+ * 上传工作台（docs/50 F1）：逐张上传，**每张自己有状态**，失败能单独重试。
+ * 原来是一次性把所有文件塞进一个请求：一张失败整批都说不清是哪张。
+ */
+interface QueueItem {
+  key: string
+  file: File
+  preview: string
+  status: 'queued' | 'uploading' | 'done' | 'failed'
+  rawInputId: number | null
+  error: string
+}
+const queue = ref<QueueItem[]>([])
+const dragging = ref(false)
+
+// 原图灯箱（docs/50 F3）
+const lightboxShow = ref(false)
+const lightboxIndex = ref(0)
+const lightboxImages = computed<LightboxImage[]>(() =>
+  items.value
+    .filter((item) => item.kind === 'screenshot')
+    .map((item) => ({
+      id: item.id,
+      url: `/api/raw-inputs/${item.id}/file`,
+      title: displayName(item),
+    })),
+)
+
+function openLightbox(rawInputId: number) {
+  const index = lightboxImages.value.findIndex((image) => image.id === rawInputId)
+  if (index < 0) return
+  lightboxIndex.value = index
+  lightboxShow.value = true
+}
 
 // 轮询：识别是后台跑的，界面不主动问就永远停在「识别中…」。
 // 上限 20 次 × 1.5s ≈ 30 秒：够跑完一张图，也不会因为接口异常一直打。
@@ -68,39 +104,82 @@ function pickFiles() {
   fileInput.value?.click()
 }
 
-async function uploadImages(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
+function enqueue(files: File[]) {
   if (!files.length) return
-
   // D-33：先按张数 / 单张大小拦一次，别等 30 秒超时才报「请求超时」
   const invalid = validateUploadFiles(files)
   if (invalid) {
     message.value = invalid
-    input.value = ''
     return
   }
-
-  uploading.value = true
   message.value = ''
+  for (const file of files) {
+    queue.value.push({
+      key: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      preview: URL.createObjectURL(file),
+      status: 'queued',
+      rawInputId: null,
+      error: '',
+    })
+  }
+  void runQueue()
+}
+
+async function uploadOne(item: QueueItem) {
+  item.status = 'uploading'
+  item.error = ''
   try {
     const body = new FormData()
-    files.forEach((file) => body.append('files', file))
-    // 上传 10 张可能十几 MB：默认 30 秒太短，单张读过还要落盘 + 去重
+    body.append('files', item.file)
+    // 单张一个请求：一张失败只影响它自己，而且能单独重试
     const result = await api.post<{ items: { raw_input_id: number | null }[]; queued: number }>(
       '/ingest/image',
       body,
       { timeoutMs: 120_000 },
     )
-    message.value = `已接收 ${result.queued} 张，正在后台识别…`
-    input.value = ''
+    item.rawInputId = result.items?.[0]?.raw_input_id ?? null
+    item.status = 'done'
+  } catch (err) {
+    item.status = 'failed'
+    item.error = err instanceof Error ? err.message : '上传失败'
+  }
+}
+
+/** 串行跑队列：并发上传 10 张会把带宽和后端同时打满，而且失败时说不清是谁。 */
+async function runQueue() {
+  if (uploading.value) return
+  uploading.value = true
+  try {
+    for (const item of queue.value) {
+      if (item.status !== 'queued') continue
+      await uploadOne(item)
+    }
     await load()
     startPolling()
-  } catch (err) {
-    message.value = err instanceof Error ? err.message : '上传失败'
   } finally {
     uploading.value = false
   }
+}
+
+function retryOne(item: QueueItem) {
+  item.status = 'queued'
+  void runQueue()
+}
+
+function clearFinished() {
+  queue.value = queue.value.filter((item) => item.status === 'uploading' || item.status === 'queued')
+}
+
+function onFileInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  enqueue(Array.from(input.files ?? []))
+  input.value = ''
+}
+
+function onDrop(event: DragEvent) {
+  dragging.value = false
+  enqueue(Array.from(event.dataTransfer?.files ?? []))
 }
 
 async function sendText() {
@@ -180,6 +259,17 @@ function dismiss(item: RawInputOut) {
   })
 }
 
+async function copyResultLink(rawInputId: number) {
+  const url = `${window.location.origin}/confirm?raw_input_id=${rawInputId}`
+  try {
+    await navigator.clipboard.writeText(url)
+    message.value = '链接已复制，可以贴到别处'
+  } catch {
+    // 剪贴板不可用（无权限 / 非 https）时至少把链接给出来
+    message.value = url
+  }
+}
+
 onMounted(async () => {
   try {
     await load()
@@ -204,22 +294,81 @@ onUnmounted(stopPolling)
     />
 
     <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">批量上传截图</h2>
+      <h2 class="mb-2 text-sm font-medium">上传截图</h2>
       <p class="mb-3 text-xs text-ink-soft">
         一次最多 10 张，单张不超过 8MB，支持 jpg / png / webp。同一张图不会重复处理。
       </p>
-      <NButton type="primary" :loading="uploading" :disabled="uploading" @click="pickFiles">
-        {{ uploading ? '上传中…' : '选择图片' }}
-      </NButton>
-      <input
-        ref="fileInput"
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        class="hidden"
-        :disabled="uploading"
-        @change="uploadImages"
-      />
+
+      <!-- 拖拽区（docs/50 F1）：手机点一下就是选图，电脑可以直接拖 -->
+      <div
+        class="rounded-lg border border-dashed px-4 py-6 text-center transition"
+        :class="dragging ? 'border-accent bg-accent-soft/40' : 'border-border bg-bg-alt/40'"
+        data-testid="upload-dropzone"
+        @dragover.prevent="dragging = true"
+        @dragleave.prevent="dragging = false"
+        @drop.prevent="onDrop"
+      >
+        <p class="mb-2 text-sm">把截图拖到这里，或</p>
+        <NButton type="primary" :loading="uploading" :disabled="uploading" @click="pickFiles">
+          {{ uploading ? '上传中…' : '选择图片' }}
+        </NButton>
+        <input
+          ref="fileInput"
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          class="hidden"
+          :disabled="uploading"
+          @change="onFileInput"
+        />
+      </div>
+
+      <!-- 队列：缩略图 + 每张自己的状态 + 失败重试 -->
+      <div v-if="queue.length" class="mt-3 space-y-2">
+        <div
+          v-for="item in queue"
+          :key="item.key"
+          class="flex items-center gap-3 rounded-lg border border-border px-3 py-2"
+          data-testid="upload-row"
+        >
+          <img :src="item.preview" alt="" class="h-12 w-10 shrink-0 rounded object-cover" />
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-sm">{{ item.file.name }}</div>
+            <div class="text-xs" :class="item.status === 'failed' ? 'text-danger' : 'text-ink-soft'">
+              <template v-if="item.status === 'queued'">排队中…</template>
+              <template v-else-if="item.status === 'uploading'">上传中…</template>
+              <template v-else-if="item.status === 'done'">已接收，正在识别</template>
+              <template v-else>{{ item.error || '上传失败' }}</template>
+            </div>
+          </div>
+          <NButton
+            v-if="item.status === 'failed'"
+            quaternary
+            size="tiny"
+            class="shrink-0 text-xs text-accent"
+            data-testid="upload-retry"
+            @click="retryOne(item)"
+          >
+            重试
+          </NButton>
+          <RouterLink
+            v-else-if="item.rawInputId"
+            :to="{ name: 'confirm', query: { raw_input_id: item.rawInputId } }"
+            class="shrink-0 text-xs text-accent hover:underline"
+          >
+            查看抽取结果
+          </RouterLink>
+        </div>
+
+        <div v-if="queue.some((item) => item.status === 'done')" class="flex justify-between">
+          <span class="text-xs text-ink-soft">
+            已上传 {{ queue.filter((item) => item.status === 'done').length }} / {{ queue.length }}
+          </span>
+          <NButton quaternary size="tiny" class="text-xs text-ink-soft" @click="clearFinished">
+            清掉已完成的
+          </NButton>
+        </div>
+      </div>
     </NCard>
 
     <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">
@@ -253,12 +402,13 @@ onUnmounted(stopPolling)
       <li v-for="item in items" :key="item.id">
         <NCard class="px-3 py-3" :content-style="{ padding: 0 }">
           <div class="flex items-center gap-3">
-            <!-- 截图直接给缩略图，点开看原图 -->
-            <a
+            <!-- 截图给缩略图，点开走灯箱（docs/50 F3：不跳走、关闭回到原位置） -->
+            <button
               v-if="thumbUrl(item)"
-              :href="thumbUrl(item)"
-              target="_blank"
+              type="button"
               class="block h-16 w-12 shrink-0 overflow-hidden rounded-md bg-bg-alt"
+              :aria-label="`看原图：${displayName(item)}`"
+              @click="openLightbox(item.id)"
             >
               <img
                 :src="thumbUrl(item)"
@@ -266,7 +416,7 @@ onUnmounted(stopPolling)
                 loading="lazy"
                 class="h-full w-full object-cover"
               />
-            </a>
+            </button>
             <div
               v-else
               class="flex h-16 w-12 shrink-0 items-center justify-center rounded-md bg-bg-alt text-lg text-ink-soft"
@@ -280,14 +430,33 @@ onUnmounted(stopPolling)
               <div v-if="statusHint(item)" class="mt-1 text-xs text-warn">{{ statusHint(item) }}</div>
             </div>
 
-            <a
+            <button
               v-if="thumbUrl(item)"
-              :href="thumbUrl(item)"
-              target="_blank"
+              type="button"
               class="shrink-0 text-xs text-ink-soft hover:text-accent"
+              @click="openLightbox(item.id)"
             >
               原图
-            </a>
+            </button>
+
+            <RouterLink
+              v-if="item.status === 'done'"
+              :to="{ name: 'confirm', query: { raw_input_id: item.id } }"
+              class="shrink-0 text-xs text-accent hover:underline"
+              data-testid="result-link"
+            >
+              查看抽取结果
+            </RouterLink>
+            <NButton
+              v-if="item.status === 'done'"
+              quaternary
+              size="tiny"
+              class="shrink-0 text-xs text-ink-soft"
+              data-testid="copy-link"
+              @click="copyResultLink(item.id)"
+            >
+              复制链接
+            </NButton>
 
             <NButton
               v-if="canDismiss(item)"
@@ -302,5 +471,11 @@ onUnmounted(stopPolling)
         </NCard>
       </li>
     </ul>
+
+    <ImageLightbox
+      v-model:show="lightboxShow"
+      v-model:index="lightboxIndex"
+      :images="lightboxImages"
+    />
   </div>
 </template>
