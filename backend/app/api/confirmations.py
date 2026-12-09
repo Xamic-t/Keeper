@@ -6,7 +6,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +68,29 @@ class ReassignIn(BaseModel):
     ) = None
 
 
+def _group_out(group: Any) -> ConfirmationGroupOut:
+    """把 service 的分组映射成响应模型（v3.8：路由函数不许超 30 行）。"""
+    return ConfirmationGroupOut(
+        person_id=group.person_id,
+        nickname=group.nickname,
+        items=[
+            ConfirmationItemOut(
+                id=item.id,
+                content=item.content,
+                category=item.category,
+                confidence=item.confidence,
+                evidence=item.evidence,
+                raw_input_id=item.raw_input_id,
+                thumb_url=_thumb(item.raw_input_id),
+                kind=item.kind,
+                extra=item.extra,
+                created_at=item.created_at,
+            )
+            for item in group.items
+        ],
+    )
+
+
 def _thumb(raw_input_id: int | None) -> str | None:
     return f"/api/raw-inputs/{raw_input_id}/file" if raw_input_id else None
 
@@ -75,33 +98,15 @@ def _thumb(raw_input_id: int | None) -> str | None:
 @router.get("", response_model=DataResponse[list[ConfirmationGroupOut]], summary="待确认列表")
 async def list_confirmations(
     session: Annotated[AsyncSession, Depends(get_session)],
+    raw_input_id: Annotated[
+        int | None,
+        Query(ge=1, description="只看某条材料抽出来的东西（v3.8 · docs/50 F2）"),
+    ] = None,
 ) -> dict[str, Any]:
     """按人分组返回待确认条目，每条带出处（evidence + 原图地址）。"""
-    groups = await confirm_service.list_confirmations(session)
-    return ok(
-        [
-            ConfirmationGroupOut(
-                person_id=group.person_id,
-                nickname=group.nickname,
-                items=[
-                    ConfirmationItemOut(
-                        id=item.id,
-                        content=item.content,
-                        category=item.category,
-                        confidence=item.confidence,
-                        evidence=item.evidence,
-                        raw_input_id=item.raw_input_id,
-                        thumb_url=_thumb(item.raw_input_id),
-                        kind=item.kind,
-                        extra=item.extra,
-                        created_at=item.created_at,
-                    )
-                    for item in group.items
-                ],
-            )
-            for group in groups
-        ]
-    )
+    groups = await confirm_service.list_confirmations(session, raw_input_id=raw_input_id)
+    return ok([_group_out(group) for group in groups])
+
 
 
 @router.post(

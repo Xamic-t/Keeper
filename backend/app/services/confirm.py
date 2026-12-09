@@ -408,7 +408,9 @@ async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int
     return result
 
 
-async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
+async def list_confirmations(
+    session: AsyncSession, *, raw_input_id: int | None = None
+) -> list[ConfirmationGroup]:
     """待确认条目，按人分组。归属待定的材料单独一组。
 
     组顺序必须**稳定**：用户点掉一条时，剩下的组不能换位置。
@@ -422,6 +424,9 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
         .where(Fact.status == "pending")
         .order_by(Fact.created_at.desc())
     )
+    if raw_input_id is not None:
+        # v3.8（docs/50 F2）：投喂页「查看这批抽出了什么」按材料过滤
+        stmt = stmt.where(Fact.source_id == raw_input_id)
     rows = (await session.execute(stmt)).all()
 
     grouped: dict[int, ConfirmationGroup] = {}
@@ -444,15 +449,19 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
 
     # D-11：AI 抽出来的新人。它和这个人名下的事实共用同一个分组（同一个 person_id）。
     pending_persons = (
-        (
-            await session.execute(
-                select(Person)
-                .where(Person.status == "pending")
-                .order_by(Person.created_at.desc())
+        []
+        if raw_input_id is not None
+        else (
+            (
+                await session.execute(
+                    select(Person)
+                    .where(Person.status == "pending")
+                    .order_by(Person.created_at.desc())
+                )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
     )
     for person in pending_persons:
         group = grouped.setdefault(
@@ -478,14 +487,15 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
 
     # D-16：待确认的事件与往来也进队列。生日 / 金额抽错代价最高，
     # 所以 confidence 记 0.0 —— 组内排序是「置信度低的在前」，它们会被顶到最上面。
-    event_rows = (
-        await session.execute(
-            select(Event, Person.nickname)
-            .outerjoin(Person, Person.id == Event.person_id)
-            .where(Event.status == "pending")
-            .order_by(Event.created_at.desc())
-        )
-    ).all()
+    event_stmt = (
+        select(Event, Person.nickname)
+        .outerjoin(Person, Person.id == Event.person_id)
+        .where(Event.status == "pending")
+        .order_by(Event.created_at.desc())
+    )
+    if raw_input_id is not None:
+        event_stmt = event_stmt.where(Event.source_id == raw_input_id)
+    event_rows = (await session.execute(event_stmt)).all()
     for event, nickname in event_rows:
         group = grouped.setdefault(
             event.person_id,
@@ -514,14 +524,15 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
             )
         )
 
-    ledger_rows = (
-        await session.execute(
-            select(Ledger, Person.nickname)
-            .join(Person, Person.id == Ledger.person_id)
-            .where(Ledger.status == "pending")
-            .order_by(Ledger.created_at.desc())
-        )
-    ).all()
+    ledger_stmt = (
+        select(Ledger, Person.nickname)
+        .join(Person, Person.id == Ledger.person_id)
+        .where(Ledger.status == "pending")
+        .order_by(Ledger.created_at.desc())
+    )
+    if raw_input_id is not None:
+        ledger_stmt = ledger_stmt.where(Ledger.source_id == raw_input_id)
+    ledger_rows = (await session.execute(ledger_stmt)).all()
     for entry, nickname in ledger_rows:
         group = grouped.setdefault(
             entry.person_id,
@@ -550,18 +561,16 @@ async def list_confirmations(session: AsyncSession) -> list[ConfirmationGroup]:
         )
 
     # 归属待定：识别出来是聊天，但没判出是谁 → 用对话原文让用户指人
-    pending_person = (
-        (
-            await session.execute(
-                select(RawInput)
-                .where(RawInput.person_id.is_(None), RawInput.status == "done")
-                .order_by(RawInput.created_at.desc())
-                .limit(20)
-            )
-        )
-        .scalars()
-        .all()
+    unattributed_stmt = (
+        select(RawInput)
+        .where(RawInput.person_id.is_(None), RawInput.status == "done")
+        .order_by(RawInput.created_at.desc())
     )
+    if raw_input_id is not None:
+        unattributed_stmt = unattributed_stmt.where(RawInput.id == raw_input_id)
+    else:
+        unattributed_stmt = unattributed_stmt.limit(20)
+    pending_person = (await session.execute(unattributed_stmt)).scalars().all()
 
     if pending_person:
         # 一次取回这批材料的全部对话片段，在内存里取每组的第一句。
