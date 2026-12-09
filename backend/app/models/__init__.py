@@ -16,6 +16,8 @@ from app.models.person import Person
 from app.models.profile_field import ProfileField
 from app.models.relationship import Relationship
 from app.models.todo import Todo
+from app.models.todo_reminder import TodoReminder
+from app.models.todo_template import TodoTemplate
 from app.models.user import User
 from app.models.vector import VectorChunk
 
@@ -36,6 +38,8 @@ __all__ = [
     "Reminder",
     "Tag",
     "Todo",
+    "TodoReminder",
+    "TodoTemplate",
     "User",
     "VectorChunk",
 ]

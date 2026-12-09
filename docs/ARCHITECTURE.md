@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.7 · 2026-12-09（`docs/50` 第 1 轮对话体验落地：新增前端依赖 **markdown-it**（§7.6.1，禁 raw HTML）与助理回答的**实时步骤条**口径（§23.8）；后端新增 `assistant_max_tokens` 默认值调整与 `truncated` 口径（§7.6 / `docs/07`）。表结构、部署拓扑、认证一律未变）
+> 版本：v3.8 · 2026-12-09（`docs/50` 第 2/3 轮落地：待办模板表化 + 提醒策略（§23.10）、标签分两类 + 角色两级（§23.11）；新增表 `todo_templates` / `todo_reminders` / `person_tags`，`todos` 加 `remind_policy` / `remind_offsets`）
 
 ---
 
@@ -1711,12 +1711,35 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 > ⚠️ `rebuild_tags` 删除后，`tags` 是派生表但**不会在 reassign / 合并人之后重算** → 标签会过期。
 > 已登记 `docs/29` **D-32** 待拍板。
 
+### 23.10 待办模板与提醒策略（v3.8，`docs/50` B2/E2/E3）
+
+| 规则 | 说明 |
+|---|---|
+| **模板表化** | 硬编码的 `DAILY_TEMPLATE` 3 条换成 `todo_templates` 表；**停用不删除**（`DELETE` = `is_active=false`），只在「该用户一行都没有」时播种默认 3 条 |
+| **今日页是待办主入口** | 新建 / 编辑（抽屉）/ 删除都在今日页；`/todos` 保留路由做深链接，页面改成引导页（不再当主 CRUD） |
+| **提醒策略字段** | `todos.remind_policy`（`none/once/daily/weekly/custom`）+ `remind_offsets int[]`（如 `{3,0}` = 提前 3 天 + 当天，上限 5 个、取值 0..60） |
+| **计划表 + 唯一约束** | 新增 `todo_reminders`，`UNIQUE (user_id, todo_id, remind_on)` 保证「同一天只推一次」；**不许靠应用层先查后插**（§23.4 同一条） |
+| **重算时机** | 改策略 / 改截止日 → 删该待办 `pending` 计划重算；待办 done/dropped → 剩余 pending 置 `skipped`；已 `sent` 的永不回滚 |
+| **调度** | `jobs/daily` 在扫事件之外，再扫「今天有 pending 计划的待办」并推送；单用户异常必须隔离（§23.4） |
+| **不变** | 提醒转待办仍靠 `todos UNIQUE (user_id, source, source_id)`；今日页 `tasks` 结构不变，待办项多带 `remind_policy` / `remind_offsets` 供界面显示 |
+
+### 23.11 标签分两类与角色两级（v3.8，`docs/50` C1/C2/D1）
+
+| 规则 | 说明 |
+|---|---|
+| **两类标签** | ① **人设标签**（`person_tags`，人工维护：角色/职业/年龄段/财富层级）；② **事实派生标签**（`tags`，由 confirmed facts 派生，仅作检索，**不进列表主视觉**） |
+| **派生收紧** | `derive_tags` 只允许 `structure` / `preference` 且非短半衰期；`situation` / `mood` **不升格为标签**，只留在事实里 |
+| **角色两级** | `persons.subject_type`（个人/企业客户/终端用户/决策团队）× `relationship.roles`（客户/哥姐/经销商/供应商/决策人/终端用户 + **自定义**）；前端一律显示中文，不出现 `ge_jie` |
+| **投喂判角色** | 抽取 prompt 新建 `v5`：先判「哥姐 / 客户」（默认客户）；**改 prompt 必须新建 `vN` + 升 `PROMPT_VERSION`** |
+| **综述自动更新** | 确认事实 / 新增往来后**异步**重写综述（失败保留旧文案，前端显示「更新中」），不再靠用户点「重写」 |
+
 ---
 
 ## 变更记录
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-09 | v3.8 | **`docs/50` 第 2/3 轮落地**：① 新增 **§23.10**——待办模板表化（`todo_templates`，停用不删除）、提醒策略（`todos.remind_policy` / `remind_offsets`）+ 计划表 `todo_reminders`（`UNIQUE (user_id, todo_id, remind_on)` 保幂等）、`/todos` 降级为引导页；② 新增 **§23.11**——标签分两类（`person_tags` 人设标签 vs `tags` 事实派生）、派生只允许 `structure/preference`、角色两级（`subject_type` × `roles`，允许自定义）+ 抽取 prompt `v5` 判哥姐/客户、综述异步自动更新。**新增表 3 张**（`todo_templates` / `todo_reminders` / `person_tags`），`todos` 加 2 列；**部署拓扑、认证、接口前缀一律未变**。 |
 | 2026-12-09 | v3.7 | **`docs/50` 第 1 轮（对话体验）落地**：① §7.6.1 新增前端依赖 **`markdown-it` 15.x**（只给助理气泡渲染 Markdown）+ 三条安全落地约束（`html:false` / 外链 `noopener noreferrer nofollow` / 唯一出口 `lib/markdown.ts`）；② §23.8「过程默认折叠」改为**流式时步骤条实时展开、结束后折叠成「查了 N 个工具 · X 秒」**（SSE 契约与 `callId` 配对不变）；③ 助理回答上限 `assistant_max_tokens` 默认 **800 → 4096**、整轮预算 **20 → 45 秒**（原值是按"只记事不写长文"设的，实测建议类回答会被截断；两者必须同时调，只调上限会大面积触发超时兜底），`final` 事件新增 `truncated` 口径；④ 助理 prompt 新增 `v2_assistant.md`（方案类回答规范），`PROMPT_VERSION` v1 → **v2**。**表结构、部署拓扑、接口路径、认证一律未变**；新增前端依赖仅 1 个。 |
 | 2026-12-08 | v3.6 | **用户批量拍板落地（`docs/29` C-9）**：① 新增 **§23**——抽取产物一律待确认态（P0 红线，D-16）、推送与外部出口（D-15/D-19/D-20）、列表上限（D-21）、事务与幂等（D-17/D-18/D-23）、隐私与审计（D-25/D-8/D-6）、数据模型变更（D-1/D-27/D-28/D-29）、抽取行为变更（D-11）、前端「对话即入口」IA（D-26/D-31）、死代码与启动校验（D-2/D-3）；② §8.11 新增硬规则 6「测试库与开发库必须隔离」（D-9，独立 `keeper_test`）；③ §15.2 补「RLS 登记实现只有一处、调用点可有多处」（D-22，`db.scoped_session(user_id)`）；④ §22 变更纪律新增三行（改表结构 / 改测试库拓扑 / 改前端信息架构）。**部署拓扑**：仅 Dockerfile CMD 增加 `--proxy-headers --forwarded-allow-ips="*"`；**新增表**：`admin_audit_logs`、`profile_fields`（阶段 G）；**删除字段**：`persons.avatar_path`。 |
 | 2026-12-07 | v3.5 | **P1 首屏体积整改（不改视觉、不改行为）**：① §7.6.2 落地约束 4 改为「只挂实际有调用者的 Provider」——`NNotificationProvider` 全项目零 `useNotification` 调用，撤掉（省约 16 KB 生成字节）；② 新增落地约束 5「首屏体积纪律」——`App.vue` 不再 `import { lightTheme }`（不传 `theme` 时各组件回退自带 light 主题，视觉等价；显式传会把全部组件 light 主题与 cssr 拖进入口 chunk，实测入口 361 KB → 290 KB、gzip 114.75 → 98.53 KB），并要求离线演示数据模块按需 `import()`；③ 原约束 5/6 顺延为 6/7。**依赖清单、表数、部署拓扑、后端、接口、认证一律未变**；未新增任何依赖。 |

@@ -1,34 +1,119 @@
 """待办：把"要做的事"记下来，勾掉。
 
-对应文档：specs/10-todos.md
+对应文档：specs/10-todos.md、`docs/06` §5.12
 
-三条规则：
+五条规则：
   ① 待办可以不挂人（"回复昨天的私信"不属于任何人）
   ② 删人不删任务——todos.person_id 是唯一用 SET NULL 的外键
   ③ 待办不设确认队列：错了删掉就行（宪法原则三的例外）
+  ④ 模板不硬编码（v3.8）：默认 3 条只在"这个用户一条模板都没有"时播种，
+     之后可改/可停用，**停用不删除**（docs/50 B2）
+  ⑤ 提醒策略落计划表（v3.8）：`todo_reminders` 的
+     `UNIQUE (user_id, todo_id, remind_on)` 保证同一天只推一次（docs/50 E2/E3）
 """
 
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
 from app.models.person import Person
 from app.models.todo import Todo
+from app.models.todo_reminder import TodoReminder
+from app.models.todo_template import TodoTemplate
+from app.services import notify
 
 logger = logging.getLogger(__name__)
 
 STATUSES = {"open", "done", "dropped"}
+REMIND_POLICIES = {"none", "once", "daily", "weekly", "custom"}
+# 偏移上限：一次待办最多 5 个提醒点、最多提前 60 天。防手滑建出几百条计划。
+MAX_OFFSETS = 5
+MAX_OFFSET_DAYS = 60
+# 每日策略最多铺多少天（含当天）
+MAX_DAILY_SPAN = 60
 
-# 每日固定模板。V2 做成用户可编辑，V1 先写死。
-DAILY_TEMPLATE: tuple[tuple[str, str], ...] = (
+# 默认每日模板：只在用户一条模板都没有时播种（迁移 0017 对存量用户已播种一次）
+DEFAULT_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("复盘今日数据", "看一遍今天的互动量、涨粉、成交"),
     ("回复私信", "把还没回的私信清一遍，别过夜"),
     ("更新哥姐动态", "有没有该记的新情况，随手投喂"),
 )
+
+
+def normalize_remind(policy: str | None, offsets: list[int] | None) -> tuple[str, list[int]]:
+    """校验并归一化提醒策略。写错值当场 400，不静默存进去。
+
+    `roles` 那种"写错不报错、库里没 CHECK"的坑在这里不重演：
+    策略有 CHECK，偏移也在服务层卡死范围。
+    """
+    resolved = policy or "once"
+    if resolved not in REMIND_POLICIES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "提醒策略不合法", status_code=400)
+
+    if resolved == "none":
+        return resolved, []
+
+    values = [int(item) for item in (offsets or [0])]
+    if not values:
+        values = [0]
+    if len(values) > MAX_OFFSETS:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR, f"最多 {MAX_OFFSETS} 个提醒点", status_code=400
+        )
+    for value in values:
+        if value < 0 or value > MAX_OFFSET_DAYS:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                f"提前天数只能是 0–{MAX_OFFSET_DAYS}",
+                status_code=400,
+            )
+    # 去重保序：{3,3,0} 只留一条 3
+    deduped = list(dict.fromkeys(values))
+    # once/custom 尊重用户填的；daily/weekly 的偏移由系统算，这里只做占位
+    return resolved, deduped
+
+
+def _offsets_for(policy: str, offsets: list[int], due_date: date | None, today: date) -> list[int]:
+    """把策略翻译成"提前几天"的列表。所有策略最终都归约成偏移。"""
+    if due_date is None or policy == "none":
+        return []
+    if policy == "daily":
+        span = (due_date - today).days
+        if span < 0:
+            span = 0
+        span = min(span, MAX_DAILY_SPAN)
+        return list(range(0, span + 1))
+    if policy == "weekly":
+        return [0, 7, 14, 21]
+    return list(offsets)
+
+
+def plan_reminders(
+    *, policy: str, offsets: list[int], due_date: date | None, today: date
+) -> list[tuple[date, int]]:
+    """算出这条待办该在哪些天提醒。返回 [(提醒日, 提前天数)]，按日期升序。
+
+    只保留今天及以后的：创建得晚，错过的"提前 3 天"不该补发（补发只会更晚）。
+    """
+    days = _offsets_for(policy, offsets, due_date, today)
+    if not days or due_date is None:
+        return []
+    # 已经逾期的待办：所有偏移都落在过去，仍要今天再提一次——否则逾期任务
+    # 从"提醒计划"里彻底消失，只能靠用户自己翻列表（与 reminder 的 pending 同思路）
+    if due_date < today:
+        return [(today, 0)]
+    pairs: dict[date, int] = {}
+    for offset in sorted(set(days)):
+        remind_on = due_date - timedelta(days=offset)
+        if remind_on < today:
+            continue
+        pairs.setdefault(remind_on, offset)
+    return sorted(pairs.items())
 
 
 async def list_todos(
@@ -63,12 +148,19 @@ async def create_todo(
     source: str = "manual",
     source_id: int | None = None,
     ai_reason: str | None = None,
+    remind_policy: str | None = None,
+    remind_offsets: list[int] | None = None,
 ) -> Todo:
-    """新增一条待办。"""
+    """新增一条待办。顺带把提醒计划铺好。"""
     if source not in {"template", "ai", "reminder", "manual"}:
         raise AppError(ErrorCode.VALIDATION_ERROR, "待办来源不合法", status_code=400)
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    policy, offsets = normalize_remind(remind_policy, remind_offsets)
+    # 模板类待办默认不提醒：它每天都生成，再推一次纯属打扰
+    if source == "template":
+        policy, offsets = "none", []
 
     todo = Todo(
         user_id=user_id,
@@ -80,8 +172,12 @@ async def create_todo(
         ai_reason=ai_reason,
         due_date=due_date,
         status="open",
+        remind_policy=policy,
+        remind_offsets=offsets,
     )
     session.add(todo)
+    await session.flush()
+    await _replace_plans(session, todo, policy, offsets)
     await session.commit()
     return todo
 
@@ -93,20 +189,33 @@ async def update_todo(session: AsyncSession, todo_id: int, changes: dict[str, An
     根本不会出现在里面。也就是说，这里收到 None 只有一种含义：调用方显式要求清空。
     以前统一 `if value is None: continue`，导致"清空截止日"静默失败，
     而界面照样提示"日期已清掉"——用户以为删了，刷新又回来。
+
+    提醒重算（v3.8）：改了 `remind_policy` / `remind_offsets` / `due_date` 就重铺计划；
+    待办变 done/dropped 时把剩余 `pending` 置 `skipped`（已发的 `sent` 不动）。
     """
     todo = await session.get(Todo, todo_id)
     if todo is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
 
-    allowed = {"title", "detail", "due_date", "person_id", "status", "ai_reason"}
+    allowed = {
+        "title",
+        "detail",
+        "due_date",
+        "person_id",
+        "status",
+        "ai_reason",
+        "remind_policy",
+        "remind_offsets",
+    }
     # 允许置空的字段：这些在数据库里可空，清空是有意义的操作
     nullable = {"detail", "due_date", "person_id", "ai_reason"}
 
+    replan = False
     for key, value in changes.items():
         if key not in allowed:
             continue
         if value is None and key not in nullable:
-            # title / status 是必填，传 null 当作没传（Pydantic 已经挡了一层，这里是兜底）
+            # title / status / remind_policy 是必填，传 null 当作没传（Pydantic 挡了一层，这里兜底）
             continue
         if key == "status":
             if value not in STATUSES:
@@ -116,7 +225,18 @@ async def update_todo(session: AsyncSession, todo_id: int, changes: dict[str, An
             continue
         if key == "person_id" and value is not None and await session.get(Person, value) is None:
             raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+        if key in {"remind_policy", "remind_offsets", "due_date"}:
+            replan = True
         setattr(todo, key, value)
+
+    policy, offsets = normalize_remind(todo.remind_policy, todo.remind_offsets)
+    todo.remind_policy = policy
+    todo.remind_offsets = offsets
+
+    if todo.status in {"done", "dropped"}:
+        await _skip_pending(session, todo.id)
+    elif replan:
+        await _replace_plans(session, todo, policy, offsets)
 
     session.add(todo)
     await session.commit()
@@ -124,12 +244,121 @@ async def update_todo(session: AsyncSession, todo_id: int, changes: dict[str, An
 
 
 async def delete_todo(session: AsyncSession, todo_id: int) -> None:
-    """删待办。"""
+    """删待办。计划表是 ON DELETE CASCADE，跟着一起走。"""
     todo = await session.get(Todo, todo_id)
     if todo is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
     await session.delete(todo)
     await session.commit()
+
+
+# ── 提醒计划 ─────────────────────────────────────────────
+
+
+async def _replace_plans(
+    session: AsyncSession, todo: Todo, policy: str, offsets: list[int]
+) -> None:
+    """删掉未发出的计划，按当前策略重铺。已 sent 的保留（审计）。"""
+    if todo.id is None:
+        return
+    await session.execute(
+        delete(TodoReminder).where(
+            TodoReminder.todo_id == todo.id, TodoReminder.status == "pending"
+        )
+    )
+    today = local_today()
+    for remind_on, offset in plan_reminders(
+        policy=policy, offsets=offsets, due_date=todo.due_date, today=today
+    ):
+        session.add(
+            TodoReminder(
+                user_id=todo.user_id,
+                todo_id=todo.id,
+                remind_on=remind_on,
+                offset_days=offset,
+                status="pending",
+            )
+        )
+
+
+async def _skip_pending(session: AsyncSession, todo_id: int) -> None:
+    """待办完成后，剩余未发的提醒置 skipped。"""
+    rows = (
+        (
+            await session.execute(
+                select(TodoReminder).where(
+                    TodoReminder.todo_id == todo_id, TodoReminder.status == "pending"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        row.status = "skipped"
+        session.add(row)
+
+
+async def list_reminders(session: AsyncSession, todo_id: int) -> list[TodoReminder]:
+    """一条待办的提醒计划（按日期升序）。找不到待办返回 404。"""
+    todo = await session.get(Todo, todo_id)
+    if todo is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
+    return list(
+        (
+            await session.execute(
+                select(TodoReminder)
+                .where(TodoReminder.todo_id == todo_id)
+                .order_by(TodoReminder.remind_on)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def send_due_reminders(session: AsyncSession, today: date | None = None) -> tuple[int, int]:
+    """把今天（含逾期未发）该推的待办提醒推出去。返回 (sent, pending)。
+
+    幂等靠计划表：同一条 `(todo, remind_on)` 只有一行，推成功置 `sent`，
+    进程重启 / 重跑都不会再推一次。推失败**留 pending**——和 `reminders`
+    一个口径：没推出去不等于不用提醒，明天还会再试。
+    """
+    reference = today or local_today()
+    rows = (
+        await session.execute(
+            select(TodoReminder, Todo)
+            .join(Todo, Todo.id == TodoReminder.todo_id)
+            .where(
+                TodoReminder.status == "pending",
+                TodoReminder.remind_on <= reference,
+                Todo.status == "open",
+            )
+            .order_by(TodoReminder.remind_on)
+        )
+    ).all()
+
+    sent = 0
+    pending = 0
+    for reminder, todo in rows:
+        when = todo.due_date.isoformat() if todo.due_date else "未定"
+        offset_text = "当天" if reminder.offset_days == 0 else f"还剩 {reminder.offset_days} 天"
+        message = notify.Outgoing(
+            title=f"待办提醒：{todo.title}",
+            markdown=f"**{todo.title}**\n截止 {when}（{offset_text}）",
+            text=f"{todo.title}\n截止 {when}（{offset_text}）",
+        )
+        channel = await notify.push(session, reminder.user_id, message)
+        if channel:
+            reminder.status = "sent"
+            reminder.sent_at = datetime.now(UTC)
+            session.add(reminder)
+            sent += 1
+        else:
+            pending += 1
+    if sent:
+        await session.commit()
+    return sent, pending
 
 
 async def ensure_daily_template(session: AsyncSession, user_id: int, today: date) -> int:
@@ -141,6 +370,8 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
     同时把**以前没做完的模板任务**置为 dropped：
     "今天复盘数据"这种事昨天没做就算了，不能今天还在今日页挂一条昨天的，
     否则几天不打开就堆出十条一模一样的，清单就没法看了。
+
+    v3.8：模板来自 `todo_templates`（用户可改/可停用）；一条模板都没有时播种默认 3 条。
     """
     # 并发保护（评审 P2-4）：先查后插之间有窗口，两个请求同时进来会各插一遍。
     # 用事务级 advisory lock 把"这个人这一天"锁住，第二个请求会等第一个提交，
@@ -192,16 +423,57 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
             await session.commit()
         return 0
 
-    for title, detail in DAILY_TEMPLATE:
+    templates = await active_templates(session, user_id)
+    for template in templates:
         session.add(
             Todo(
                 user_id=user_id,
-                title=title,
-                detail=detail,
+                title=template.title,
+                detail=template.detail,
                 source="template",
+                source_id=template.id,
                 due_date=today,
                 status="open",
+                # 模板每天都有，不单独推提醒
+                remind_policy="none",
+                remind_offsets=[],
             )
         )
     await session.commit()
-    return len(DAILY_TEMPLATE)
+    return len(templates)
+
+
+async def active_templates(session: AsyncSession, user_id: int) -> list[TodoTemplate]:
+    """这个用户启用的模板；一条模板都没有时播种默认 3 条（不提交，由调用方提交）。"""
+    rows = list(
+        (
+            await session.execute(
+                select(TodoTemplate)
+                .where(TodoTemplate.user_id == user_id, TodoTemplate.is_active.is_(True))
+                .order_by(TodoTemplate.position, TodoTemplate.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if rows:
+        return rows
+
+    total = (
+        await session.execute(
+            select(func.count()).select_from(TodoTemplate).where(TodoTemplate.user_id == user_id)
+        )
+    ).scalar_one()
+    # 有行但全停用 → 用户主动关掉了，不再种回来
+    if total:
+        return []
+
+    seeded: list[TodoTemplate] = []
+    for index, (title, detail) in enumerate(DEFAULT_TEMPLATES):
+        template = TodoTemplate(
+            user_id=user_id, title=title, detail=detail, position=index, is_active=True
+        )
+        session.add(template)
+        seeded.append(template)
+    await session.flush()
+    return seeded

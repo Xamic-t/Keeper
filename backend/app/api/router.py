@@ -20,6 +20,7 @@ from app.api import (
     reminders,
     settings,
     today,
+    todo_templates,
     todos,
 )
 
@@ -42,6 +43,7 @@ api_router.include_router(facts.router)
 api_router.include_router(ledger.router)
 api_router.include_router(events.router)
 api_router.include_router(todos.router)
+api_router.include_router(todo_templates.router)
 api_router.include_router(reminders.router)
 api_router.include_router(today.router)
 api_router.include_router(settings.router)

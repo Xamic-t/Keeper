@@ -13,9 +13,12 @@ from sqlalchemy import (
     Date,
     DateTime,
     Index,
+    Integer,
     Text,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlmodel import Field, SQLModel
 
 
@@ -28,6 +31,12 @@ class Todo(SQLModel, table=True):
             "source IN ('template', 'ai', 'reminder', 'manual')", name="ck_todo_source"
         ),
         CheckConstraint("status IN ('open', 'done', 'dropped')", name="ck_todo_status"),
+        # v3.8（docs/50 E2/E3）：提醒频率。CHECK 写在库里，写错值直接报错，
+        # 不像 roles 那样"写错不报错"。
+        CheckConstraint(
+            "remind_policy IN ('none', 'once', 'daily', 'weekly', 'custom')",
+            name="ck_todo_remind_policy",
+        ),
         Index("ix_todo_user_status_due", "user_id", "status", "due_date"),
         Index("ix_todo_person", "person_id"),
     )
@@ -47,6 +56,22 @@ class Todo(SQLModel, table=True):
         max_length=20,
         nullable=False,
         sa_column_kwargs={"server_default": "open"},
+    )
+    # v3.8：提醒策略。none 不提醒；once 按 remind_offsets 各提醒一次；
+    # daily 从今天到截止日每天提醒；weekly 每周一次（最多 4 次）；
+    # custom 与 once 同算法，只是 offsets 用户自己填。
+    remind_policy: str = Field(
+        default="once",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": "once"},
+    )
+    # 提前几天提醒：{3, 0} = 提前 3 天 + 当天各一次
+    remind_offsets: list[int] = Field(
+        default_factory=lambda: [0],
+        sa_column=Column(
+            ARRAY(Integer), nullable=False, server_default=text("'{0}'::int[]")
+        ),
     )
     done_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     created_at: datetime = Field(
