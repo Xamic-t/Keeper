@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -39,7 +39,7 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -348,6 +348,23 @@ async def _resolve_or_create_person(
         logger.info("extract merged to existing person person_id=%s", found)
         return found
 
+    # 同一批截图里同一个人会被反复读到。pending 的人还没被确认，但**同名就是同一个人**
+    # 的概率远高于"两个同名的新人"，直接复用，避免一次投喂建出两个「小赵」。
+    pending_id = (
+        await session.execute(
+            select(Person.id)
+            .where(
+                Person.status == "pending",
+                func.lower(Person.nickname) == name.lower(),
+            )
+            .order_by(Person.id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if pending_id is not None:
+        logger.info("extract merged to pending person person_id=%s", pending_id)
+        return pending_id
+
     summary = await person_service.create_person(
         session,
         user_id,
@@ -368,8 +385,12 @@ async def persist_candidates(
     raw_input_id: int,
     person_id: int | None,
     result: ExtractionResult,
-) -> None:
-    """把抽取结果写成待确认记录。事实/事件必须挂人，归属不明就先不落。"""
+) -> int | None:
+    """把抽取结果写成待确认记录。返回**最终归属的人**（可能由 detected_name 新建）。
+
+    事实/事件必须挂人，归属不明就先不落；调用方要用返回值回填 raw_input.person_id，
+    不能再用 `result.person_id`（那是模型的原始判断，可能是 None，会覆盖掉这里的结果）。
+    """
     await _clear_previous(session, raw_input_id)
 
     for index, segment in enumerate(result.segments):
@@ -391,7 +412,7 @@ async def persist_candidates(
         person_id = await _resolve_or_create_person(session, user_id, result)
         if person_id is None:
             # 归属待定：只留对话原文，等用户在确认队列里指定人
-            return
+            return None
         # 归属回填：事实已经挂到这个人身上了，raw_input 也必须写同一个 person_id，
         # 否则「归属待定」列表里还会出现这张图，用户会以为没识别出来
         # （2026-12-09 用 11 张真实截图验收时抓到：9096 的 facts 有人、raw_input 却是 NULL）
@@ -464,6 +485,8 @@ async def persist_candidates(
         person.summary_stale = True
         session.add(person)
 
+    return person_id
+
 
 async def extract_from_raw_input(
     raw_input_id: int, user_id: int, forced_person_id: int | None = None
@@ -507,7 +530,7 @@ async def extract_from_raw_input(
             if forced_person_id is not None:
                 result.person_id = forced_person_id
 
-            await persist_candidates(
+            resolved_person_id = await persist_candidates(
                 session,
                 user_id=user_id,
                 raw_input_id=raw_input_id,
@@ -515,7 +538,9 @@ async def extract_from_raw_input(
                 result=result,
             )
 
-            raw_input.person_id = result.person_id
+            # 用 persist 的返回值（可能是由 detected_name 新建的 pending 人），
+            # 不能用 result.person_id —— 那是模型原始判断，会把归属覆盖回 NULL
+            raw_input.person_id = resolved_person_id
             raw_input.status = "done"
             raw_input.error_msg = None
             raw_input.processed_at = datetime.now(UTC)

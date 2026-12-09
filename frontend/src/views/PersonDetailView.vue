@@ -5,6 +5,7 @@ import {
   NAlert,
   NButton,
   NCard,
+  NCheckbox,
   NDatePicker,
   NInput,
   NSelect,
@@ -17,7 +18,7 @@ import {
 } from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { FactOut, LedgerOut, PersonDetail } from '@/api/types'
+import type { FactOut, LedgerOut, PersonDetail, ProfileFieldOut } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -38,6 +39,13 @@ const dialog = useDialog()
 const personId = Number(route.params.id)
 const detail = ref<PersonDetail | null>(null)
 const facts = ref<FactOut[]>([])
+// 自定义字段（D-29）：定义来自 /profile-fields，值存在 persons.profile
+const profileFields = ref<ProfileFieldOut[]>([])
+const profileForm = reactive<Record<string, unknown>>({})
+const editingProfile = ref(false)
+const savingProfile = ref(false)
+const addingField = ref(false)
+const newField = reactive({ label: '', type: 'text', layer: 'meta' })
 const ledger = ref<LedgerOut[]>([])
 const timeline = ref<TimelineItem[]>([])
 const loading = ref(true)
@@ -87,6 +95,20 @@ const SUBJECT_LABELS: Record<string, string> = {
   end_user: '终端用户',
   decision_team: '决策团队',
 }
+const FIELD_TYPES = [
+  { label: '文本', value: 'text' },
+  { label: '数字', value: 'number' },
+  { label: '日期', value: 'date' },
+  { label: '单选', value: 'select' },
+  { label: '多选', value: 'multi_select' },
+  { label: '是/否', value: 'bool' },
+]
+const FIELD_LAYERS = [
+  { label: '元数据', value: 'meta' },
+  { label: '行为', value: 'behavior' },
+  { label: '态度', value: 'attitude' },
+]
+
 const LAYER_LABELS: Record<string, string> = {
   meta: '元数据',
   behavior: '行为',
@@ -132,6 +154,14 @@ async function load() {
       api.get<TimelineItem[]>(`/persons/${personId}/timeline`),
     ])
     detail.value = person
+    for (const key of Object.keys(profileForm)) delete profileForm[key]
+    Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
+    // 字段定义是增强信息：拿不到不影响档案主体
+    try {
+      profileFields.value = await api.get<ProfileFieldOut[]>('/profile-fields')
+    } catch {
+      profileFields.value = []
+    }
     facts.value = factList
     ledger.value = ledgerList
     timeline.value = timelineList
@@ -451,6 +481,70 @@ function removePerson() {
   })
 }
 
+async function saveProfile() {
+  if (savingProfile.value) return
+  savingProfile.value = true
+  message.value = ''
+  try {
+    const payload: Record<string, unknown> = {}
+    for (const field of profileFields.value) {
+      const value = profileForm[field.key]
+      if (value === undefined || value === null || value === '') continue
+      payload[field.key] = value
+    }
+    await api.patch(`/persons/${personId}`, { profile: payload })
+    if (detail.value) detail.value.profile = payload
+    editingProfile.value = false
+    message.value = '画像已保存'
+  } catch (err) {
+    message.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    savingProfile.value = false
+  }
+}
+
+async function addProfileField() {
+  if (addingField.value) return
+  if (!newField.label.trim()) {
+    message.value = '字段名不能为空'
+    return
+  }
+  addingField.value = true
+  try {
+    // key 内部用，用户只看到 label；加时间戳避免重复
+    const key = `f_${Date.now().toString(36)}`
+    await api.post('/profile-fields', {
+      key,
+      label: newField.label.trim(),
+      type: newField.type,
+      layer: newField.layer,
+    })
+    profileFields.value = await api.get<ProfileFieldOut[]>('/profile-fields')
+    newField.label = ''
+    message.value = '字段已添加，填完点保存'
+  } catch (err) {
+    message.value = err instanceof Error ? err.message : '加字段失败'
+  } finally {
+    addingField.value = false
+  }
+}
+
+function fieldOptions(field: ProfileFieldOut): { label: string; value: string }[] {
+  return field.options.map((item) => {
+    if (typeof item === 'string') return { label: item, value: item }
+    const record = item as { label?: string; value?: unknown }
+    return { label: record.label ?? String(record.value ?? ''), value: String(record.value ?? '') }
+  })
+}
+
+const profileText = (key: string): string => {
+  const value = profileForm[key]
+  return value === undefined || value === null ? '' : String(value)
+}
+const setProfileText = (key: string, value: string) => {
+  profileForm[key] = value
+}
+
 onMounted(load)
 </script>
 
@@ -592,6 +686,94 @@ onMounted(load)
       <!-- 标签 -->
       <section v-if="detail.tags.length" class="mb-4 flex flex-wrap gap-1">
         <NTag v-for="tag in detail.tags" :key="tag" size="small">{{ tag }}</NTag>
+      </section>
+
+      <!-- 自定义字段（D-29） -->
+      <section class="mb-6">
+        <div class="mb-2 flex items-center justify-between">
+          <h2 class="text-sm font-medium text-ink-soft">自定义字段</h2>
+          <NButton
+            quaternary
+            size="tiny"
+            class="text-sm text-accent hover:text-accent-deep"
+            @click="editingProfile = !editingProfile"
+          >
+            {{ editingProfile ? '收起' : '编辑画像' }}
+          </NButton>
+        </div>
+        <NCard :content-style="{ padding: 0 }">
+          <p v-if="!profileFields.length" class="px-4 py-3 text-xs text-ink-soft">
+            还没有自定义字段。点「编辑画像」可以在下面加一个（每账号最多 30 个、必填最多 5 个）。
+          </p>
+          <div
+            v-for="field in profileFields"
+            :key="field.id"
+            class="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 text-sm last:border-b-0"
+          >
+            <div class="min-w-0">
+              <div class="truncate">{{ field.label }}</div>
+              <div class="text-[11px] text-ink-soft">
+                {{ layerLabel(field.layer) }}<span v-if="field.required"> · 必填</span>
+              </div>
+            </div>
+            <div class="w-1/2 shrink-0">
+              <NSelect
+                v-if="field.type === 'select'"
+                :value="profileText(field.key)"
+                :options="fieldOptions(field)"
+                :disabled="!editingProfile"
+                clearable
+                @update:value="(value: string | null) => setProfileText(field.key, value ?? '')"
+              />
+              <NSelect
+                v-else-if="field.type === 'multi_select'"
+                :value="Array.isArray(profileForm[field.key]) ? (profileForm[field.key] as string[]) : []"
+                :options="fieldOptions(field)"
+                multiple
+                :disabled="!editingProfile"
+                @update:value="(value: string[]) => { profileForm[field.key] = value }"
+              />
+              <NCheckbox
+                v-else-if="field.type === 'bool'"
+                :checked="Boolean(profileForm[field.key])"
+                :disabled="!editingProfile"
+                @update:checked="(checked: boolean) => { profileForm[field.key] = checked }"
+              />
+              <NInput
+                v-else
+                :value="profileText(field.key)"
+                :disabled="!editingProfile"
+                :placeholder="field.type === 'date' ? 'YYYY-MM-DD' : field.label"
+                @update:value="(value: string) => setProfileText(field.key, value)"
+              />
+            </div>
+          </div>
+
+          <div v-if="editingProfile" class="space-y-2 border-t border-border px-4 py-3">
+            <p class="text-xs text-ink-soft">
+              加字段：字段名 + 类型 + 归到哪一层（元数据 / 行为 / 态度）
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <NInput v-model:value="newField.label" placeholder="如：决策链角色" class="min-w-0 flex-1" />
+              <NSelect v-model:value="newField.type" :options="FIELD_TYPES" class="w-28" />
+              <NSelect v-model:value="newField.layer" :options="FIELD_LAYERS" class="w-28" />
+            </div>
+            <div class="flex justify-end gap-2">
+              <NButton size="small" :loading="addingField" :disabled="addingField" @click="addProfileField">
+                添加字段
+              </NButton>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="savingProfile"
+                :disabled="savingProfile"
+                @click="saveProfile"
+              >
+                保存画像
+              </NButton>
+            </div>
+          </div>
+        </NCard>
       </section>
 
       <!-- 时间线 -->

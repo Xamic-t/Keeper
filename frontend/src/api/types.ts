@@ -200,6 +200,19 @@ export interface AdminUserOut {
   created_at: string
 }
 
+export interface ProfileFieldOut {
+  id: number
+  key: string
+  label: string
+  type: 'text' | 'number' | 'date' | 'select' | 'multi_select' | 'bool'
+  options: unknown[]
+  layer: 'meta' | 'behavior' | 'attitude'
+  subject_type: string | null
+  required: boolean
+  is_active: boolean
+  created_at: string
+}
+
 export interface AdminAuditLog {
   id: number
   actor_id: number
