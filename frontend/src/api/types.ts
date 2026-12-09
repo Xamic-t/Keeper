@@ -269,6 +269,8 @@ export interface AdminAuditLog {
 
 export interface SettingsOut {
   keep_original_images: boolean
+  prompt_versions?: { extract: string; assistant: string; reminder: string; summary: string }
+  models?: { vision: string; fallback: string }
   channels: {
     id: number
     kind: string

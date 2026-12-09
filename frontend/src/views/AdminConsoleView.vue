@@ -245,7 +245,8 @@ async function resetPassword(user: AdminUserOut) {
 }
 
 function backToApp() {
-  router.push({ name: 'today' })
+  // G2（docs/50）：owner 从后台显式切回业务应用，落在首页（对话）而不是今日
+  router.push({ name: 'assistant' })
 }
 
 async function signOut() {
@@ -437,7 +438,7 @@ onMounted(loadAll)
         <div class="mt-auto space-y-2 px-2 pt-6 text-sm">
           <div class="text-xs text-ink-soft">{{ auth.user?.display_name || auth.user?.username }}</div>
           <NButton quaternary class="block text-ink-soft hover:text-ink" @click="backToApp">
-            ← 返回应用
+            进入业务应用
           </NButton>
           <NButton quaternary class="block text-ink-soft hover:text-ink" @click="signOut">
             退出登录
@@ -450,7 +451,7 @@ onMounted(loadAll)
         <header class="mb-4 flex items-center justify-between lg:hidden">
           <div class="text-base font-semibold">管理后台</div>
           <div class="flex gap-3 text-sm">
-            <NButton quaternary class="text-ink-soft" @click="backToApp">返回应用</NButton>
+            <NButton quaternary class="text-ink-soft" @click="backToApp">进入业务应用</NButton>
             <NButton quaternary class="text-ink-soft" @click="signOut">退出</NButton>
           </div>
         </header>

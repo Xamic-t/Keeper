@@ -25,8 +25,11 @@ async function submit() {
   error.value = ''
   try {
     await auth.login(username.value, password.value)
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    router.push(redirect)
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    // G2（docs/50）：owner 登录默认直达管理后台，业务功能用另一个业务账号（真分离）。
+    // 后台左上角有「进入业务应用」可以显式切回来。
+    if (redirect) router.push(redirect)
+    else router.push(auth.user?.role === 'owner' ? { name: 'admin' } : { name: 'assistant' })
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : '登录失败，请稍后再试'
   } finally {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage } from 'naive-ui'
 
 import { api } from '@/api/client'
@@ -7,6 +8,7 @@ import type { ConfirmationGroup, PersonListItem } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
+const route = useRoute()
 const groups = ref<ConfirmationGroup[]>([])
 const persons = ref<PersonListItem[]>([])
 const loading = ref(true)
@@ -18,10 +20,20 @@ function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
 }
 
+/** 投喂页的「查看这批抽出了什么」会带 ?raw_input_id=（docs/50 F2）。 */
+const rawInputId = computed(() => {
+  const raw = route.query.raw_input_id
+  const value = Number(Array.isArray(raw) ? raw[0] : raw)
+  return Number.isFinite(value) && value > 0 ? value : null
+})
+
 async function load() {
   loading.value = true
   try {
-    groups.value = await api.get<ConfirmationGroup[]>('/confirmations')
+    groups.value = await api.get<ConfirmationGroup[]>(
+      '/confirmations',
+      rawInputId.value ? { raw_input_id: rawInputId.value } : undefined,
+    )
   } catch (err) {
     showError(err, '确认列表没取到，刷新试试')
   } finally {
@@ -281,6 +293,11 @@ onMounted(async () => {
       :action-label="factTotal > 0 ? '全部确认' : ''"
       @action="confirmAll()"
     />
+
+    <NAlert v-if="rawInputId" type="info" class="mb-3 rounded-md px-3 py-2 text-xs text-ink-soft">
+      只显示材料 #{{ rawInputId }} 抽出来的东西。
+      <RouterLink :to="{ name: 'confirm' }" class="text-accent hover:underline">看全部</RouterLink>
+    </NAlert>
 
     <NAlert v-if="error" type="warning" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
       {{ error }}
