@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeAction, describeArgs, failureText, stepMark, stepOutcome } from '@/lib/assistantDisplay'
+import {
+  describeAction,
+  describeArgs,
+  failureText,
+  stepMark,
+  stepOutcome,
+  stepTitle,
+  stepsSummary,
+} from '@/lib/assistantDisplay'
 import type { TimelineStep } from '@/lib/assistantDisplay'
 import type { AssistantAction } from '@/api/types'
 
@@ -128,5 +136,43 @@ describe('stepOutcome', () => {
 
   it('还在调用中（没有结果）→ 显示 ·', () => {
     expect(stepOutcome(step({ ok: undefined, businessOk: null }))).toBe('pending')
+  })
+})
+
+describe('实时步骤条文案（docs/50 A1）', () => {
+  it('进行中的一步写成人话，带上入参里的人名', () => {
+    const live = step({
+      tool: 'keeper_find_person',
+      label: '找人',
+      ok: undefined,
+      summary: '调用中…',
+      args: { person: '小赵' },
+    })
+    expect(stepTitle(live)).toBe('在找人：小赵')
+  })
+
+  it('没有入参时只说在做什么，不留冒号', () => {
+    expect(stepTitle(step({ tool: 'keeper_today', args: null }))).toBe('在读今日待办')
+  })
+
+  it('认不出的工具退回后端给的中文标签，不显示 keeper_xxx', () => {
+    expect(stepTitle(step({ tool: 'keeper_unknown', label: '未知工具', args: null }))).toBe(
+      '未知工具',
+    )
+  })
+
+  it('一轮结束的摘要：工具数 + 秒数', () => {
+    const steps = [step(), step({ tool: 'keeper_find_person' }), step({ tool: 'keeper_facts' })]
+    expect(stepsSummary(steps, 2.4)).toBe('查了 3 个工具 · 2.4 秒')
+    expect(stepsSummary(steps, 12.6)).toBe('查了 3 个工具 · 13 秒')
+  })
+
+  it('没有计时（历史 / 降级）就只说工具数，不编 0 秒', () => {
+    expect(stepsSummary([step()])).toBe('查了 1 个工具')
+    expect(stepsSummary([step()], null)).toBe('查了 1 个工具')
+  })
+
+  it('一步都没有时不产出摘要', () => {
+    expect(stepsSummary([], 1)).toBe('')
   })
 })

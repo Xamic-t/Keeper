@@ -19,11 +19,13 @@
 
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { NAlert, NButton, NInput, NSpin } from 'naive-ui'
+import { useRouter } from 'vue-router'
 
 import { ApiError, api, csrfToken, handleUnauthorized } from '@/api/client'
 import { demoEnabled } from '@/demo/flag'
-import type { AssistantAction, AssistantMessage, AssistantTurn } from '@/api/types'
+import type { AssistantAction, AssistantMessage, AssistantTurn, PersonListItem } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import { renderMarkdown, type PersonRef } from '@/lib/markdown'
 import { inputTestId } from '@/lib/testid'
 import {
   describeAction,
@@ -31,6 +33,8 @@ import {
   failureText,
   stepMark,
   stepOutcome,
+  stepTitle,
+  stepsSummary,
   type TimelineStep,
 } from '@/lib/assistantDisplay'
 
@@ -52,6 +56,10 @@ interface Bubble {
   notice?: string
   /** final.degraded：这一轮 Harness 没接上，回退了内置对话 */
   degraded?: boolean
+  /** 这一轮工具执行花了多少秒（只有流式路径有；历史/降级没有） */
+  seconds?: number
+  /** final.truncated：模型撞到本轮 token 上限，回答可能没说完 */
+  truncated?: boolean
   imageUrl?: string
   file?: File | null
   serverId?: number
@@ -59,6 +67,52 @@ interface Bubble {
 
 const messages = ref<Bubble[]>([])
 const input = ref('')
+const router = useRouter()
+
+/**
+ * 人名 → 档案链接（`docs/50` A4）。只取**已确认**的人（列表接口本来就只返回
+ * confirmed），回答里出现的名字对上就变成可点的链接。
+ *
+ * 20 人规模，一次全拉下来最省事；拉失败就静默降级成"人名不可点"，
+ * 不能因为一个辅助功能把对话页搞挂。
+ */
+const persons = ref<PersonRef[]>([])
+
+async function loadPersons() {
+  try {
+    const items = await api.get<PersonListItem[]>('/persons', { page: 1, size: 100 })
+    persons.value = items.map((item) => ({ name: item.nickname, id: item.id }))
+  } catch {
+    persons.value = []
+  }
+}
+
+/** 折叠着的步骤条：key 是气泡 key，值为 true 表示用户主动展开了。 */
+const openSteps = ref<Record<string, boolean>>({})
+
+function stepsOpen(bubble: Bubble): boolean {
+  // 进行中永远展开（A1：边跑边写）；结束后折叠成一行，点开才看明细
+  return bubble.streaming === true || openSteps.value[bubble.key] === true
+}
+
+function toggleSteps(bubble: Bubble) {
+  openSteps.value = { ...openSteps.value, [bubble.key]: !stepsOpen(bubble) }
+}
+
+function assistantHtml(bubble: Bubble): string {
+  return renderMarkdown(bubble.content, { persons: persons.value })
+}
+
+/** 人名链接走前端路由，避免整页刷新；href 仍在，JS 失效时也能跳。 */
+function onBodyClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  const link = target?.closest('[data-person-link]') as HTMLAnchorElement | null
+  if (!link) return
+  const id = link.getAttribute('data-person-link')
+  if (!id) return
+  event.preventDefault()
+  void router.push(`/persons/${id}`)
+}
 
 // 组件卸载后不许再写 messages（docs/40 M8）：中止在途流，并让 deliver 的 catch 收手。
 let alive = true
@@ -93,9 +147,18 @@ const canSend = computed(
   () => !sending.value && (input.value.trim().length > 0 || pendingFile.value !== null),
 )
 
-async function scrollToBottom() {
+/** 离底部多远还算"跟着看"。用户往上翻历史时不该被拽回来（`docs/50` A1）。 */
+function nearBottom(): boolean {
+  const el = listEl.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 96
+}
+
+async function scrollToBottom(force = false) {
+  // 先量再等 DOM：nextTick 之后 scrollHeight 已经变了，量出来永远是"在底部"
+  const follow = force || nearBottom()
   await nextTick()
-  if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
+  if (follow && listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
 }
 
 // 历史里两种形状混存：{type:'tool'} 是工具步骤，其余是原生动作
@@ -138,7 +201,7 @@ async function loadHistory() {
     errorText.value = err instanceof Error ? err.message : '历史没加载出来'
   } finally {
     loading.value = false
-    await scrollToBottom()
+    await scrollToBottom(true)
   }
 }
 
@@ -243,7 +306,7 @@ async function deliverStream(bubble: Bubble) {
     )
   }
 
-  const live: Bubble = {
+  messages.value.push({
     key: nextKey(),
     role: 'assistant',
     content: '',
@@ -251,8 +314,12 @@ async function deliverStream(bubble: Bubble) {
     steps: [],
     status: 'ok',
     streaming: true,
-  }
-  messages.value.push(live)
+  })
+  // 必须拿**数组里那个响应式代理**，不能继续用刚 push 进去的原始对象：
+  // Vue 3 的深层响应式只在通过代理读写时才收集/触发依赖，改原始对象
+  // 不会触发重渲染——表现就是"整轮结束前界面一动不动"（2026-12-09 真机复现）。
+  const live = messages.value[messages.value.length - 1] as Bubble
+  const startedAt = performance.now()
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -326,6 +393,8 @@ async function deliverStream(bubble: Bubble) {
           live.content = String(event.text ?? '')
           live.streaming = false
           live.degraded = Boolean(event.degraded)
+          live.truncated = Boolean(event.truncated)
+          live.seconds = Math.round((performance.now() - startedAt) / 100) / 10
           bubble.status = 'ok'
         }
       }
@@ -346,7 +415,7 @@ async function deliverStream(bubble: Bubble) {
 async function deliver(bubble: Bubble) {
   bubble.status = 'sending'
   sending.value = true
-  await scrollToBottom()
+  await scrollToBottom(true)
 
   try {
     if (bubble.file) {
@@ -396,7 +465,8 @@ async function send() {
   input.value = ''
 
   messages.value.push(bubble)
-  await deliver(bubble)
+  // 同 deliverStream：拿代理，否则「发送中…」到「已发送」这一步不会重渲染
+  await deliver(messages.value[messages.value.length - 1] as Bubble)
 }
 
 async function retry(bubble: Bubble) {
@@ -470,7 +540,10 @@ async function undoAction(action: AssistantAction) {
   }
 }
 
-onMounted(loadHistory)
+onMounted(() => {
+  void loadHistory()
+  void loadPersons()
+})
 </script>
 
 <template>
@@ -553,39 +626,82 @@ onMounted(loadHistory)
               注：这一轮 Harness 没接上，已用内置对话回答。
             </p>
 
-            <div class="rounded-2xl rounded-bl-sm border border-border bg-surface px-3 py-2 text-sm">
-              <p v-if="bubble.content" class="whitespace-pre-wrap break-words">{{ bubble.content }}</p>
-              <p v-else-if="bubble.streaming" class="text-ink-soft">正在想…</p>
+            <!-- A1 实时步骤条：边跑边写；本轮结束自动折叠成一行，点开看明细 -->
+            <div v-if="bubble.steps.length" class="text-xs">
+              <button
+                v-if="!stepsOpen(bubble)"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-full border border-border bg-bg-alt/60 px-2.5 py-1 text-ink-soft transition hover:border-border-strong hover:text-ink"
+                :aria-expanded="false"
+                data-testid="assistant-steps-toggle"
+                @click="toggleSteps(bubble)"
+              >
+                <span aria-hidden="true">›</span>
+                {{ stepsSummary(bubble.steps, bubble.seconds) }}
+              </button>
+
+              <div v-else class="rounded-xl border border-border bg-bg-alt/60 px-2.5 py-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-ink-soft">
+                    {{
+                      bubble.streaming
+                        ? '正在做…'
+                        : stepsSummary(bubble.steps, bubble.seconds)
+                    }}
+                  </span>
+                  <button
+                    v-if="!bubble.streaming"
+                    type="button"
+                    class="text-ink-soft underline-offset-2 hover:text-ink hover:underline"
+                    :aria-expanded="true"
+                    @click="toggleSteps(bubble)"
+                  >
+                    收起
+                  </button>
+                </div>
+                <ul class="mt-1.5 space-y-1" data-testid="assistant-steps">
+                  <li
+                    v-for="(step, index) in bubble.steps"
+                    :key="step.callId || index"
+                    class="flex items-start gap-2"
+                  >
+                    <span
+                      class="shrink-0"
+                      :class="stepOutcome(step) === 'failed' ? 'text-accent' : 'text-ink-soft'"
+                    >
+                      {{ stepMark(step) }}
+                    </span>
+                    <span class="min-w-0 flex-1 break-words">
+                      <span :class="stepOutcome(step) === 'pending' ? 'text-ink' : 'text-ink-soft'">
+                        {{ stepTitle(step) }}
+                      </span>
+                      <span v-if="step.reason" class="text-accent"> · {{ step.reason }}</span>
+                      <span v-else-if="step.summary" class="text-ink-soft"> · {{ step.summary }}</span>
+                    </span>
+                    <span
+                      v-if="step.ms !== null && step.ms !== undefined"
+                      class="shrink-0 text-ink-soft"
+                    >
+                      {{ step.ms }}ms
+                    </span>
+                  </li>
+                </ul>
+              </div>
             </div>
 
-            <!-- Harness 的工具调用：它查了什么、拿到什么 -->
-            <details
-              v-if="bubble.steps.length"
-              class="rounded-xl border border-border bg-bg-alt/60 px-2.5 py-1.5 text-xs"
-              open
-            >
-              <summary class="cursor-pointer text-ink-soft">
-                执行过程 · {{ bubble.steps.length }} 步
-              </summary>
-              <ul class="mt-1.5 space-y-1">
-                <li v-for="(step, index) in bubble.steps" :key="step.callId || index" class="flex gap-2">
-                  <span :class="stepOutcome(step) === 'failed' ? 'text-accent' : 'text-ink-soft'">
-                    {{ stepMark(step) }}
-                  </span>
-                  <span class="shrink-0">{{ step.label || step.tool }}</span>
-                  <span v-if="describeArgs(step.args)" class="shrink-0 text-ink-soft">
-                    {{ describeArgs(step.args) }}
-                  </span>
-                  <span class="truncate text-ink-soft">{{ step.reason || step.summary }}</span>
-                  <span
-                    v-if="step.ms !== null && step.ms !== undefined"
-                    class="shrink-0 text-ink-soft"
-                  >
-                    {{ step.ms }}ms
-                  </span>
-                </li>
-              </ul>
-            </details>
+            <div class="rounded-2xl rounded-bl-sm border border-border bg-surface px-3 py-2 text-sm">
+              <div
+                v-if="bubble.content"
+                class="chat-markdown break-words"
+                data-testid="assistant-content"
+                @click="onBodyClick"
+                v-html="assistantHtml(bubble)"
+              ></div>
+              <p v-else-if="bubble.streaming" class="text-ink-soft">正在想…</p>
+              <p v-if="bubble.truncated" class="mt-1 text-xs text-ink-soft">
+                这条回答到字数上限了，可能没说完——可以让我「接着说」。
+              </p>
+            </div>
 
             <!-- 动作卡片（D-26）：不只是文字，能行动 -->
             <div v-if="bubble.actions.length" class="space-y-2">
