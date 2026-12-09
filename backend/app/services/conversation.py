@@ -49,7 +49,7 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 
 # 一条消息最多多少字
 MAX_MESSAGE_CHARS = 4000
@@ -124,6 +124,8 @@ class TurnResult:
     user_message_id: int | None = None
     assistant_message_id: int | None = None
     raw_input_id: int | None = None
+    # 模型撞到本轮 max_tokens（finish_reason=length），回答可能没说完（docs/50 A3）
+    truncated: bool = False
 
 
 # ── 上下文快照 ────────────────────────────────────────────
@@ -830,6 +832,7 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
         user_message_id=user_message.id,
         assistant_message_id=assistant_message.id,
         raw_input_id=user_message.image_raw_input_id,
+        truncated=reply.truncated,
     )
 
 
@@ -928,6 +931,7 @@ async def run_turn(
         user_message_id=user_message.id,
         assistant_message_id=assistant_message.id,
         raw_input_id=raw_input_id,
+        truncated=reply.truncated,
     )
 
 

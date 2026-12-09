@@ -8,7 +8,8 @@
   tool_call     {"tool","label","args","callId"}          调工具（callId 用来配对结果）
   tool_result   {"tool","label","ok","summary","ms",      工具返回
                  "business_ok"?,"reason"?,"callId"?}
-  final         {"text": "...", "degraded"?: true}        最终回复（degraded = 走了降级路径）
+  final         {"text": "...", "degraded"?: true,  最终回复（degraded = 走了降级路径）
+                 "truncated"?: true}                truncated = 撞到 token 上限（docs/50 A3）
   notice        {"text": "..."}                           降级提示（不是错误）
   done          {}                                        流结束
 
@@ -37,8 +38,14 @@ from app.services import conversation as conversation_service
 logger = logging.getLogger(__name__)
 
 _TASK_HEAD = (
-    "你是 Keeper 的私人助理。用中文简短回答（≤3 句）。"
+    "你是 Keeper 的私人助理。用中文说话，平时简短（≤3 句）。"
     "需要数据时调用 keeper_* 工具，不要凭空回答；查不到就说没记着。"
+    # 口径与 prompts/v2_assistant.md 的「方案类回答规范」一致（docs/50 A3）：
+    # 侧车这条才是文字回答的主路径，只改 prompt 文件的话用户仍然看到一句结论。
+    "用户问「怎么办 / 给个建议 / 出个方案 / 该不该」时不要只给一句结论："
+    "先给结论，再给 2–3 个方案并各写好处与代价，说明为什么推荐它，"
+    "最后给一个能立刻做的下一步（能建成待办就直接建）。"
+    "回答正文可以用 Markdown（加粗、有序列表、表格），不要用 # 大标题。"
 )
 
 
@@ -113,7 +120,7 @@ async def _native_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any
             "reason": action.get("reason"),
             "summary": str(action.get("summary") or ""),
         }
-    yield {"type": "final", "text": result.reply, "degraded": True}
+    yield {"type": "final", "text": result.reply, "degraded": True, "truncated": result.truncated}
 
 
 async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:

@@ -72,8 +72,8 @@ def _image_part(image: bytes) -> dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
 
 
-async def _post(provider: Provider, payload: dict[str, Any]) -> str:
-    """发一次请求，返回 message.content 原文。
+async def _post(provider: Provider, payload: dict[str, Any]) -> tuple[str, str | None]:
+    """发一次请求，返回 (message.content 原文, finish_reason)。
 
     空白内容会在**同一个通道上**再要一次（最多 2 次）：实测 json_object 模式偶发
     只回空白，这不是通道坏了，是这一次生成废了。同一通道重来一次比切备通道更划算。
@@ -81,9 +81,9 @@ async def _post(provider: Provider, payload: dict[str, Any]) -> str:
     # 循环走完只有一种可能：两次都是空内容（content 非 None 就 return 了），
     # 所以原来后面那个「格式异常」分支永远不可达（2026-12-07，R1-13）。
     for _attempt in (1, 2):
-        content = await _post_once(provider, payload)
+        content, finish_reason = await _post_once(provider, payload)
         if content is not None:
-            return content
+            return content, finish_reason
     raise AppError(
         ErrorCode.AI_UPSTREAM_ERROR,
         "模型返回了空内容",
@@ -92,8 +92,8 @@ async def _post(provider: Provider, payload: dict[str, Any]) -> str:
     )
 
 
-async def _post_once(provider: Provider, payload: dict[str, Any]) -> str | None:
-    """发一次请求。内容空白时返回 None，让上层决定重试。"""
+async def _post_once(provider: Provider, payload: dict[str, Any]) -> tuple[str | None, str | None]:
+    """发一次请求。内容空白时返回 (None, finish_reason)，让上层决定重试。"""
     headers = {
         "Authorization": f"Bearer {provider.api_key}",
         "Content-Type": "application/json",
@@ -119,7 +119,8 @@ async def _post_once(provider: Provider, payload: dict[str, Any]) -> str | None:
 
     data = response.json()
     try:
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise AppError(
             ErrorCode.AI_UPSTREAM_ERROR,
@@ -127,12 +128,13 @@ async def _post_once(provider: Provider, payload: dict[str, Any]) -> str | None:
             status_code=502,
             detail={"provider": provider.name},
         ) from exc
+    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
 
     # 有些通道（实测 deepseek 的 json_object 模式）偶尔返回 None 或一整段空白。
     # 交给 _post 决定重试次数，不把空白当答案往解析器里塞。
     if not isinstance(content, str) or not content.strip():
-        return None
-    return content
+        return None, finish_reason
+    return content, finish_reason
 
 
 def _strip_fence(raw: str) -> str:
@@ -249,6 +251,9 @@ class ModelReply:
     raw: str
     provider: str
     model: str
+    # finish_reason == "length"：撞到本轮 max_tokens，正文可能被截断（docs/50 A3）。
+    # 只有对话路径关心——抽取撞上限是"材料太长"，重试也救不回来，另有告警。
+    truncated: bool = False
 
 
 class VisionClient:
@@ -263,8 +268,8 @@ class VisionClient:
         thinking: bool = True,
         structured: bool = True,
         max_tokens: int | None = None,
-    ) -> tuple[Provider, str]:
-        """主备 + 重试的唯一实现。返回 (命中的通道, 原文)。
+    ) -> tuple[Provider, str, str | None]:
+        """主备 + 重试的唯一实现。返回 (命中的通道, 原文, finish_reason)。
 
         收的是完整的 messages 数组（不是单条 content）：抽取是"一个 user 消息"，
         对话是多轮消息。两者共用同一套主备/重试，避免两套失败语义。
@@ -303,7 +308,8 @@ class VisionClient:
 
             for attempt in (1, 2):
                 try:
-                    return provider, await _post(provider, payload)
+                    raw, finish_reason = await _post(provider, payload)
+                    return provider, raw, finish_reason
                 except httpx.TimeoutException:
                     last_error = AppError(ErrorCode.AI_TIMEOUT, "模型响应超时", status_code=504)
                     logger.warning("vision timeout provider=%s attempt=%s", provider.name, attempt)
@@ -343,11 +349,15 @@ class VisionClient:
         if image:
             content.append(_image_part(image))
 
-        provider, raw = await self._dispatch(
+        provider, raw, finish_reason = await self._dispatch(
             [{"role": "user", "content": content}], json_mode=schema is not None
         )
         return ModelReply(
-            parsed=parse_json(raw), raw=raw, provider=provider.name, model=provider.model
+            parsed=parse_json(raw),
+            raw=raw,
+            provider=provider.name,
+            model=provider.model,
+            truncated=finish_reason == "length",
         )
 
     async def complete(self, *, prompt: str, text: str | None = None) -> ModelReply:
@@ -356,11 +366,15 @@ class VisionClient:
         if text:
             content.append({"type": "text", "text": text})
 
-        provider, raw = await self._dispatch(
+        provider, raw, finish_reason = await self._dispatch(
             [{"role": "user", "content": content}], json_mode=False
         )
         return ModelReply(
-            parsed={"text": raw}, raw=raw, provider=provider.name, model=provider.model
+            parsed={"text": raw},
+            raw=raw,
+            provider=provider.name,
+            model=provider.model,
+            truncated=finish_reason == "length",
         )
 
     async def converse(
@@ -417,7 +431,7 @@ class VisionClient:
         因为"助理没听懂/没动手"用户能自己补一句；而"红色报错"只会让人以为系统坏了。
         """
         if not json_mode:
-            provider, raw = await self._dispatch(
+            provider, raw, finish_reason = await self._dispatch(
                 messages,
                 json_mode=False,
                 temperature=temperature,
@@ -426,14 +440,18 @@ class VisionClient:
                 max_tokens=settings.assistant_max_tokens,
             )
             return ModelReply(
-                parsed={"text": raw}, raw=raw, provider=provider.name, model=provider.model
+                parsed={"text": raw},
+                raw=raw,
+                provider=provider.name,
+                model=provider.model,
+                truncated=finish_reason == "length",
             )
 
         # 末尾补一句硬要求：光靠 system prompt 里的格式说明，模型会跑偏成散文
         constrained = [*messages, JSON_NUDGE]
         last_error: AppError | None = None
         for attempt in (1, 2):
-            provider, raw = await self._dispatch(
+            provider, raw, finish_reason = await self._dispatch(
                 constrained,
                 json_mode=True,
                 temperature=temperature,
@@ -444,15 +462,27 @@ class VisionClient:
             try:
                 parsed = parse_json(raw)
             except AppError as exc:
-                # 只记长度，不记内容：对话里可能带用户隐私
-                logger.warning("assistant json invalid attempt=%s len=%s", attempt, len(raw))
+                # 只记长度，不记内容：对话里可能带用户隐私。
+                # finish_reason=length 说明 JSON 是被 token 上限切断的，日志里带出来便于判断。
+                logger.warning(
+                    "assistant json invalid attempt=%s len=%s finish=%s",
+                    attempt,
+                    len(raw),
+                    finish_reason,
+                )
                 last_error = exc
                 continue
-            return ModelReply(parsed=parsed, raw=raw, provider=provider.name, model=provider.model)
+            return ModelReply(
+                parsed=parsed,
+                raw=raw,
+                provider=provider.name,
+                model=provider.model,
+                truncated=finish_reason == "length",
+            )
 
         logger.warning("assistant degraded to plain text reply")
         try:
-            provider, raw = await self._dispatch(
+            provider, raw, finish_reason = await self._dispatch(
                 [
                     *messages,
                     {
@@ -484,6 +514,7 @@ class VisionClient:
             raw=raw,
             provider=provider.name,
             model=provider.model,
+            truncated=finish_reason == "length",
         )
 
 

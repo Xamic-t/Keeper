@@ -83,7 +83,8 @@ class _StubDispatch:
     ):
         self.calls += 1
         output = self.outputs.pop(0)
-        return (type("P", (), {"name": "fake", "model": "fake"})(), output)
+        # 第三个位置是 finish_reason：None 表示正常说完（docs/50 A3 起带上）
+        return (type("P", (), {"name": "fake", "model": "fake"})(), output, None)
 
 
 async def test_converse_recovers_from_one_bad_json(
@@ -152,7 +153,30 @@ async def test_degraded_reply_has_no_actions() -> None:
 def test_model_reply_shape_is_stable() -> None:
     """ModelReply 的字段是调用方依赖的契约，改字段要改这里。"""
     reply = ModelReply(parsed={"reply": "x"}, raw="{}", provider="fake", model="m")
-    assert set(reply.__dataclass_fields__) == {"parsed", "raw", "provider", "model"}
+    assert set(reply.__dataclass_fields__) == {"parsed", "raw", "provider", "model", "truncated"}
+    assert reply.truncated is False, "默认没被截断"
+
+
+async def test_converse_marks_length_finish_as_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """finish_reason=length → 回答被截断，前端要能提示（docs/50 A3）。"""
+    provider = type("P", (), {"name": "fake", "model": "fake"})()
+
+    async def _hit_limit(
+        messages,
+        *,
+        json_mode: bool,
+        temperature: float = 0.1,
+        thinking: bool = True,
+        structured: bool = True,
+        max_tokens: int | None = None,
+    ):
+        return provider, '{"reply": "第一点……第二点……", "actions": []}', "length"
+
+    monkeypatch.setattr(vision, "_dispatch", _hit_limit)
+
+    reply = await vision.converse([{"role": "user", "content": "给我出个方案"}])
+
+    assert reply.truncated is True
 
 
 async def test_converse_payload_is_plain_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,7 +190,7 @@ async def test_converse_payload_is_plain_mode(monkeypatch: pytest.MonkeyPatch) -
 
     async def _fake_post(provider, payload):
         captured.update(payload)
-        return '{"reply": "ok", "actions": []}'
+        return '{"reply": "ok", "actions": []}', "stop"
 
     monkeypatch.setattr("app.services.vision._post_once", _fake_post)
 
@@ -184,7 +208,7 @@ async def test_extract_keeps_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def _fake_post(provider, payload):
         captured.update(payload)
-        return '{"ok": true}'
+        return '{"ok": true}', "stop"
 
     monkeypatch.setattr("app.services.vision._post_once", _fake_post)
 
@@ -210,7 +234,7 @@ async def test_converse_budget_falls_back_to_plain_text(
         max_tokens: int | None = None,
     ):
         await asyncio.sleep(1)
-        return provider, '{"reply": "迟到的回复", "actions": []}'
+        return provider, '{"reply": "迟到的回复", "actions": []}', None
 
     monkeypatch.setattr(vision, "_dispatch", _slow)
     monkeypatch.setattr(settings, "assistant_budget_s", 0.01)
