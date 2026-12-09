@@ -113,6 +113,8 @@ export interface TodoOut {
   status: string
   done_at: string | null
   created_at: string
+  remind_policy: RemindPolicy
+  remind_offsets: number[]
 }
 
 export interface TaskItem {
@@ -126,6 +128,30 @@ export interface TaskItem {
   /** 提醒没推出去（没配通道 / 通道失败）：内容在，但用户没收到推送 */
   unsent?: boolean
   unsent_reason?: string | null
+  /** v3.8：待办编辑抽屉直接带出备注与提醒策略，不额外打详情接口 */
+  detail?: string | null
+  remind_policy?: RemindPolicy | null
+  remind_offsets?: number[] | null
+}
+
+/** 待办提醒策略（docs/50 E2/E3）：none 不提醒；daily 每天；weekly 每周最多 4 次 */
+export type RemindPolicy = 'none' | 'once' | 'daily' | 'weekly' | 'custom'
+
+export interface TodoReminderOut {
+  id: number
+  remind_on: string
+  offset_days: number
+  status: 'pending' | 'sent' | 'skipped'
+  sent_at: string | null
+}
+
+export interface TodoTemplateOut {
+  id: number
+  title: string
+  detail: string | null
+  position: number
+  is_active: boolean
+  created_at: string
 }
 
 export interface TodayView {

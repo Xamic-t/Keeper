@@ -4,12 +4,16 @@ import { useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NCheckbox, NProgress, NSpin, NTag } from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { TodayView } from '@/api/types'
+import type { TaskItem, TodayView } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import TodoEditDrawer from '@/components/TodoEditDrawer.vue'
 
 const router = useRouter()
 const view = ref<TodayView | null>(null)
+/** 新建/编辑抽屉（docs/50 B3/E2）：null + open = 新建 */
+const drawerOpen = ref(false)
+const editingTask = ref<TaskItem | null>(null)
 const loading = ref(true)
 const error = ref('')
 
@@ -91,6 +95,22 @@ async function toggleDone(task: {
   }
 }
 
+function openCreate() {
+  editingTask.value = null
+  drawerOpen.value = true
+}
+
+function openEdit(task: TaskItem) {
+  // 只有待办能在这里改；提醒是事件派生的，改它要去事件页
+  if (task.type !== 'todo') return
+  editingTask.value = task
+  drawerOpen.value = true
+}
+
+async function onSaved() {
+  await load()
+}
+
 async function toTodo(sourceId: number | null) {
   if (!sourceId) return
   error.value = ''
@@ -120,7 +140,7 @@ onMounted(load)
 
 <template>
   <div class="mx-auto max-w-3xl">
-    <PageHeader title="今天" :subtitle="view?.date ?? ''" />
+    <PageHeader title="今日" subtitle="今天要做的事" />
 
     <!--
       错误提示独立在链外，并且放在链的**前面**：它原来写成 `v-else-if="error"` 排在
@@ -158,8 +178,13 @@ onMounted(load)
       <!-- 待办清单 -->
       <section class="mb-8">
         <div class="mb-2 flex items-baseline justify-between">
-          <h2 class="text-sm font-medium text-ink-soft">今天要做</h2>
-          <span v-if="total" class="text-xs text-ink-soft">{{ doneCount }} / {{ total }}</span>
+          <h2 class="text-sm font-medium text-ink-soft">待办</h2>
+          <div class="flex items-center gap-3">
+            <span v-if="total" class="text-xs text-ink-soft">{{ doneCount }} / {{ total }}</span>
+            <NButton size="tiny" data-testid="today-new-todo" @click="openCreate">
+              ＋ 新建
+            </NButton>
+          </div>
         </div>
 
         <NProgress
@@ -186,7 +211,12 @@ onMounted(load)
                 @update:checked="toggleDone(task)"
               />
 
-              <div class="min-w-0 flex-1">
+              <div
+                class="min-w-0 flex-1"
+                :class="task.type === 'todo' ? 'cursor-pointer' : ''"
+                :data-testid="task.type === 'todo' ? `today-todo-${task.source_id}` : undefined"
+                @click="openEdit(task)"
+              >
                 <div class="text-sm leading-relaxed">{{ task.title }}</div>
                 <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft">
                   {{ task.subtitle }}
@@ -265,7 +295,7 @@ onMounted(load)
       <section>
         <h2 class="mb-2 text-sm font-medium text-ink-soft">最近记下的</h2>
         <NCard v-if="view.recent.length" :content-style="{ padding: 0 }">
-          <div class="divide-y divide-border">
+          <div class="max-h-[320px] divide-y divide-border overflow-y-auto">
             <RouterLink
               v-for="(item, index) in view.recent"
               :key="index"
@@ -278,6 +308,11 @@ onMounted(load)
           </div>
         </NCard>
         <EmptyState v-else title="还没有记录" hint="投喂后这里会显示你记住的事" />
+        <div v-if="view.recent.length" class="mt-2 text-right">
+          <RouterLink :to="{ name: 'persons' }" class="text-xs text-ink-soft hover:text-accent">
+            查看全部 →
+          </RouterLink>
+        </div>
       </section>
 
       <p v-if="view.degraded" class="mt-4 text-xs text-warn">
@@ -290,5 +325,7 @@ onMounted(load)
     <div class="mt-8 text-center">
       <NButton secondary @click="router.push({ name: 'ingest' })">去投喂</NButton>
     </div>
+
+    <TodoEditDrawer v-model:show="drawerOpen" :task="editingTask" @saved="onSaved" />
   </div>
 </template>
