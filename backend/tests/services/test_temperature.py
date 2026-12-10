@@ -269,3 +269,154 @@ async def test_relationship_temp_fields_are_synced(single_user: Account) -> None
         ).scalar_one()
     assert rel.temp_score is not None
     assert rel.temp_updated_at is not None
+
+
+# ── docs/58 缺陷修复回归（C-01 / C-03 / C-04 / C-05 / C-06 / C-07 / C-08）──────
+
+
+async def test_c01_old_screenshot_uses_said_at_anchor(single_user: Account) -> None:
+    """C-01：今天补录两个月前的旧截图，recency 必须按 said_at 算，不按 created_at 拿满分。"""
+    person_id = await _person(single_user, "刘总")
+    now = datetime.now(UTC)
+    async with rls_session(single_user.id) as session:
+        for offset_days in (90, 70):
+            raw = RawInput(
+                user_id=single_user.id,
+                person_id=person_id,
+                kind="screenshot",
+                status="done",
+                created_at=now,  # 今天才上传
+            )
+            session.add(raw)
+            await session.flush()
+            assert raw.id is not None
+            session.add(
+                ChatSegment(
+                    user_id=single_user.id,
+                    raw_input_id=raw.id,
+                    person_id=person_id,
+                    speaker="other",
+                    content="两个月前在装修",
+                    said_at=now - timedelta(days=offset_days),
+                    seq=0,
+                )
+            )
+            # C-02(said_at)：来源是两个月前旧截图的 situation 事实不算近 60 天场景
+            if offset_days == 70:
+                session.add(
+                    Fact(
+                        user_id=single_user.id,
+                        person_id=person_id,
+                        content="正在装修",
+                        category="situation",
+                        confidence=0.9,
+                        source_type="screenshot",
+                        source_id=raw.id,
+                        status="confirmed",
+                    )
+                )
+        await session.commit()
+
+    async with rls_session(single_user.id) as session:
+        reading = await temp_service.compute(session, person_id)
+
+    assert reading.insufficient is False
+    assert reading.factors["recency"]["raw"] >= 69
+    assert reading.factors["recency"]["normalized"] < 0.15
+    assert reading.scenario is False
+
+
+async def test_c03_c07_short_history_downweights_frequency_and_value(
+    single_user: Account,
+) -> None:
+    """C-03/C-07：新人跨度不足 30/90 天时，frequency 不再恒等于 1.0，而是降权为 0。"""
+    person_id = await _person(single_user, "新朋友")
+    for days in (1, 5, 10):
+        await _interaction(single_user, person_id, days_ago=days, amount=300)
+
+    async with rls_session(single_user.id) as session:
+        reading = await temp_service.compute(session, person_id)
+
+    assert reading.factors["frequency"]["baseline_ready"] is False
+    assert reading.factors["frequency"]["weight"] == 0.0
+    assert reading.factors["frequency"]["normalized"] == 0.5
+    assert reading.factors["value"]["baseline_ready"] is False
+    assert reading.factors["value"]["weight"] == 0.0
+    assert sum(detail["weight"] for detail in reading.factors.values()) == pytest.approx(
+        1.0, abs=0.01
+    )
+
+
+async def test_c04_same_day_multiple_screenshots_merge_into_one_session(
+    single_user: Account,
+) -> None:
+    """C-04：6 小时内连传 5 张同段聊天截图只算 1 次会话（仍为冷启动），不算 5 次互动。"""
+    person_id = await _person(single_user, "连传图")
+    base = datetime.now(UTC) - timedelta(days=2)
+    async with rls_session(single_user.id) as session:
+        for idx in range(5):
+            raw = RawInput(
+                user_id=single_user.id,
+                person_id=person_id,
+                kind="screenshot",
+                status="done",
+                created_at=base + timedelta(minutes=idx * 5),
+            )
+            session.add(raw)
+            await session.flush()
+            assert raw.id is not None
+            session.add(
+                ChatSegment(
+                    user_id=single_user.id,
+                    raw_input_id=raw.id,
+                    person_id=person_id,
+                    speaker="other",
+                    content=f"截图片段 {idx}",
+                    said_at=base + timedelta(minutes=idx * 5),
+                    seq=0,
+                )
+            )
+        await session.commit()
+
+    async with rls_session(single_user.id) as session:
+        reading = await temp_service.compute(session, person_id)
+
+    assert reading.interactions == 1
+    assert reading.insufficient is True
+    assert reading.score is None
+
+
+async def test_c05_read_recomputes_when_new_input_arrives_same_day(
+    single_user: Account,
+) -> None:
+    """C-05：当天已有快照后又新投喂了材料，read() 必须识别过期并立刻重算。"""
+    person_id = await _person(single_user, "当天新投喂")
+    await _interaction(single_user, person_id, days_ago=40)
+    await _interaction(single_user, person_id, days_ago=35)
+    today = local_today()
+
+    async with rls_session(single_user.id) as session:
+        before = await temp_service.read(session, person_id, today)
+
+    # 当天新投喂一条最近互动（created_at > before.computed_at）
+    await _interaction(single_user, person_id, days_ago=0)
+
+    async with rls_session(single_user.id) as session:
+        after = await temp_service.read(session, person_id, today)
+
+    assert before["score"] is not None and after["score"] is not None
+    assert after["score"] > before["score"]
+
+
+async def test_c08_quality_uses_median_turns_per_session(single_user: Account) -> None:
+    """C-08：单次超长聊天不应把所有会话的平均轮次拉爆，按会话取中位数。"""
+    person_id = await _person(single_user, "长短不一")
+    await _interaction(single_user, person_id, days_ago=20, turns=2)
+    await _interaction(single_user, person_id, days_ago=10, turns=2)
+    await _interaction(single_user, person_id, days_ago=2, turns=40)
+
+    async with rls_session(single_user.id) as session:
+        reading = await temp_service.compute(session, person_id)
+
+    # 中位数是 2.0，而不是均值 (2+2+40)/3 = 14.67
+    assert reading.factors["quality"]["raw"] == pytest.approx(2.0)

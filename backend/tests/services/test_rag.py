@@ -279,3 +279,187 @@ async def test_rag_disabled_still_writes_chunks_without_vectors(
     # index_source 确实尝试过 embed（没偷偷跳过），但 available()=False
     # 让它在内部就短路返回空，没有真的发外部请求
     assert len(called) == 1
+
+
+async def test_vector_hybrid_search_ranks_by_similarity_and_keyword(
+    monkeypatch: pytest.MonkeyPatch, single_user: Account
+) -> None:
+    """批次 3：有向量走混合排序（0.8*vec + 0.2*kw），不含原词的语义相似片段也能召回。"""
+    from pydantic import SecretStr
+
+    from app.services import embedding
+
+    def _unit_vec(slot: int, secondary: float = 0.0) -> list[float]:
+        vec = [0.0] * 1024
+        vec[slot] = 1.0
+        if secondary:
+            vec[slot + 1] = secondary
+        return vec
+
+    async def fake_embed(texts: list[str]) -> list[list[float]]:
+        out: list[list[float]] = []
+        for item in texts:
+            if "白茶" in item or "清淡茶叶" in item:
+                out.append(_unit_vec(0))
+            elif "装修" in item:
+                out.append(_unit_vec(10))
+            else:
+                out.append(_unit_vec(20))
+        return out
+
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(embedding, "embed", fake_embed)
+
+    person_id = await _seed_person(single_user, "王姐")
+    async with rls_session(single_user.id) as session:
+        await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="fact",
+            source_id=101,
+            content="王姐平时只喝白茶",
+            person_id=person_id,
+        )
+        await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="fact",
+            source_id=102,
+            content="王姐家最近在装修新房",
+            person_id=person_id,
+        )
+        # 问一句不含原词「白茶」的语义相近问题
+        hits = await rag.search(session, "清淡茶叶", limit=2)
+
+    assert len(hits) == 2
+    assert hits[0]["source_id"] == 101
+    assert hits[0]["score"] >= 0.79
+    assert hits[0]["score"] > hits[1]["score"]
+
+
+async def test_index_source_idempotently_backfills_and_skips_unchanged(
+    monkeypatch: pytest.MonkeyPatch, single_user: Account
+) -> None:
+    """幂等回填：先无 key 写切片 → 配 key 后原位补向量 → 再跑一次不重调 embed。"""
+    from pydantic import SecretStr
+
+    from app.services import embedding
+
+    person_id = await _seed_person(single_user, "林哥")
+    async with rls_session(single_user.id) as session:
+        await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="fact",
+            source_id=201,
+            content="林哥只喝手冲咖啡",
+            person_id=person_id,
+        )
+        before_rows = (await session.execute(select(VectorChunk))).scalars().all()
+        assert len(before_rows) == 1
+        assert before_rows[0].embedding is None
+        first_id = before_rows[0].id
+
+    embed_calls = 0
+
+    async def fake_embed(texts: list[str]) -> list[list[float]]:
+        nonlocal embed_calls
+        embed_calls += 1
+        return [[0.5] * 1024 for _ in texts]
+
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(embedding, "embed", fake_embed)
+
+    async with rls_session(single_user.id) as session:
+        # 第一次：原位补齐 embedding，不删旧行
+        await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="fact",
+            source_id=201,
+            content="林哥只喝手冲咖啡",
+            person_id=person_id,
+        )
+        # 第二次：内容一致且已有向量，必须跳过（不再调 embed）
+        await rag.index_source(
+            session,
+            user_id=single_user.id,
+            source_type="fact",
+            source_id=201,
+            content="林哥只喝手冲咖啡",
+            person_id=person_id,
+        )
+        after_rows = (await session.execute(select(VectorChunk))).scalars().all()
+
+    assert embed_calls == 1
+    assert len(after_rows) == 1
+    assert after_rows[0].id == first_id
+    assert after_rows[0].embedding is not None
+
+
+async def test_all_three_ingestion_paths_write_chunks(single_user: Account) -> None:
+    """批次 3：已确认事实（含手填）、已投喂材料（一句话+截图片段）、人物综述三条链路均写切片。"""
+    from app.models.input import ChatSegment, RawInput
+    from app.services import facts as fact_service
+
+    person_id = await _seed_person(single_user, "陈姐")
+    async with rls_session(single_user.id) as session:
+        # 1) 手填事实直接 confirmed，必须自动写切片
+        await fact_service.create_manual_fact(
+            session,
+            single_user.id,
+            person_id,
+            content="陈姐忌口海鲜",
+            category="taboo",
+        )
+        # 2a) 一句话材料（raw_text）
+        raw_text_item = RawInput(
+            user_id=single_user.id,
+            person_id=person_id,
+            kind="text",
+            raw_text="陈姐说下周要去杭州出差三天",
+            status="done",
+        )
+        # 2b) 截图材料（ocr_text 为空，依赖 chat_segments）
+        raw_img_item = RawInput(
+            user_id=single_user.id,
+            person_id=person_id,
+            kind="screenshot",
+            status="done",
+        )
+        session.add_all([raw_text_item, raw_img_item])
+        await session.flush()
+        assert raw_img_item.id is not None
+        session.add(
+            ChatSegment(
+                user_id=single_user.id,
+                raw_input_id=raw_img_item.id,
+                person_id=person_id,
+                speaker="other",
+                content="这批礼盒包装挺好看",
+                seq=0,
+            )
+        )
+        await session.commit()
+
+        await rag.index_raw_input(session, raw_text_item)
+        await rag.index_raw_input(session, raw_img_item)
+
+        # 3) 人物综述
+        person = await session.get(Person, person_id)
+        assert person is not None
+        person.summary = "陈姐是老客户，注重礼盒质感，忌海鲜。"
+        person.status = "confirmed"
+        session.add(person)
+        await session.commit()
+        await rag.index_summary(session, person)
+
+        chunks = (await session.execute(select(VectorChunk))).scalars().all()
+
+    by_type = {chunk.source_type for chunk in chunks}
+    assert by_type == {"fact", "raw_input", "summary"}
+    assert any("杭州出差" in c.content for c in chunks)
+    assert any("礼盒包装" in c.content for c in chunks)
+    assert any("忌海鲜" in c.content for c in chunks)

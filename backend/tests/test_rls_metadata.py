@@ -158,7 +158,8 @@ def test_business_table_count_matches_architecture() -> None:
 
     2026-11-03 增 `chat_messages`；2026-11-04 增 `vector_chunks`（RAG 切片）；
     2026-11-05 增 `agent_runs`（运行审计，迁移 0009）；
-    2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）与 `person_tags`（迁移 0018）、`temperature_snapshots`（迁移 0019）。
+    2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）、
+    `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）。
     """
     assert len(_business_tables()) == 21
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)

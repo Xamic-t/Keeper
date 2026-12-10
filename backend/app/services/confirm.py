@@ -243,6 +243,16 @@ async def reassign_fact(
         await profile_service.rebuild_tags(session, original_person_id, user_id)
 
     await session.commit()
+
+    # 改归属 / 改内容后确认的事实也要同步进检索切片并触发综述刷新（批次 3）
+    try:
+        await rag.index_fact(session, fact)
+    except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮改归属确认
+        logger.warning(
+            "index reassigned fact failed fact_id=%s error=%s", fact_id, type(exc).__name__
+        )
+    await profile_service.schedule_summary_refresh(user_id, fact.person_id)
+
     return ConfirmResult(
         fact_id=fact_id,
         status="confirmed",
