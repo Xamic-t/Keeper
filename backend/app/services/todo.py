@@ -12,7 +12,6 @@
      `UNIQUE (user_id, todo_id, remind_on)` 保证同一天只推一次（docs/50 E2/E3）
 """
 
-import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -26,8 +25,6 @@ from app.models.todo import Todo
 from app.models.todo_reminder import TodoReminder
 from app.models.todo_template import TodoTemplate
 from app.services import notify
-
-logger = logging.getLogger(__name__)
 
 STATUSES = {"open", "done", "dropped"}
 REMIND_POLICIES = {"none", "once", "daily", "weekly", "custom"}
@@ -449,7 +446,7 @@ async def active_templates(session: AsyncSession, user_id: int) -> list[TodoTemp
         (
             await session.execute(
                 select(TodoTemplate)
-                .where(TodoTemplate.user_id == user_id, TodoTemplate.is_active.is_(True))
+                .where(TodoTemplate.is_active.is_(True))
                 .order_by(TodoTemplate.position, TodoTemplate.id)
             )
         )
@@ -459,11 +456,7 @@ async def active_templates(session: AsyncSession, user_id: int) -> list[TodoTemp
     if rows:
         return rows
 
-    total = (
-        await session.execute(
-            select(func.count()).select_from(TodoTemplate).where(TodoTemplate.user_id == user_id)
-        )
-    ).scalar_one()
+    total = (await session.execute(select(func.count()).select_from(TodoTemplate))).scalar_one()
     # 有行但全停用 → 用户主动关掉了，不再种回来
     if total:
         return []

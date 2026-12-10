@@ -8,16 +8,12 @@
   ③ 同一个人的同一个标签只存一条（靠 UNIQUE 约束，不靠先查后插）
 """
 
-import logging
-
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.models.person import Person
 from app.models.person_tag import TAG_CATEGORIES, PersonTag
-
-logger = logging.getLogger(__name__)
 
 MAX_TAGS_PER_PERSON = 20
 MAX_LABEL_LENGTH = 30

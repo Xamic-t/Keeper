@@ -236,6 +236,7 @@ onMounted(load)
                     v-if="task.person_id"
                     :to="{ name: 'person', params: { id: task.person_id } }"
                     class="hover:text-accent"
+                    @click.stop
                   >
                     {{ task.subtitle || '看档案' }}
                   </RouterLink>

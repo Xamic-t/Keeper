@@ -1,9 +1,9 @@
 # Keeper
 
-> ### 📍 最新进度（2026-10-28 23:15）
-> **W2–W10 功能全部完成**：54 个接口操作 + 8 个前端页面 + 部署脚本，88 个测试通过。
-> **代码写完了，剩下的是填东西**：密码、模型 Key、域名、真实截图 →
-> 看 [`docs/待填写清单.md`](./docs/待填写清单.md)。这一轮做了什么看 [`docs/W3-W10-完成报告.md`](./docs/W3-W10-完成报告.md)。
+> ### 📍 当前入口（2026-12-10）
+> 接手开发 / 查看最新进度请直达 **[`docs/2026-12-10-交接-handoff.md`](./docs/2026-12-10-交接-handoff.md)** 与 **[`docs/00-索引.md`](./docs/00-索引.md)**；
+> 剩余待填密钥 / 域名 / 素材看 [`docs/待填写清单.md`](./docs/待填写清单.md)；最新代码评审见 [`docs/62-代码评审与清理报告.md`](./docs/62-代码评审与清理报告.md)。
+> 早期里程碑报告已归档至 [`docs/archive/W3-W10-完成报告.md`](./docs/archive/W3-W10-完成报告.md)。
 
 **面向私域关系维护的 AI Agent 系统。**
 
@@ -26,15 +26,15 @@
 | 3 | [02-产品设计](./docs/02-产品设计.md) | 功能清单、场景、流程、界面 |
 | 4 | [03-数据与技术](./docs/03-数据与技术.md) | 数据模型、AI 链路、可解释性 |
 | 5 | [05-产品形态与技术栈](./docs/05-产品形态与技术栈.md) | **唯一技术方案**，开工必读 |
-| 6 | [04-计划与验收](./docs/04-计划与验收.md) | 18 周里程碑、四层验收、止损信号 |
+| 6 | [53-剩余开发计划](./docs/53-剩余开发计划.md) | 现行剩余批次与排期（早期 18 周规划见 [`archive/04-计划与验收.md`](./docs/archive/04-计划与验收.md)） |
 
 ---
 
 ## 技术栈
 
 ```
-前端   Vue 3 + TypeScript + Vite + Tailwind + Pinia + Vue Router
-       + FullCalendar + openapi-typescript
+前端   Vue 3 + TypeScript + Vite + Tailwind + Naive UI + Pinia + Vue Router
+       + FullCalendar + PWA
 后端   Python 3.13 + FastAPI + SQLModel + APScheduler
 数据   PostgreSQL 17 + pgvector（RLS 行级隔离）
 模型   DeepSeek deepseek-flash（主）→ qwen-vl-max（备）

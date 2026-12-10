@@ -58,7 +58,7 @@ _ENV_DENY_EXACT = frozenset(
         "DATABASE_URL",
         "DATABASE_URL_MIGRATE",
         "WECOM_WEBHOOK",
-        "PUSHPUS_TOKEN",
+        "PUSHPLUS_TOKEN",
         "DASHSCOPE_API_KEY",
     }
 )

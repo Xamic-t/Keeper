@@ -85,6 +85,8 @@ async def to_todo(
             status=todo.status,
             done_at=todo.done_at,
             created_at=todo.created_at,
+            remind_policy=todo.remind_policy,
+            remind_offsets=list(todo.remind_offsets or []),
         )
     )
 

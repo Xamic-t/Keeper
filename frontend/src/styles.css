@@ -67,68 +67,6 @@
       0 1px 2px rgb(43 38 34 / 4%),
       0 4px 14px rgb(43 38 34 / 3.5%);
   }
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-    border-radius: 10px;
-    padding: 0.55rem 1rem;
-    font-weight: 500;
-    transition:
-      background-color 0.15s ease,
-      border-color 0.15s ease,
-      opacity 0.15s ease;
-  }
-
-  .btn-primary {
-    background: var(--color-accent);
-    color: #fff;
-  }
-
-  .btn-primary:hover {
-    background: var(--color-accent-deep);
-  }
-
-  .btn-primary:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .btn-ghost {
-    background: transparent;
-    border: 1px solid var(--color-border-strong);
-    color: var(--color-ink);
-  }
-
-  .btn-ghost:hover {
-    background: var(--color-bg-alt);
-  }
-
-  .input {
-    width: 100%;
-    border: 1px solid var(--color-border-strong);
-    border-radius: 10px;
-    background: var(--color-surface);
-    padding: 0.55rem 0.75rem;
-    outline: none;
-  }
-
-  .input:focus {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 3px var(--color-accent-soft);
-  }
-
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    border-radius: 999px;
-    background: var(--color-bg-alt);
-    color: var(--color-ink-soft);
-    padding: 0.1rem 0.55rem;
-    font-size: 12px;
-  }
 }
 
 /* ===== FullCalendar v6 =====

@@ -431,7 +431,7 @@ def _score(path: Path) -> int:
 
     wrong = [row for row in rows if row.startswith("- [x]") or row.startswith("- [X]")]
     total = len(rows)
-    right = total - wrong
+    right = total - len(wrong)
     rate = right / total * 100 if total else 0.0
 
     by_kind: dict[str, list[int]] = {}

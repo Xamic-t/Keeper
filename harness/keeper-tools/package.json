@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Keeper 的 Harness 工具插件：只读调主服务 5 个接口",
+  "description": "Keeper 的 Harness 工具插件：10 个白名单工具（6 只读 + 4 写入）",
   "main": "index.js",
   "dsh": {
     "bundle": true

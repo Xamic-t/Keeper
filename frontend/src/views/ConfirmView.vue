@@ -274,9 +274,6 @@ const factTotal = computed(() =>
     0,
   ),
 )
-const hasUnassigned = computed(() =>
-  groups.value.some((group) => group.items.some((item) => item.kind === 'unassigned')),
-)
 
 onMounted(async () => {
   await load()

@@ -2,7 +2,7 @@
 
 Keeper 是面向私域关系维护的 AI Agent 系统：用户只提供原始材料（聊天截图、一句话），系统完成多模态抽取、双层画像、关系状态判断与主动提醒——**人只做两件事：投喂和查看**。技术栈：Python 3.13 + FastAPI + SQLModel + PostgreSQL 17（RLS + pgvector）+ APScheduler；前端 Vue 3 + TypeScript + Vite + Tailwind + Naive UI + PWA；模型 DeepSeek `deepseek-flash`（主）→ 通义 `qwen-vl-max`（备），助理编排走 `dsh --profile sdk` 常驻子进程。**唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。**
 
-动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/06` / `docs/07` / `docs/10`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1611 行）：先看章节标题，再按章节号查。它当前是 v3.5，引用章节号前先核对。
+动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/06` / `docs/07` / `docs/10`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1790+ 行）：先看章节标题，再按章节号查。它当前是 v3.9，引用章节号前先核对。
 
 ## 文档优先级
 
@@ -10,14 +10,14 @@ Keeper 是面向私域关系维护的 AI Agent 系统：用户只提供原始材
 CONSTITUTION > ARCHITECTURE > docs/06 > docs/07 > docs/10 > docs/05 > docs/02 > docs/01
 ```
 
-下层与上层冲突时以下层为准，然后**回头把上层改对**——不许改文档迁就代码。`HANDOFF.md` / `HANDOFF2.md` / `docs/15` / `docs/22` / `docs/23` 是**已归档历史文档**，不要按它们的排期和状态开发；其中的六条铁律、9 步、已知的坑、验收命令仍然有效。
+下层与上层冲突时以下层为准，然后**回头把上层改对**——不许改文档迁就代码。`docs/archive/HANDOFF.md` / `docs/archive/HANDOFF2.md` / `docs/archive/` 内历史文档是**已归档历史文档**，不要按它们的排期和状态开发；其中的六条铁律、9 步、已知的坑、验收命令仍然有效。
 
 ## 仓库布局
 
 ```
-docs/               架构总纲 ARCHITECTURE、宪法 CONSTITUTION、分册 01–44、design/ 样张
+docs/               架构总纲 ARCHITECTURE、宪法 CONSTITUTION、现行分册 + archive/ 归档 + design/ 样张
 specs/              函数级 spec：README 总纲 + 01-auth … 11-today 共 11 个板块
-backend/app/models/     表定义（SQLModel），16 张表 = 15 业务表 + users 白名单
+backend/app/models/     表定义（SQLModel），22 张表 = 21 业务表 + users 白名单
 backend/app/api/        路由层，一个业务模块一个文件
 backend/app/services/   业务逻辑，可脱离 HTTP 单测
 backend/app/jobs/       定时任务入口，内部只调 service
@@ -78,7 +78,7 @@ deploy.sh backup.sh 生产部署 / pg_dump 备份
 
 ## 写一个模块的标准动作
 
-照 `docs/14-开工手册.md` 的 9 步：
+照 `docs/archive/14-开工手册.md` 的 9 步（已自包含在下方）：
 
 1. `backend/app/models/xxx.py` 写表定义，照 `docs/06` 字段表，一个字段都不能少
 2. alembic 迁移，不手工建表
@@ -129,7 +129,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 - 装了新前端依赖后必须重启 vite，否则 dev server 返回 504 `Outdated Optimize Dep`、白屏，刷新没用（Ctrl+C 重开，或 `npx vite --force`）。
 - pytest 的 `tmp_path` 在这台机器会撞 `FileExistsError`（沙箱 shim）→ 用 `tempfile.mkdtemp()`。
 - 沙箱读不了 `~/Downloads`（macOS 保护）。
-- `roles` 只有 `ge_jie` / `customer` 两个合法值，库里没 CHECK，写错不报错。
+- `roles` 默认值 `customer`（已知值 `customer` / `ge_jie` / `dealer` / `supplier` / `decision_maker` / `end_user`，v3.8 起允许中文自定义，前端一律显示中文，见 `ARCHITECTURE` §23.11）。
 - 列表页操作后不要 `await load()`，本地更新视图，否则排序一抖屏幕就跳。
 - 提醒幂等靠唯一约束，不靠应用层判断。
 - e2e 与 pytest 共用同一个本地库，跑完不清场会让 `daily` 幂等红 2 条。
@@ -166,7 +166,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 
 ## 待拍板与待操作
 
-`docs/29-待决策清单.md` 是**唯一入口**：D-1～D-14 是待拍板决策，A-1～A-9 是需要人动手的事。不要在别处复制清单内容。遇到需要人拍板的事，往 `docs/29` 追加，**不要自己替用户决定**。
+`docs/29-待决策清单.md` 是**唯一入口**（详见顶部速查表与未决项）。不要在别处复制清单内容。遇到需要人拍板的事，往 `docs/29` 追加，**不要自己替用户决定**。
 
 ## 界面相关工作
 
@@ -180,4 +180,4 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 
 ## 编辑本文件
 
-`AGENTS.md` 是真身，`CLAUDE.md` 只是指向它的六个字。规则变化时改这里，每条保持自包含并带出处章节号，细节链接到权威文档，不要把 `ARCHITECTURE` / `docs/06` / `docs/07` 的内容抄进来。ARCHITECTURE 的版本会变（当前 v3.5），引用章节号前先核对。
+`AGENTS.md` 是真身，`CLAUDE.md` 只是指向它的六个字。规则变化时改这里，每条保持自包含并带出处章节号，细节链接到权威文档，不要把 `ARCHITECTURE` / `docs/06` / `docs/07` 的内容抄进来。ARCHITECTURE 的版本会变（当前 v3.9），引用章节号前先核对。
