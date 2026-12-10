@@ -100,7 +100,7 @@
 | 做平台 / 做社区 | 一个极锋利的个人工具，比平庸平台有价值 |
 
 **2026-11-02 决策**：D1-A 保留 PWA 为 V1 要求；D4-A 保留离线回放为 V1 验收项；
-D5-A 补最小管理 UI。实现记录见 `docs/27-决策落地记录.md`。
+D5-A 补最小管理 UI。实现记录见 `docs/archive/27-决策落地记录.md`。
 
 ---
 
@@ -1263,7 +1263,7 @@ Scheduler 单独容器是刻意选择：它崩了不影响 API，API 发布也�
 ### 19.7 DeepSeek Harness 接入方案
 
 > **决定（2026-10-29 更新）：直接接，作为侧车。** 原定"V1 不接、V2 接"，用户在 10-29 拍板提前接。
-> 本节说明怎么接、以及接的时候必须守住什么。真实仓库调研与分阶段路线图见 [`16-Harness接入方案.md`](./16-Harness接入方案.md)。
+> 本节说明怎么接、以及接的时候必须守住什么。真实仓库调研与分阶段路线图见 [`16-Harness接入方案.md`](archive/16-Harness接入方案.md)。
 
 > ⚠️ **19.7.1–19.7.11 是「决策演进记录」，不是现状说明书（2026-11-06 标注）。**
 > 这几节保留了当时拍板时的原貌，所以里面会出现 `dsh web` / `3080 端口` /
@@ -1413,7 +1413,7 @@ Python 从 Postgres 读
 第 6 步 · 灰度：先只给自己用一周，再放开
 ```
 
-> 详细步骤、插件/工具/LLM 适配器的真实写法、给 key 到底发生什么，见 [`16-Harness接入方案.md`](./16-Harness接入方案.md)。
+> 详细步骤、插件/工具/LLM 适配器的真实写法、给 key 到底发生什么，见 [`16-Harness接入方案.md`](archive/16-Harness接入方案.md)。
 
 **第 1 步之前，V1 一行代码都不用改。**
 
@@ -1570,12 +1570,15 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | [`04-计划与验收`](./04-计划与验收.md) | 里程碑、四层验收、止损信号 | 每周对照 |
 
 **交付与证据（按时间倒序）**：
-- `docs/27-决策落地记录.md`：D1-A ~ D5-A 的落地与验收（PWA / iframe / 双进程 / 离线回放 / 管理 UI）
-- `docs/26-架构符合性审计.md`：直接违背已修 + 决策清单
-- `docs/25-测试补齐报告.md`：测试补齐记录（当时 198 pytest；当前 267，含 69 条架构约束）
-- `docs/24-评审问题debug报告.md`：P0/P1/P2 逐条处置
-- `docs/23-夜间开发报告.md`：B0–B10 批次
-- `docs/21-剩余清债与业务时区.md`、`docs/22-Harness接入记录.md`
+- `docs/archive/27-决策落地记录.md`：D1-A ~ D5-A 的落地与验收（PWA / iframe / 双进程 / 离线回放 / 管理 UI）
+- `docs/archive/26-架构符合性审计.md`：直接违背已修 + 决策清单
+- `docs/archive/25-测试补齐报告.md`：测试补齐记录（当时 198 pytest；当前 267，含 69 条架构约束）
+- `docs/archive/24-评审问题debug报告.md`：P0/P1/P2 逐条处置
+- `docs/archive/23-夜间开发报告.md`：B0–B10 批次
+- `docs/archive/21-剩余清债与业务时区.md`、`docs/archive/22-Harness接入记录.md`
+
+> **2026-12-10 文档整理**：以上 21/23/24/25/26/27 等一次性过程报告已移入 `docs/archive/`
+> （内容不变，仅位置变化；现行口径只看本文与 `docs/06` / `docs/07` / `docs/53`）。
 
 **前端 P1（2026-11-13 起）**：
 - `docs/43-前端组件库选型调研.md`：四方案横向核实 + 唯一推荐 Naive UI（选型依据）
@@ -1718,15 +1721,20 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 | **第一阶段只读** | 温度与落点**只展示，不改提醒行为**；把 2×2 接进提醒（尤其"别打扰"）要等用户看过实际效果再定 |
 | **误报控制（`docs/03` 硬要求）** | ① 至少三个因子同降才允许提示"降温"；② 措辞留余地（"可能""也许只是忙"）；③ **温度只用于排序和提示，不用于自动发消息**；④ 下降超过 20 分才允许推送 |
 
-### 23.9 死代码与启动校验
+### 23.9 死代码与启动校验（**2026-12-10 校正**）
+
+> 本节曾被读成"`rebuild_tags` 与 `storage.delete_file` 全删"，但那是**错的**：
+> `docs/29` **D-32 已拍板 A**——`rebuild_tags` **保留并接回**「改归属 / 合并人之后重算标签」，
+> `storage.delete_file` 也有实际调用点不能删。照旧版执行会把标签刷新能力删掉。
 
 | 项 | 约束 | 决策 |
 |---|---|---|
-| 死代码 | `weight_hint` / `summarize_facts_for_reminder` / `WeightUpdate` / `rebuild_tags` / `storage.delete_file` / `festival.today` / `reminder.PROMPT_VERSION` 全删 | D-2 A |
+| 死代码 | `weight_hint` / `summarize_facts_for_reminder` / `WeightUpdate` / `festival.today` / `reminder.PROMPT_VERSION` 删除 | D-2 A |
+| **保留** | `rebuild_tags`（reassign / 合并人后必须重算 `tags`，否则标签永久过期）、`storage.delete_file`（有调用点） | **D-32 A** |
 | 启动校验 | `app_env=prod` 且缺 `APP_DB_PASSWORD` → **拒启动**（与 `SECRET_KEY` 标准对齐）；dev 保留默认口令 | D-3 A |
 
-> ⚠️ `rebuild_tags` 删除后，`tags` 是派生表但**不会在 reassign / 合并人之后重算** → 标签会过期。
-> 已登记 `docs/29` **D-32** 待拍板。
+> `tags` 是派生表：**改归属 / 合并人之后必须调 `profile.rebuild_tags()`**（D-32 A 已落地，
+> 见 `services/confirm.py::reassign_fact`）。
 
 ### 23.10 待办模板与提醒策略（v3.8，`docs/50` B2/E2/E3）
 
