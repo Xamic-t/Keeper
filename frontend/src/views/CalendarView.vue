@@ -18,6 +18,7 @@ import { useRouter } from 'vue-router'
 import {
   NAlert,
   NButton,
+  NCard,
   NDatePicker,
   NInput,
   NModal,
@@ -312,7 +313,7 @@ const errorText = computed(() => store.error ?? '')
 
     <NAlert v-if="errorText" type="error" class="mb-3 text-xs text-danger">{{ errorText }}</NAlert>
 
-    <div class="card overflow-hidden p-2 sm:p-3">
+    <NCard class="overflow-hidden p-2 sm:p-3" :content-style="{ padding: 0 }">
       <FullCalendar :options="calendarOptions">
         <!--
           格子里放什么，取决于屏幕：
@@ -350,7 +351,7 @@ const errorText = computed(() => store.error ?? '')
           </div>
         </template>
       </FullCalendar>
-    </div>
+    </NCard>
 
     <p class="mt-3 hidden text-xs text-ink-soft sm:block">
       实心是日历事件（生日深陶土、节日绿、节气灰、结款琥珀）；

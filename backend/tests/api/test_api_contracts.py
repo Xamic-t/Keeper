@@ -397,15 +397,6 @@ async def test_confirmation_reject(client: httpx.AsyncClient, account: Account) 
     assert response.json()["data"]["status"] == "rejected"
 
 
-async def test_chat_requires_text_or_image(client: httpx.AsyncClient, account: Account) -> None:
-    csrf = await login(client, account)
-
-    response = await client.post("/api/chat", data={"message": "   "}, headers=csrf_headers(csrf))
-
-    assert response.status_code == 400
-    assert "至少说一句" in response.json()["error"]["message"]
-
-
 async def test_admin_list_hides_password(client: httpx.AsyncClient) -> None:
     owner = create_user("al", role="owner")
     try:

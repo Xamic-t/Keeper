@@ -324,18 +324,8 @@ export interface RawInputOut {
   processed_at: string | null
 }
 
-/** 对话接口的返回。对应 docs/07 5.1「对话」那张响应表。 */
-export interface ChatFactRef {
-  id: number | null
-  content: string
-  evidence: string | null
-}
-
 /**
- * 助理对话（2026-11-03 新增）。
- *
- * 和 ChatReply 的区别：ChatReply 是投喂对话框的返回（规则路由，没有动作），
- * 这里是主界面「助理」页的多轮对话，带已执行的动作。
+ * 助理对话（首页多轮对话，带已执行的动作）。
  */
 export interface AssistantAction {
   type: 'create_todo' | 'create_event' | 'add_fact' | 'create_ledger' | string
@@ -360,15 +350,4 @@ export interface AssistantTurn {
   user_message_id: number | null
   assistant_message_id: number | null
   raw_input_id: number | null
-}
-
-export interface ChatReply {
-  reply: string
-  /** feed = 投喂回执，query = 检索回答，clarify = 反问是谁 */
-  intent: 'feed' | 'query' | 'clarify' | string
-  person_id: number | null
-  nickname: string | null
-  facts: ChatFactRef[]
-  raw_input_id: number | null
-  pending_count: number
 }

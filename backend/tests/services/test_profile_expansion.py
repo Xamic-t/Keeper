@@ -164,3 +164,25 @@ async def test_profile_field_rows_are_isolated(single_user: Account) -> None:
         assert rows == []
     finally:
         delete_users(other.id)
+
+
+async def test_reactivating_required_field_enforces_cap_r08(single_user: Account) -> None:
+    """R-08：停用必填字段 → 新建占满 5 个必填 → 再启用旧必填必须被拦下。"""
+    async with rls_session(single_user.id) as session:
+        first = await fields_service.create_field(
+            session, single_user.id, key="req_0", label="必填0", type_="text", required=True
+        )
+        assert first.id is not None
+        await fields_service.update_field(session, first.id, is_active=False)
+        for idx in range(1, fields_service.MAX_REQUIRED_FIELDS + 1):
+            await fields_service.create_field(
+                session,
+                single_user.id,
+                key=f"req_{idx}",
+                label=f"必填{idx}",
+                type_="text",
+                required=True,
+            )
+        with pytest.raises(AppError) as exc_info:
+            await fields_service.update_field(session, first.id, is_active=True)
+        assert exc_info.value.status_code == 400

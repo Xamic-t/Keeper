@@ -435,8 +435,10 @@ async def list_confirmations(
         .order_by(Fact.created_at.desc())
     )
     if raw_input_id is not None:
-        # v3.8（docs/50 F2）：投喂页「查看这批抽出了什么」按材料过滤
-        stmt = stmt.where(Fact.source_id == raw_input_id)
+        # v3.8（docs/50 F2）：投喂页「查看这批抽出了什么」按材料过滤（R-08 限定来源类型）
+        stmt = stmt.where(
+            Fact.source_type.in_(("screenshot", "text")), Fact.source_id == raw_input_id
+        )
     rows = (await session.execute(stmt)).all()
 
     grouped: dict[int, ConfirmationGroup] = {}
@@ -504,7 +506,9 @@ async def list_confirmations(
         .order_by(Event.created_at.desc())
     )
     if raw_input_id is not None:
-        event_stmt = event_stmt.where(Event.source_id == raw_input_id)
+        event_stmt = event_stmt.where(
+            Event.source_type.in_(("screenshot", "text")), Event.source_id == raw_input_id
+        )
     event_rows = (await session.execute(event_stmt)).all()
     for event, nickname in event_rows:
         group = grouped.setdefault(
@@ -541,7 +545,9 @@ async def list_confirmations(
         .order_by(Ledger.created_at.desc())
     )
     if raw_input_id is not None:
-        ledger_stmt = ledger_stmt.where(Ledger.source_id == raw_input_id)
+        ledger_stmt = ledger_stmt.where(
+            Ledger.source_type.in_(("screenshot", "text")), Ledger.source_id == raw_input_id
+        )
     ledger_rows = (await session.execute(ledger_stmt)).all()
     for entry, nickname in ledger_rows:
         group = grouped.setdefault(
@@ -596,8 +602,8 @@ async def list_confirmations(
         ).all()
         # 结果已按 (raw_input_id, seq) 排好，setdefault 保留的就是 seq 最小那句
         first_text: dict[int, str] = {}
-        for raw_input_id, content in segment_rows:
-            first_text.setdefault(raw_input_id, content)
+        for seg_raw_id, content in segment_rows:
+            first_text.setdefault(seg_raw_id, content)
 
         items: list[ConfirmationItem] = []
         for raw_input in pending_person:

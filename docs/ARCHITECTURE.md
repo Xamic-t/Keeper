@@ -292,7 +292,7 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 | 路由 | `vue-router` | 4.x | 全部页面（今日/投喂/人/确认/日历/待办/设置/登录/助理） | 手写 hash 路由 |
 | 样式 | `tailwindcss` + `@tailwindcss/vite` | 4.x | 全部 | 手写 CSS，且 token 无法集中管理 |
 | 构建 | `vite` | 6.x | dev server / 打包 | — |
-| 类型 | `vue-tsc`、`openapi-typescript` | 2.x / 7.x | 类型检查、`npm run gen:types` 从后端代码导出 `schema.d.ts` | 前后端字段漂移只能运行时发现 |
+| 类型 | `vue-tsc` | 2.x | 类型检查（统一维护 `frontend/src/api/types.ts`，R-05 移除零引用的 `schema.d.ts` 与 `gen:types` 避免双份漂移） | 前后端字段漂移只能运行时发现 |
 | **UI 组件库** | **`naive-ui`** | **2.45.x** | 全部 view 的按钮 / 表单 / 弹窗 / 表格 / 标签 / 提示 / 空态等**带行为组件** | 12 个 view 约 259–320 处手写 UI 元素各写一遍，且缺焦点管理、键盘导航、ARIA 与一致的禁用 / 加载 / 校验态；详见 §7.6.2 与 `docs/43` |
 | PWA | `vite-plugin-pwa` | 2.x | manifest + service worker；静态资源预缓存，`/api` 网络优先 | 手机不能"添加到主屏幕"，断网只剩白屏 |
 | 前端单测 | `vitest` + `happy-dom` | 5.x / 21.x | `npm test`：client 契约、calendar store、demo fixture | 交互回归只能手工点 |
@@ -1023,7 +1023,7 @@ async def create_user(..., _: User = Depends(require_owner)):
 □ 7. 写操作必须校验 CSRF
 □ 8. 错误用 AppError，加新错误码到 core/errors.py + 07 文档
 □ 9. tests/services/ 写单测（不用起 HTTP）
-□ 10. 前端 pnpm gen:types 同步类型 → 再写页面
+□ 10. 同步 `frontend/src/api/types.ts` 类型 → 再写页面
 ```
 
 > **已登记的豁免（2026-11-06，V2 评审 M14）**：`/api/assistant/*` 这一组是给
@@ -1054,7 +1054,7 @@ async def create_user(..., _: User = Depends(require_owner)):
 5. tests/services/test_gift.py
    给一个假的 person，断言返回 2-3 个建议，且每个都带 reason
 
-6. 前端 pnpm gen:types → 写组件
+6. 同步 frontend/src/api/types.ts → 写组件
 ```
 
 ### 16.4 五条禁令

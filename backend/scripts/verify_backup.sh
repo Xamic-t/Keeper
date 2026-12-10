@@ -21,15 +21,19 @@ cd "$(dirname "$0")/../.."   # 仓库根
 BACKUP_FILE="${1:-}"
 TARGET_DB="${2:-keeper_restore_check_$(date +%Y%m%d-%H%M%S)}"
 
-# 13 张表：users + 12 张业务表（docs/06 5.x）。少一张说明备份不完整。
+# 22 张表：users + 21 张业务表（docs/06 v1.6）。少一张说明备份不完整。
 EXPECTED_TABLES=(
   users persons relationships facts tags events reminders todos ledger
   raw_inputs chat_segments extraction_logs notification_channels
+  chat_messages vector_chunks agent_runs admin_audit_logs
+  profile_fields todo_templates todo_reminders person_tags temperature_snapshots
 )
-# 12 张必须开 RLS 的表（users 按设计不开，见 ARCHITECTURE 15.5）
+# 21 张必须开 RLS 的表（users 按设计不开，见 ARCHITECTURE 15.5）
 RLS_TABLES=(
   persons relationships facts tags events reminders todos ledger
   raw_inputs chat_segments extraction_logs notification_channels
+  chat_messages vector_chunks agent_runs admin_audit_logs
+  profile_fields todo_templates todo_reminders person_tags temperature_snapshots
 )
 
 fail() { echo "❌ $*" >&2; exit 1; }
@@ -83,7 +87,7 @@ for table in "${EXPECTED_TABLES[@]}"; do
 done
 [[ ${#MISSING[@]} -eq 0 ]] || fail "恢复后缺表：${MISSING[*]}"
 
-info "校验 RLS（12 张业务表必须 ENABLE + FORCE）"
+info "校验 RLS（${#RLS_TABLES[@]} 张业务表必须 ENABLE + FORCE）"
 RLS_BAD=()
 for table in "${RLS_TABLES[@]}"; do
   state=$("${PSQL_BASE[@]}" -d "$TARGET_DB" -tAc \

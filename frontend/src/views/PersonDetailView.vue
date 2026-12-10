@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NAlert,
@@ -44,7 +44,7 @@ const route = useRoute()
 const router = useRouter()
 const dialog = useDialog()
 
-const personId = Number(route.params.id)
+const personId = computed(() => Number(route.params.id))
 const detail = ref<PersonDetail | null>(null)
 const facts = ref<FactOut[]>([])
 // 自定义字段（D-29）：定义来自 /profile-fields，值存在 persons.profile
@@ -200,13 +200,13 @@ async function load() {
   try {
     const [person, factList, ledgerList, timelineList, eventList, temperatureData] =
       await Promise.all([
-      api.get<PersonDetail>(`/persons/${personId}`),
-      api.get<FactOut[]>(`/persons/${personId}/facts`),
-      api.get<LedgerOut[]>(`/persons/${personId}/ledger`),
-      api.get<TimelineItem[]>(`/persons/${personId}/timeline`),
+      api.get<PersonDetail>(`/persons/${personId.value}`),
+      api.get<FactOut[]>(`/persons/${personId.value}/facts`),
+      api.get<LedgerOut[]>(`/persons/${personId.value}/ledger`),
+      api.get<TimelineItem[]>(`/persons/${personId.value}/timeline`),
       // 事件区是增强信息：拿不到不影响档案主体
-      api.get<PersonEventOut[]>(`/persons/${personId}/events`).catch(() => []),
-      api.get<TemperatureOut>(`/persons/${personId}/temperature`).catch(() => null),
+      api.get<PersonEventOut[]>(`/persons/${personId.value}/events`).catch(() => []),
+      api.get<TemperatureOut>(`/persons/${personId.value}/temperature`).catch(() => null),
     ])
     detail.value = person
     temperature.value = temperatureData
@@ -238,7 +238,7 @@ async function addTag() {
   if (!label || tagBusy.value) return
   tagBusy.value = true
   try {
-    await api.post(`/persons/${personId}/tags`, { label, category: newTag.category })
+    await api.post(`/persons/${personId.value}/tags`, { label, category: newTag.category })
     newTag.label = ''
     message.value = '标签已加'
     await load()
@@ -253,7 +253,7 @@ async function togglePin(tag: PersonTagOut) {
   if (tagBusy.value) return
   tagBusy.value = true
   try {
-    await api.patch(`/persons/${personId}/tags/${tag.id}`, { is_pinned: !tag.is_pinned })
+    await api.patch(`/persons/${personId.value}/tags/${tag.id}`, { is_pinned: !tag.is_pinned })
     await load()
   } catch (err) {
     fail(err, '置顶没改成功')
@@ -266,7 +266,7 @@ async function removeTag(tag: PersonTagOut) {
   if (tagBusy.value) return
   tagBusy.value = true
   try {
-    await api.delete(`/persons/${personId}/tags/${tag.id}`)
+    await api.delete(`/persons/${personId.value}/tags/${tag.id}`)
     message.value = '标签已删'
     await load()
   } catch (err) {
@@ -281,7 +281,7 @@ async function tagFromEvent(item: PersonEventOut) {
   if (tagBusy.value) return
   tagBusy.value = true
   try {
-    await api.post(`/persons/${personId}/tags`, { label: item.title.slice(0, 30), category: 'custom' })
+    await api.post(`/persons/${personId.value}/tags`, { label: item.title.slice(0, 30), category: 'custom' })
     message.value = `已把「${item.title}」设为标签`
     await load()
   } catch (err) {
@@ -384,7 +384,7 @@ async function saveInfo() {
   }
   saving.value = true
   try {
-    await api.patch(`/persons/${personId}`, {
+    await api.patch(`/persons/${personId.value}`, {
       nickname: infoForm.nickname.trim(),
       // 备注允许清空：传空串时后端存空字符串，比 null 更符合"我确实写了个空"
       note: infoForm.note.trim(),
@@ -450,7 +450,7 @@ async function saveRelation() {
         body.birthday_lunar = null
       }
     }
-    await api.patch(`/persons/${personId}/relationship`, body)
+    await api.patch(`/persons/${personId.value}/relationship`, body)
     editingRelation.value = false
     message.value = '关系状态已更新'
     await load()
@@ -521,7 +521,7 @@ async function addLedger() {
   saving.value = true
   try {
     await api.post('/ledger', {
-      person_id: personId,
+      person_id: personId.value,
       direction: ledgerForm.direction,
       kind: ledgerForm.kind,
       amount: amount.toFixed(2),
@@ -567,7 +567,7 @@ async function rewriteSummary() {
   message.value = ''
   try {
     // 重写综述要调模型，30 秒不够
-    await api.post(`/persons/${personId}/summary/rewrite`, undefined, { timeoutMs: 90_000 })
+    await api.post(`/persons/${personId.value}/summary/rewrite`, undefined, { timeoutMs: 90_000 })
     message.value = '综述已重新生成'
     await load()
   } catch (err) {
@@ -580,7 +580,7 @@ async function rewriteSummary() {
 /** 导出成 JSON 下载。手机上也能存到「文件」里。 */
 async function exportJson() {
   try {
-    const data = await api.get<Record<string, unknown>>(`/persons/${personId}/export`, undefined, {
+    const data = await api.get<Record<string, unknown>>(`/persons/${personId.value}/export`, undefined, {
       // 导出要跨表取数并组装，大账号会超过 30 秒
       timeoutMs: 120_000,
     })
@@ -588,7 +588,7 @@ async function exportJson() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${detail.value?.nickname ?? 'person'}-${personId}.json`
+    link.download = `${detail.value?.nickname ?? 'person'}-${personId.value}.json`
     link.click()
     URL.revokeObjectURL(url)
   } catch (err) {
@@ -604,7 +604,7 @@ function removePerson() {
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
-        await api.delete(`/persons/${personId}`)
+        await api.delete(`/persons/${personId.value}`)
         router.push({ name: 'persons' })
       } catch (err) {
         fail(err, '没删掉')
@@ -624,7 +624,7 @@ async function saveProfile() {
       if (value === undefined || value === null || value === '') continue
       payload[field.key] = value
     }
-    await api.patch(`/persons/${personId}`, { profile: payload })
+    await api.patch(`/persons/${personId.value}`, { profile: payload })
     if (detail.value) detail.value.profile = payload
     editingProfile.value = false
     message.value = '画像已保存'
@@ -678,6 +678,10 @@ const setProfileText = (key: string, value: string) => {
 }
 
 onMounted(load)
+// R-10：同路由跨人跳转（/persons/1 → /persons/2）时组件复用不会重新挂载，监听 id 自动重载
+watch(personId, (next, prev) => {
+  if (next && next !== prev) void load()
+})
 </script>
 
 <template>

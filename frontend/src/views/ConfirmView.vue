@@ -6,6 +6,7 @@ import { NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage } from
 import { api } from '@/api/client'
 import type { ConfirmationGroup, PersonListItem } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
+import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
@@ -15,6 +16,32 @@ const loading = ref(true)
 const busy = ref<number | null>(null)
 const error = ref('')
 const message = useMessage()
+const lightboxOpen = ref(false)
+const lightboxIndex = ref(0)
+
+const lightboxImages = computed<LightboxImage[]>(() => {
+  const seen = new Map<string, LightboxImage>()
+  for (const group of groups.value) {
+    for (const item of group.items) {
+      if (item.thumb_url && !seen.has(item.thumb_url)) {
+        seen.set(item.thumb_url, {
+          id: item.raw_input_id ?? item.id,
+          url: item.thumb_url,
+          title: group.nickname ? `${group.nickname} · ${item.content}` : item.content,
+        })
+      }
+    }
+  }
+  return [...seen.values()]
+})
+
+function openLightbox(url: string) {
+  const idx = lightboxImages.value.findIndex((img) => img.url === url)
+  if (idx >= 0) {
+    lightboxIndex.value = idx
+    lightboxOpen.value = true
+  }
+}
 
 function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
@@ -319,14 +346,14 @@ onMounted(async () => {
                 {{ KIND_LABELS[item.kind] ?? item.category }}
               </NTag>
               <span v-if="item.kind === 'fact'">置信度 {{ (item.confidence * 100).toFixed(0) }}%</span>
-              <a
+              <button
                 v-if="item.thumb_url"
-                :href="item.thumb_url"
-                target="_blank"
+                type="button"
                 class="text-accent hover:underline"
+                @click="openLightbox(item.thumb_url)"
               >
                 看原图
-              </a>
+              </button>
             </div>
             <blockquote
               v-if="item.evidence"
@@ -421,5 +448,11 @@ onMounted(async () => {
     </template>
 
     <EmptyState v-else title="没有待确认的东西" hint="投喂截图后，AI 抽到的事实会出现在这里" />
+
+    <ImageLightbox
+      v-model:show="lightboxOpen"
+      v-model:index="lightboxIndex"
+      :images="lightboxImages"
+    />
   </div>
 </template>
