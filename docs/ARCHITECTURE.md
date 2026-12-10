@@ -86,7 +86,7 @@
 | **需求感知** | 温度 × 场景的 2×2 判断 | V2 |
 | **对话式问答** | 混合检索路由 | V2 |
 | **助理编排** | DeepSeek Harness 驱动（工具调用可见），主服务只做 BFF | V2（2026-11-03 起） |
-| **RAG 检索** | 投喂/事实 → 切片 + 向量（百炼 text-embedding-v3）→ `keeper_search` 工具；没配 key 时切片照写、检索退化为关键词 | V2（✅ 2026-11-04 上线） |
+| **RAG 检索** | 投喂/事实/综述 → 切片 + 向量（默认硅基流动 `BAAI/bge-m3`，1024 维，OpenAI 兼容可配）→ `keeper_search` 工具；没配 key 时切片照写、检索退化为关键词 | V2（✅ 2026-11-04 上线，12-10 全流程补齐） |
 
 ## 5. 边界：明确不做
 
@@ -1728,6 +1728,7 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 |---|---|
 | **三条入库链路** | ① **已确认事实**（`confirm_fact` / `reassign_fact` / `create_manual_fact` / `update_fact` → `source_type='fact'`, `scope='memory'`）；② **已处理投喂材料**（`extract_raw_input` → 优先 `raw_text` / `ocr_text`，缺失则拼接 `chat_segments` → `source_type='raw_input'`, `scope='knowledge'`）；③ **人物综述**（`rewrite_summary` → `source_type='summary'`, `scope='memory'`）。待确认 `pending` 一律不入索引 |
 | **混合检索排序口径** | 当向量模型可用且查询向量生成成功时，合并向量候选池（余弦相似度 `vec ∈ [0,1]`）与关键词候选池（命中词占比 `kw ∈ [0,1]`），按 **`score = 0.8 × max(0, vec) + 0.2 × kw`**（未补齐向量的纯关键词命中记 `0.2 × kw`）降序返回；无 key / 向量失败时自动降级纯关键词检索（`score = 0.0`） |
+| **向量提供方（可配）** | 默认硅基流动 `https://api.siliconflow.cn/v1` + `BAAI/bge-m3`（原生 1024 维，对齐迁移 `0008` `vector(1024)`，独立 `EMBEDDING_API_KEY` 不与视觉备通道混用）；`EMBEDDING_API_KEY` 写入 Harness 子进程环境黑名单 |
 | **幂等回填与自检** | `scripts/reindex.py` 走 `scoped_session(user_id)`，支持 `--user` / `--person` / `--dry-run` / `--force`，原文未变且已有向量时跳过不重算；`scripts/check_rag.py` 只读打印配置状态（不打印密钥）、切片数、带向量数及降级状态。详见 `docs/56-RAG启用与验证.md` |
 
 ### 23.9 死代码与启动校验（**2026-12-10 校正**）

@@ -1,7 +1,7 @@
 """重建检索索引（幂等）：把已确认事实、已投喂材料、人物综述切片并补齐向量。
 
 什么时候要跑：
-  · 刚配好 `DASHSCOPE_API_KEY`——把已有 `embedding IS NULL` 的切片原位补齐向量
+  · 刚配好 `EMBEDDING_API_KEY`——把已有 `embedding IS NULL` 的切片原位补齐向量
   · 换了切片规则 / 换了向量模型
   · 怀疑索引落后于数据
 
@@ -116,7 +116,7 @@ async def main() -> None:
         return
 
     if not args.dry_run and not embedding.available() and not args.force:
-        print("向量模型未配置（RAG_ENABLED=false 或未填 DASHSCOPE_API_KEY）。")
+        print("向量模型未配置（RAG_ENABLED=false 或未填 EMBEDDING_API_KEY）。")
         print(
             "未配向量时重写变化切片可能导致已有向量不可逆丢失；"
             "请先配好 key 再跑，或加 --force / --dry-run。"
