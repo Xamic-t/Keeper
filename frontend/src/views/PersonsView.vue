@@ -11,7 +11,6 @@ import PageHeader from '@/components/PageHeader.vue'
 const router = useRouter()
 const items = ref<PersonListItem[]>([])
 const tags = ref<TagOut[]>([])
-const total = ref(0)
 const keyword = ref('')
 const tagFilter = ref('')
 const loading = ref(false)
@@ -79,10 +78,8 @@ async function load() {
       `/persons?size=100${keyword.value ? `&keyword=${encodeURIComponent(keyword.value)}` : ''}`,
     )
     items.value = payload.data
-    total.value = payload.meta.total
   } catch (err) {
     items.value = []
-    total.value = 0
     listError.value = err instanceof Error ? err.message : '人没取到，刷新试试'
   } finally {
     loading.value = false

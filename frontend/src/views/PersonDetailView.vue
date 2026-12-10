@@ -105,6 +105,7 @@ const KINDS = [
   { value: 'payment', label: '付款' },
   { value: 'refund', label: '退款' },
 ]
+const KIND_LABELS: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.value, k.label]))
 const DIRECTIONS = [
   { value: 'out', label: '我给他' },
   { value: 'in', label: '他给我' },
@@ -1234,7 +1235,7 @@ onMounted(load)
             class="flex items-center justify-between px-4 py-3 text-sm"
             data-testid="ledger-row"
           >
-            <span>{{ item.occurred_at }} · {{ item.kind }}</span>
+            <span>{{ item.occurred_at }} · {{ KIND_LABELS[item.kind] ?? item.kind }}</span>
             <span class="flex items-center gap-3">
               <span :class="item.direction === 'in' ? 'text-success' : 'text-ink'">
                 {{ item.direction === 'in' ? '+' : '-' }}{{ item.amount }}

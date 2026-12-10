@@ -8,16 +8,12 @@
   ② **只在零行时播种**：表里一条都没有才插默认 3 条（见 `todo.active_templates`）。
 """
 
-import logging
-
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.models.todo_template import TodoTemplate
 from app.services import todo as todo_service
-
-logger = logging.getLogger(__name__)
 
 MAX_TEMPLATES = 20
 
@@ -31,9 +27,7 @@ async def list_templates(session: AsyncSession, user_id: int) -> list[TodoTempla
     return list(
         (
             await session.execute(
-                select(TodoTemplate)
-                .where(TodoTemplate.user_id == user_id)
-                .order_by(
+                select(TodoTemplate).order_by(
                     TodoTemplate.is_active.desc(),
                     TodoTemplate.position,
                     TodoTemplate.id,
@@ -54,11 +48,7 @@ async def create_template(
     position: int | None = None,
 ) -> TodoTemplate:
     """新增一条模板。上限 20 条——模板是"每天固定做的几件事"，不是任务清单。"""
-    total = (
-        await session.execute(
-            select(func.count()).select_from(TodoTemplate).where(TodoTemplate.user_id == user_id)
-        )
-    ).scalar_one()
+    total = (await session.execute(select(func.count()).select_from(TodoTemplate))).scalar_one()
     if total >= MAX_TEMPLATES:
         raise AppError(
             ErrorCode.VALIDATION_ERROR, f"最多 {MAX_TEMPLATES} 条模板", status_code=400
@@ -66,11 +56,7 @@ async def create_template(
 
     if position is None:
         position = (
-            await session.execute(
-                select(func.coalesce(func.max(TodoTemplate.position), -1)).where(
-                    TodoTemplate.user_id == user_id
-                )
-            )
+            await session.execute(select(func.coalesce(func.max(TodoTemplate.position), -1)))
         ).scalar_one() + 1
 
     template = TodoTemplate(

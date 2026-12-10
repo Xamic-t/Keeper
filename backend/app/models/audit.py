@@ -12,15 +12,6 @@ from sqlalchemy import CheckConstraint, Column, DateTime, Index, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
-ADMIN_ACTIONS = (
-    "create_user",
-    "disable_user",
-    "enable_user",
-    "reset_password",
-    "update_role",
-    "update_user",
-)
-
 
 class AdminAuditLog(SQLModel, table=True):
     """一条管理员操作记录。RLS 与其它业务表一致（user_id = 操作人）。"""

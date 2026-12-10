@@ -290,7 +290,7 @@ onUnmounted(stopPolling)
       title="投喂"
       subtitle="把聊天截图丢进来，系统替你记住"
       action-label="切换到对话"
-      @action="router.push({ name: 'chat' })"
+      @action="router.push({ name: 'assistant' })"
     />
 
     <NCard class="mb-4 p-4" :content-style="{ padding: 0 }">

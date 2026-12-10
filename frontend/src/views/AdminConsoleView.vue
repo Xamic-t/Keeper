@@ -135,10 +135,9 @@ async function loadAudits() {
   // 分页 total 在 meta 里，所以用 raw 拿整个信封（api.raw 对真实响应也生效）
   const raw = await guard(
     () =>
-      api.get<{ data: AdminAuditLog[]; meta?: { total?: number } }>('/admin/audit-logs', {
+      api.raw<{ data: AdminAuditLog[]; meta?: { total?: number } }>('/admin/audit-logs', {
         page: auditPage.value,
         size: 20,
-        raw: true,
       }),
     '审计记录没取到',
   )

@@ -35,7 +35,6 @@ router = APIRouter(prefix="/persons", tags=["persons"])
 # 已知值（前端显示中文）：customer 客户 / ge_jie 哥姐 / dealer 经销商 /
 # supplier 供应商 / decision_maker 决策人 / end_user 终端用户。
 # 校验在 `RolesField`：长度 1–20、≤5 个、去重、不能空。
-KNOWN_ROLES = ("customer", "ge_jie", "dealer", "supplier", "decision_maker", "end_user")
 MAX_ROLES = 5
 MAX_ROLE_LENGTH = 20
 Stage = Literal["new", "familiar", "core", "cold"]

@@ -17,6 +17,7 @@ from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.models.notification import NotificationChannel
 from app.services import conversation as conversation_service
 from app.services import extract as extract_service
+from app.services import profile as profile_service
 from app.services import settings as settings_service
 
 router = APIRouter(tags=["settings"])
@@ -80,7 +81,7 @@ def _settings_out(keep_images: bool, channels: list[NotificationChannel]) -> Set
             extract=extract_service.PROMPT_VERSION,
             assistant=conversation_service.PROMPT_VERSION,
             reminder="v1",
-            summary="v1",
+            summary=profile_service.PROMPT_VERSION,
         ),
         models=ModelsOut(
             vision=app_settings.vision_model,
