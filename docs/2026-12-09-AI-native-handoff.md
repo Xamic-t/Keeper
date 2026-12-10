@@ -15,10 +15,10 @@
 
 | 项 | 值 |
 |---|---|
-| 分支 / 提交 | `main` @ **`bc41c07`**，**已 push**，与 `origin/main` 同步 |
+| 分支 / 提交 | `main` @ **`bc41c07`**（写此文档时）；**现为 `7a0568d` 之后，见 `git log -1`** |
 | 远端 | **`ssh://git@github.com/Xamic-t/Keeper.git`**（2026-12-09 10:57 起。HTTPS 通道当时报 `HTTP2 framing layer` / `CONNECT tunnel failed 502`，切成 `ssh://` 前缀可绕过机器上 `url.https://github.com/.insteadOf git@github.com:` 的改写规则，走 ed25519 key） |
-| 架构版本 | `ARCHITECTURE` **v3.8**（§23.10 待办模板与提醒策略、§23.11 标签分两类与角色两级） |
-PLACEHOLDER（`0011` 待确认态 / `0012` todos 唯一约束 / `0013` 删 avatar_path / `0014` 审计表 / `0015` 新人+layer / `0016` 主体类型+自定义字段） |
+| 架构版本 | `ARCHITECTURE` **v3.9**（§23.10 待办模板与提醒策略、§23.11 标签分两类与角色两级、§23.12 关系温度与需求感知） |
+| 数据库迁移 | head = **`0019`**（`0011` 待确认态 / `0012` todos 唯一约束 / `0013` 删 avatar_path / `0014` 审计表 / `0015` 新人+layer / `0016` 主体类型+自定义字段 / `0017` 待办模板+提醒策略 / `0018` person_tags / `0019` 温度快照） |
 | 抽取 prompt | **`v5_extract.md`（当前，新增 `detected_role`）**；v1–v4 保留可回滚；`PROMPT_VERSION="v5"` 在 `backend/app/services/extract.py` |
 | 助理 prompt | **`v2_assistant.md`（当前，2026-12-09 第 1 轮新建）**；`v1` 保留可回滚；`PROMPT_VERSION="v2"` 在 `backend/app/services/conversation.py`；Harness 任务头在 `services/assistant_stream.py::_TASK_HEAD`（同步了方案类规范） |
 | 其他 prompt | `v1_reminder.md` / `v1_summary.md` |

@@ -1,3 +1,7 @@
+> **已归档（2026-12-10 批次 0）**：一次性过程记录，结论已被 docs/22、docs/32（均已归档）、harness/README.md 取代。
+> **不要照它写代码或做决策**；现行口径看 `docs/ARCHITECTURE.md`、`docs/06`、`docs/07`、`docs/53`。
+> 归档原因见 `docs/archive/README.md`（`docs/29` D-12 B）。
+
 # 16 · DeepSeek Harness 接入方案（真实调研 + 路线图，**初版，已被 V2 取代**）
 
 > ⚠️ **历史快照，不是现状说明书**（2026-11-06 标注）。

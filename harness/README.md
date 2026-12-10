@@ -5,7 +5,7 @@
 > 主服务 `backend/app/services/harness.py` 按登录用户孵化
 > `dsh --profile sdk` **常驻 stdio 子进程**，本目录只提供 dsh 依赖、工具插件与覆盖层配置。
 >
-> 设计与红线：`docs/ARCHITECTURE.md` §6 / 19.7.12 · 评审：`docs/40-V2代码评审报告.md`
+> 设计与红线：`docs/ARCHITECTURE.md` §6 / 19.7.12 · 评审：`docs/archive/40-V2代码评审报告.md`
 
 ---
 
