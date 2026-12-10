@@ -48,11 +48,11 @@ describe('describeAction', () => {
     expect(display.icon).toBe('·')
   })
 
-  it('记往来成功 → 有链接和图标，不再缺位（docs/40 M12）', () => {
+  it('记往来成功 → 有链接和图标，直达独立往来页（批次 4）', () => {
     const display = describeAction(action({ type: 'create_ledger', summary: '记下了' }))
     expect(display.tone).toBe('ok')
     expect(display.icon).toBe('¥')
-    expect(display.link).toEqual({ label: '去看往来', to: '/persons' })
+    expect(display.link).toEqual({ label: '去看往来', to: '/ledger' })
   })
 
   it('未知类型成功时也给个默认图标，但不乱跳页面', () => {

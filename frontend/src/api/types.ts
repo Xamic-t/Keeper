@@ -123,6 +123,7 @@ export interface TagOut {
 export interface LedgerOut {
   id: number
   person_id: number
+  person_nickname?: string | null
   direction: string
   kind: string
   amount: string
@@ -132,6 +133,22 @@ export interface LedgerOut {
   settled_at: string | null
   note: string | null
   created_at: string
+}
+
+export interface LedgerSummaryOut {
+  total_in: string
+  total_out: string
+  unsettled_count: number
+  unsettled_amount: string
+}
+
+export interface LedgerPageMeta {
+  total: number
+  page: number
+  size: number
+  total_pages: number
+  has_next: boolean
+  summary: LedgerSummaryOut
 }
 
 export interface CalendarItem {
@@ -178,14 +195,6 @@ export interface TaskItem {
 
 /** 待办提醒策略（docs/50 E2/E3）：none 不提醒；daily 每天；weekly 每周最多 4 次 */
 export type RemindPolicy = 'none' | 'once' | 'daily' | 'weekly' | 'custom'
-
-export interface TodoReminderOut {
-  id: number
-  remind_on: string
-  offset_days: number
-  status: 'pending' | 'sent' | 'skipped'
-  sent_at: string | null
-}
 
 export interface TodoTemplateOut {
   id: number

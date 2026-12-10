@@ -417,6 +417,23 @@ export function demoEnvelope(
   if (clean === '/persons/1') return { data: DETAIL }
   if (clean === '/persons/1/facts') return { data: FACTS }
   if (clean === '/persons/1/ledger') return { data: LEDGER }
+  if (clean === '/ledger' && upper === 'GET')
+    return {
+      data: LEDGER.map((item) => ({ ...item, person_nickname: '王姐' })),
+      meta: {
+        total: LEDGER.length,
+        page: 1,
+        size: 50,
+        total_pages: 1,
+        has_next: false,
+        summary: {
+          total_in: '1200.00',
+          total_out: '380.00',
+          unsettled_count: 0,
+          unsettled_amount: '0.00',
+        },
+      },
+    }
   if (clean === '/persons/1/timeline')
     return {
       data: [

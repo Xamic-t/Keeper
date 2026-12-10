@@ -20,12 +20,12 @@ export interface NavItem {
 
 /** 业务区一级菜单。桌面侧栏与手机底部 tab 共用这一份。 */
 export const BUSINESS_NAV: NavItem[] = [
-  // D-31：一级菜单收成 4 项。对话是入口，其余是「可被对话调起、也能直接翻」的视图。
+  // D-31 + 批次 4：一级菜单收成 5 项；待办已并入「今日」（/todos 保留为二级引导页），腾出独立「往来」。
   { name: 'assistant', label: '对话', icon: '✦' },
   { name: 'today', label: '今日', icon: '◎' },
   { name: 'persons', label: '人', icon: '☺' },
   { name: 'calendar', label: '日历', icon: '▦' },
-  { name: 'todos', label: '待办', icon: '☑' },
+  { name: 'ledger', label: '往来', icon: '¥' },
 ]
 
 /**
@@ -34,12 +34,14 @@ export const BUSINESS_NAV: NavItem[] = [
  */
 export const SECONDARY_ROUTES: Record<string, string> = {
   settings: '左下角账号区「设置」',
-  person: '「人」列表点进详情',
+  person: '「人」列表 / 「往来」列表点进详情',
   admin: '左下角账号区「管理后台」（仅 owner）',
   // 投喂不再占 tab：手机底部中间的「＋」，桌面右上角的「＋ 投喂」
   ingest: '手机底部「＋」/ 桌面右上角「＋ 投喂」',
   // 「确认」是流程态，不是常驻导航：收进今日页的待确认区块
   confirm: '今日页「待确认」区块 / 对话里的待确认卡',
+  // 待办主入口已合并到今日页，/todos 保留作深链接引导页（ARCHITECTURE §23.10）
+  todos: '深链接兼容页（引导前往「今日」待办）',
 }
 
 /**
@@ -51,7 +53,3 @@ export const ORPHAN_ROUTES: string[] = []
 
 /** 没有外壳的页面：登录页、管理后台（有自己的侧栏）。 */
 export const BARE_LAYOUT_ROUTES: string[] = ['login', 'admin']
-
-export function isNavActive(current: string, name: string): boolean {
-  return current === name
-}

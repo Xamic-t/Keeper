@@ -50,6 +50,7 @@
 
 | 函数 | 一句话 | 被谁调用 |
 |---|---|---|
+| `list_all_ledger` | 跨人往来列表（筛选 + 收付汇总） | `GET /api/ledger` |
 | `list_ledger` | 某人的往来明细 | `GET /api/persons/{id}/ledger` |
 | `create_ledger` | 新增并触发级联 | `POST /api/ledger` |
 | `update_ledger` | 修改并触发级联 | `PATCH /api/ledger/{id}` |
@@ -60,6 +61,23 @@
 ---
 
 ## 5. 逐函数六问
+
+---
+
+#### `list_all_ledger(session, *, person_id?, direction?, kind?, date_from?, date_to?, settled?, offset=0, limit=50)`
+
+1) **WHAT** —— 按多维筛选返回当前用户的跨人往来明细（附人物昵称）、总数与当前筛选范围的收/付/未结清汇总。
+2) **WHO** —— `api/ledger.list_all_ledger`（独立往来页 `/ledger`）。
+3) **INPUT** —— 可选 `person_id`、`direction(in|out)`、`kind`、`date_from`、`date_to`、`settled(bool)`、`offset`、`limit`。
+4) **OUTPUT** —— `(list[(Ledger, nickname)], total, summary_dict)`。
+5) **HAPPY** ——
+   - 仅查 `Ledger.status == 'confirmed'`（D-16），JOIN `persons` 取 `nickname`（隔离由 RLS 保证，不写 `where user_id`）
+   - 同一筛选条件算 `total`、`total_in`、`total_out`、`unsettled_count`、`unsettled_amount`
+   - 按 `occurred_at DESC, id DESC` 分页返回
+6) **EDGE** ——
+   - `settled=False` 表示「有结款日且尚未结清（`due_date IS NOT NULL AND settled_at IS NULL`）」
+   - `settled=True` 表示「已结清（`settled_at IS NOT NULL`）」
+   - 无记录 → 空列表、所有汇总为 `0.00`
 
 ---
 

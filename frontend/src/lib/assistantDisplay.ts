@@ -22,9 +22,8 @@ const LINKS: Record<string, { label: string; to: string }> = {
   create_todo: { label: '去看待办', to: '/todos' },
   create_event: { label: '去看日历', to: '/calendar' },
   add_fact: { label: '去确认', to: '/confirm' },
-  // 往来挂在人身上，没有独立列表页；落到人列表是最近的有效落点
-  // （`ref_id` 是 ledger.id，拼不出 /persons/:id，别拿它硬凑）。
-  create_ledger: { label: '去看往来', to: '/persons' },
+  // 批次 4：独立往来页上线后直接落到 /ledger
+  create_ledger: { label: '去看往来', to: '/ledger' },
 }
 
 const ICONS: Record<string, string> = {

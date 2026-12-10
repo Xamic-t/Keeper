@@ -185,5 +185,6 @@ export const api = {
     request<T>(path, { method: 'POST', body, timeoutMs: options?.timeoutMs }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
-  raw: <T>(path: string) => request<T>(path, { raw: true }),
+  raw: <T>(path: string, query?: Record<string, unknown>) =>
+    request<T>(path, { query, raw: true }),
 }
