@@ -13,7 +13,6 @@ import type {
   AssistantMessage,
   AssistantTurn,
   CalendarItem,
-  ChatReply,
   ConfirmationGroup,
   FactOut,
   LedgerOut,
@@ -354,16 +353,6 @@ const ADMIN_USERS: AdminUserOut[] = [
   },
 ]
 
-const CHAT: ChatReply = {
-  reply: '王姐喜欢白茶，太甜的不喝。最近一次互动是两天前。',
-  intent: 'query',
-  person_id: 1,
-  nickname: '王姐',
-  facts: [{ id: 101, content: '喜欢喝白茶', evidence: '最近在喝白茶' }],
-  raw_input_id: null,
-  pending_count: 0,
-}
-
 // ── 助理对话（2026-11-03 新增，离线演示要能演"说一句话就建待办"）──
 const CONVERSATION: AssistantMessage[] = [
   {
@@ -449,8 +438,6 @@ export function demoEnvelope(
   if (clean === '/raw-inputs') return { data: RAW_INPUTS }
   if (clean === '/settings') return { data: SETTINGS }
   if (clean === '/admin/users') return { data: ADMIN_USERS }
-  if (clean === '/chat' && upper === 'POST')
-    return { data: CHAT }
   if (clean === '/conversation/messages' && upper === 'GET') return { data: CONVERSATION }
   if (clean === '/conversation/messages' && upper === 'POST') return { data: ASSISTANT_TURN }
   if (clean === '/conversation/messages' && upper === 'DELETE') return { data: { deleted: 2 } }

@@ -8,8 +8,7 @@
     "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "preview": "vite preview",
-    "gen:types": "node scripts/gen-api-types.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@fullcalendar/core": "^6.1.22",

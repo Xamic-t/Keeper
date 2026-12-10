@@ -58,17 +58,6 @@
   }
 }
 
-@layer components {
-  .card {
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-card);
-    box-shadow:
-      0 1px 2px rgb(43 38 34 / 4%),
-      0 4px 14px rgb(43 38 34 / 3.5%);
-  }
-}
-
 /* ===== FullCalendar v6 =====
    v6 的样式由 JS 在运行时自动注入，不需要 import 任何 css。
    染色只改变量（--fc-*）；不要用 @apply / !important 去压 .fc-* 的 class，

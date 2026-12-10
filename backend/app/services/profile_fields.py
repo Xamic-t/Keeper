@@ -147,7 +147,26 @@ async def update_field(
     if field is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个字段", status_code=404)
 
-    if required is True and not field.required:
+    will_be_active = field.is_active if is_active is None else is_active
+    will_be_required = field.required if required is None else required
+
+    # R-08：重新启用字段时同样复核总上限（30）与必填上限（5），防止停用-重建-启用绕过配额
+    if will_be_active and not field.is_active:
+        active_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(ProfileField)
+                .where(ProfileField.is_active.is_(True))
+            )
+        ).scalar_one()
+        if active_count >= MAX_PROFILE_FIELDS:
+            raise AppError(
+                ErrorCode.INVALID_STATE,
+                f"自定义字段最多 {MAX_PROFILE_FIELDS} 个，请先停用不需要的再启用",
+                status_code=400,
+            )
+
+    if will_be_active and will_be_required and not (field.is_active and field.required):
         required_count = (
             await session.execute(
                 select(func.count())

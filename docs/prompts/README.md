@@ -13,7 +13,9 @@
 | 助理（内置 / 降级） | `v2_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作。**Harness 走通时不使用** |
 | 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
 | 提醒 | `v1_reminder.md` | 无常量（固定 v1） | 每条提醒的建议文案与依据 |
-| 综述 | `v1_summary.md` | 无常量（固定 v1） | 人物综述重写 |
+| 综述 | `v1_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写 |
+
+> 历史已取代版本（`v1–v4_extract.md`、`v1_assistant.md`）已于 2026-12-10（R-02）统一 `git mv` 归档至 `backend/prompts/archive/`，保留作回滚与答辩对比素材；`backend/prompts/` 根目录只保留当前生效的 4 份。
 
 ## 逐个说明
 

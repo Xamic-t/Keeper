@@ -69,6 +69,11 @@ async def embed(texts: list[str]) -> list[list[float]] | None:
                         )
                         return None
                     vectors.append(vec)
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "embedding failed: HTTPStatusError status=%s", exc.response.status_code
+                )
+                return None
             except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 logger.warning("embedding failed: %s", type(exc).__name__)
                 return None
