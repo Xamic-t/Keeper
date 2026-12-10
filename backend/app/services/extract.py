@@ -57,11 +57,6 @@ FACT_LAYERS = {"meta", "behavior", "attitude"}
 EVENT_TYPES = {"birthday", "payment_due", "custom"}
 LEDGER_KINDS = {"tip", "order", "gift", "payment", "refund"}
 
-# 低于这个置信度的条目照样入库，但一定进确认队列
-CONFIDENCE_FLOOR = 0.7
-# 金额 / 生日 / 禁忌这类"错一个就出事"的，无论置信度都要人看
-STRICT_CATEGORIES = {"taboo", "permanent"}
-
 MAX_SEGMENTS = 60
 
 
@@ -119,10 +114,6 @@ class ExtractionResult:
     facts: list[FactDraft] = field(default_factory=list)
     events: list[EventDraft] = field(default_factory=list)
     ledgers: list[LedgerDraft] = field(default_factory=list)
-
-    @property
-    def is_empty(self) -> bool:
-        return not (self.segments or self.facts or self.events or self.ledgers)
 
 
 def build_prompt(candidates: list[dict[str, Any]], kind: str) -> str:
@@ -313,9 +304,8 @@ async def _candidates(session: AsyncSession) -> list[dict[str, Any]]:
 async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
     """同一张图重复抽取时先清旧结果，保证幂等。
 
-    只清 **pending** 的事实（评审 P2-2）：用户已经在确认页点过"对"的条目，
-    不能因为一次重抽就被静默删掉。宁可多留一条待确认，也不删已确认的。
-    事件和账目没有确认态，照旧整批清。
+    只清 **pending** 的事实/事件/往来（D-16）：用户已经在确认页点过"对"或"驳回"的条目，
+    不能因为一次重抽就被静默删掉。宁可多留一条待确认，也不删已确认的数据。
     """
     await session.execute(delete(ChatSegment).where(ChatSegment.raw_input_id == raw_input_id))
     await session.execute(
@@ -326,10 +316,18 @@ async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
         )
     )
     await session.execute(
-        delete(Event).where(Event.source_type == "screenshot", Event.source_id == raw_input_id)
+        delete(Event).where(
+            Event.source_type == "screenshot",
+            Event.source_id == raw_input_id,
+            Event.status == "pending",
+        )
     )
     await session.execute(
-        delete(Ledger).where(Ledger.source_type == "screenshot", Ledger.source_id == raw_input_id)
+        delete(Ledger).where(
+            Ledger.source_type == "screenshot",
+            Ledger.source_id == raw_input_id,
+            Ledger.status == "pending",
+        )
     )
 
 
@@ -425,12 +423,28 @@ async def persist_candidates(
             update(RawInput).where(RawInput.id == raw_input_id).values(person_id=person_id)
         )
 
+    # D-34 B：落库按 (person_id, content) 去重，避免称呼类/重复事实反复塞满确认队列。
+    # 仅与 pending / confirmed 去重；rejected 允许后续新材料再次提取。
+    existing_contents = (
+        await session.execute(
+            select(Fact.content).where(
+                Fact.person_id == person_id,
+                Fact.status.in_(("pending", "confirmed")),
+            )
+        )
+    ).scalars().all()
+    seen_contents = {content.strip() for content in existing_contents if content}
+
     for fact in result.facts:
+        normalized_content = fact.content.strip()
+        if not normalized_content or normalized_content in seen_contents:
+            continue
+        seen_contents.add(normalized_content)
         session.add(
             Fact(
                 user_id=user_id,
                 person_id=person_id,
-                content=fact.content,
+                content=normalized_content,
                 category=fact.category,
                 half_life_days=fact.half_life_days,
                 weight=1.0,
@@ -582,18 +596,10 @@ async def extract_from_raw_input(
             # 放在 commit 之后：先保证结果落库，再删原图，删失败也不影响数据。
             await _drop_image_if_disabled(session, raw_input, user_id)
 
-            # 把这次投喂的原文进检索索引：以后问"上次她说的预算是多少"要靠它。
+            # 把这次投喂的原文（raw_text / ocr_text / 对话片段）进检索索引：
             # 失败不影响投喂结果（RAG 是增强，不是主流程）。
             try:
-                await rag.index_source(
-                    session,
-                    user_id=user_id,
-                    source_type="raw_input",
-                    source_id=raw_input_id,
-                    content=raw_input.ocr_text or "",
-                    person_id=raw_input.person_id,
-                    scope="knowledge",
-                )
+                await rag.index_raw_input(session, raw_input, result.segments)
             except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮投喂
                 logger.warning(
                     "index raw_input failed raw_input_id=%s error=%s",
@@ -605,7 +611,10 @@ async def extract_from_raw_input(
             await _mark_failed(session, raw_input_id, user_id, exc.code.value, started)
         except Exception as exc:  # noqa: BLE001 — 后台任务不能把异常抛出去
             await session.rollback()
-            logger.exception("extract crashed raw_input_id=%s", raw_input_id)
+            # 隐私红线（§14.3）：只记异常类名，不打 traceback（可能含 SQL 参数与原文）
+            logger.error(
+                "extract crashed raw_input_id=%s error=%s", raw_input_id, type(exc).__name__
+            )
             await _mark_failed(session, raw_input_id, user_id, type(exc).__name__, started)
 
     return result

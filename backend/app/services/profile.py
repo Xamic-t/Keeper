@@ -23,6 +23,7 @@ from app.db import scoped_session
 from app.models.fact import Fact, Tag
 from app.models.person import Person
 from app.models.relationship import Relationship
+from app.services import rag
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ async def select_facts_for_summary(session: AsyncSession, person_id: int) -> lis
 
 
 def _render_prompt(person: Person, relationship: Relationship | None, facts: list[Fact]) -> str:
-    template_path = PROMPTS_DIR / "v1_summary.md"
+    template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_summary.md"
     try:
         template = template_path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -158,7 +159,17 @@ async def rewrite_summary(session: AsyncSession, person_id: int) -> str:
     person.summary_stale = False
     session.add(person)
     await session.commit()
+
+    # 人物综述同步进检索切片（批次 3 三条入库链路之一）；失败不影响综述落库
+    try:
+        await rag.index_summary(session, person)
+    except Exception as exc:  # noqa: BLE001 - RAG 增强不许拖垮主流程
+        logger.warning("index summary failed person_id=%s error=%s", person_id, type(exc).__name__)
     return summary
+
+
+# 进行中的综述重写任务，按 (user_id, person_id) 去重：批量确认 100 条事实时不会同时打爆连接池和模型
+_SUMMARY_REFRESH_TASKS: dict[tuple[int, int], asyncio.Task[None]] = {}
 
 
 async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task[None] | None:
@@ -168,9 +179,17 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
     用户点「确认」的体感会从"秒回"变成"卡住"。
     失败保留旧文案（`rewrite_summary` 内部已处理），只记一条日志。
 
+    同一 `(user_id, person_id)` 已有进行中的任务时直接复用，避免批量确认同时开出
+    上百个后台连接耗尽连接池。
+
     返回 task 是给测试用的：单测可以 `await` 它，生产直接丢掉引用。
     没有事件循环（脚本 / 同步上下文）时返回 None，不抛。
     """
+    key = (user_id, person_id)
+    existing = _SUMMARY_REFRESH_TASKS.get(key)
+    if existing is not None and not existing.done():
+        return existing
+
     async def _run() -> None:
         try:
             async with scoped_session(user_id) as session:
@@ -186,11 +205,16 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
             logger.warning(
                 "summary auto refresh failed person_id=%s error=%s", person_id, type(exc).__name__
             )
+        finally:
+            if _SUMMARY_REFRESH_TASKS.get(key) is asyncio.current_task():
+                _SUMMARY_REFRESH_TASKS.pop(key, None)
 
     try:
-        return asyncio.create_task(_run())
+        task = asyncio.create_task(_run())
     except RuntimeError:
         return None
+    _SUMMARY_REFRESH_TASKS[key] = task
+    return task
 
 
 async def refresh_weights(session: AsyncSession) -> int:

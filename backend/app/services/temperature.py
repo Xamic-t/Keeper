@@ -1,27 +1,30 @@
 """关系温度与需求感知（v3.9，`ARCHITECTURE` §23.12）。
 
-对应文档：`docs/03` §5.4（五维因子 + 公式 + 误报控制）、`docs/01` §6.2（2×2）
+对应文档：`docs/03` §5.4（五维因子 + 公式 + 误报控制）、`docs/01` §6.2（2×2）、
+`docs/58-需求感知-算法与代码缺陷记录.md`（C-01～C-08 纯代码修复）
 
 **温度不是模型打的分**，是五维加权算出来的——可复现、可解释、可答辩。
 三条硬规矩：
-  ① 频率相对**自己的基线**算，不算绝对值（否则所有人都被判成冷的）
-  ② 冷启动（互动 < 2 次）不评分，不给编出来的分
+  ① 频率相对**自己的基线**算，不算绝对值（短历史/样本不足时降权，不送满分 1.0）
+  ② 冷启动（会话数 < 2 次）不评分，不给编出来的分
   ③ 温度只用于排序和提示，**不用于自动发消息**（第一阶段连提醒都不改）
 
-「互动」的唯一口径（写在 ARCHITECTURE §23.12，别处不许另立一套）：
-  一次互动 = 一条挂到这个人的 `raw_inputs`（截图 / 一句话，status='done'）
-  轮次     = 该材料的 `chat_segments` 条数
-  他主动   = 该材料第一条 segment 的 `speaker='other'`
+「互动」的唯一口径（内存级 6 小时会话聚合，不新建表）：
+  一次互动 = 一个 6 小时会话窗口内的 `raw_inputs`（同日连传多张同段截图合为 1 次）
+  时间锚点 = 优先取 `chat_segments.said_at`，缺失时回退 `raw_inputs.created_at`
+  轮次     = 按会话取 `chat_segments` 条数的中位数（避免单次长聊天拉偏均值）
+  他主动   = 该会话最早一条 segment 的 `speaker='other'`
   金额     = `ledger`（status='confirmed'）
 """
 
 import logging
 import math
+import statistics
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,8 +53,15 @@ FACTOR_LABELS: dict[str, str] = {
     "value": "价值",
     "initiative": "主动性",
 }
-# 冷启动：互动少于这么多次不评分
+# 冷启动：会话数少于这么多次不评分
 COLD_START_INTERACTIONS = 2
+# 同段聊天连传多张截图的聚合窗口（C-04，6 小时内归为同一会话）
+SESSION_GAP_HOURS = 6
+# 频率基线最小门槛（C-03）：历史跨度 ≥30 天且至少 5 次会话，否则该维度降权不送满分
+MIN_FREQUENCY_SESSIONS = 5
+MIN_FREQUENCY_SPAN_DAYS = 30
+# 价值趋势最小门槛（C-07）：历史跨度 ≥90 天且有历史金额，否则降权
+MIN_VALUE_SPAN_DAYS = 90
 # 趋势阈值：±5 分以内算「平」，避免把噪声当信号
 TREND_THRESHOLD = 5
 # 场景信号窗口：近 60 天内有 situation 类事实
@@ -91,6 +101,23 @@ class TemperatureReading:
     computed_at: datetime | None = None
 
 
+@dataclass(slots=True)
+class _SessionEvent:
+    """内存级会话聚合结果（C-01/C-04/C-08），不建表。"""
+
+    started_at: datetime
+    ended_at: datetime
+    turns: int
+    initiated_by_other: bool
+    raw_input_ids: list[int] = field(default_factory=list)
+
+
+def _to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _normalize(value: float) -> float:
     return max(0.0, min(1.0, value))
 
@@ -109,51 +136,145 @@ async def _interactions(session: AsyncSession, person_id: int) -> list[RawInput]
     )
 
 
-async def _turn_stats(session: AsyncSession, raw_input_ids: list[int]) -> tuple[int, int]:
-    """返回 (总轮次, 他主动发起的材料数)。按 (raw_input_id, seq) 取每份材料的第一句。"""
-    if not raw_input_ids:
-        return 0, 0
-    rows = (
-        await session.execute(
-            select(ChatSegment.raw_input_id, ChatSegment.seq, ChatSegment.speaker)
-            .where(ChatSegment.raw_input_id.in_(raw_input_ids))
-            .order_by(ChatSegment.raw_input_id, ChatSegment.seq)
-        )
-    ).all()
-    total = len(rows)
-    first_speaker: dict[int, str] = {}
-    for raw_input_id, _seq, speaker in rows:
-        first_speaker.setdefault(raw_input_id, speaker)
-    proactive = sum(1 for speaker in first_speaker.values() if speaker == "other")
-    return total, proactive
+async def _aggregate_sessions(
+    session: AsyncSession, rows: list[RawInput], reference: date
+) -> list[_SessionEvent]:
+    """把 raw_inputs 聚合成会话（C-01 时间锚点 + C-04 6h 窗口聚合 + C-08 轮次统计）。"""
+    raw_ids = [row.id for row in rows if row.id is not None]
+    segs_by_input: dict[int, list[tuple[int, str, datetime | None]]] = {}
+    if raw_ids:
+        seg_rows = (
+            await session.execute(
+                select(
+                    ChatSegment.raw_input_id,
+                    ChatSegment.seq,
+                    ChatSegment.speaker,
+                    ChatSegment.said_at,
+                )
+                .where(ChatSegment.raw_input_id.in_(raw_ids))
+                .order_by(ChatSegment.raw_input_id, ChatSegment.seq)
+            )
+        ).all()
+        for raw_input_id, seq, speaker, said_at in seg_rows:
+            segs_by_input.setdefault(raw_input_id, []).append((seq, speaker, said_at))
+
+    items: list[tuple[datetime, datetime, int, int, bool]] = []
+    for row in rows:
+        if row.id is None:
+            continue
+        segs = segs_by_input.get(row.id, [])
+        said_times = [_to_utc(said_at) for _, _, said_at in segs if said_at is not None]
+        if said_times:
+            started_at = min(said_times)
+            ended_at = max(said_times)
+        else:
+            created = _to_utc(row.created_at)
+            started_at = created
+            ended_at = created
+        if started_at.date() > reference:
+            continue
+        initiated = bool(segs and segs[0][1] == "other")
+        items.append((started_at, ended_at, row.id, len(segs), initiated))
+
+    items.sort(key=lambda item: (item[0], item[1], item[2]))
+    gap = timedelta(hours=SESSION_GAP_HOURS)
+    sessions: list[_SessionEvent] = []
+    for started_at, ended_at, raw_id, turns, initiated in items:
+        if not sessions or (started_at - sessions[-1].ended_at) > gap:
+            sessions.append(
+                _SessionEvent(
+                    started_at=started_at,
+                    ended_at=ended_at,
+                    turns=turns,
+                    initiated_by_other=initiated,
+                    raw_input_ids=[raw_id],
+                )
+            )
+        else:
+            current = sessions[-1]
+            if ended_at > current.ended_at:
+                current.ended_at = ended_at
+            current.turns += turns
+            current.raw_input_ids.append(raw_id)
+    return sessions
 
 
-async def _amount(session: AsyncSession, person_id: int, since: date | None) -> float:
+async def _amount(
+    session: AsyncSession, person_id: int, since: date | None, until: date | None = None
+) -> float:
     stmt = select(Ledger.amount).where(
         Ledger.person_id == person_id,
         Ledger.status == "confirmed",
     )
     if since is not None:
         stmt = stmt.where(Ledger.occurred_at >= since)
+    if until is not None:
+        stmt = stmt.where(Ledger.occurred_at <= until)
     return float(sum((await session.execute(stmt)).scalars().all() or [0]))
 
 
 async def _has_scenario(session: AsyncSession, person_id: int, today: date) -> bool:
-    """场景信号：近 60 天内有已确认的 situation 类事实（孩子高考 / 装修 / 生病…）。"""
-    since = datetime.combine(today - timedelta(days=SCENARIO_WINDOW_DAYS), datetime.min.time())
-    row = (
+    """场景信号：近 60 天内有已确认的 situation 类事实（优先用 chat_segments.said_at 锚定）。"""
+    rows = (
         await session.execute(
-            select(Fact.id)
-            .where(
+            select(
+                Fact.id,
+                Fact.source_type,
+                Fact.source_id,
+                Fact.captured_at,
+                Fact.created_at,
+            ).where(
                 Fact.person_id == person_id,
                 Fact.status == "confirmed",
                 Fact.category == "situation",
-                Fact.created_at >= since,
             )
-            .limit(1)
         )
-    ).first()
-    return row is not None
+    ).all()
+    if not rows:
+        return False
+
+    source_ids = [
+        source_id
+        for _, source_type, source_id, _, _ in rows
+        if source_type in {"screenshot", "text"} and source_id is not None
+    ]
+    said_by_input: dict[int, datetime] = {}
+    if source_ids:
+        seg_rows = (
+            await session.execute(
+                select(ChatSegment.raw_input_id, func.min(ChatSegment.said_at))
+                .where(
+                    ChatSegment.raw_input_id.in_(source_ids),
+                    ChatSegment.said_at.is_not(None),
+                )
+                .group_by(ChatSegment.raw_input_id)
+            )
+        ).all()
+        for raw_input_id, min_said in seg_rows:
+            if min_said is not None:
+                said_by_input[raw_input_id] = _to_utc(min_said)
+
+    for _, source_type, source_id, captured_at, created_at in rows:
+        anchor_dt: datetime | None = None
+        if source_type in {"screenshot", "text"} and source_id is not None:
+            anchor_dt = said_by_input.get(source_id)
+        if anchor_dt is None:
+            anchor_dt = _to_utc(captured_at) if captured_at is not None else _to_utc(created_at)
+        age_days = (today - anchor_dt.date()).days
+        if 0 <= age_days <= SCENARIO_WINDOW_DAYS:
+            return True
+    return False
+
+
+def _effective_weights(ready: dict[str, bool]) -> dict[str, float]:
+    """未满足基线门槛的维度降权为 0，剩余权重按原比例归一化至 1.0（C-03 / C-07）。"""
+    active_total = sum(WEIGHTS[name] for name in WEIGHTS if ready.get(name, True))
+    if active_total <= 0:
+        return dict(WEIGHTS)
+    return {
+        name: round(WEIGHTS[name] / active_total, 4) if ready.get(name, True) else 0.0
+        for name in WEIGHTS
+    }
 
 
 async def compute(
@@ -162,62 +283,80 @@ async def compute(
     """算一次温度（不落库）。数据不足时返回 `insufficient=True` + `score=None`。"""
     reference = today or local_today()
     rows = await _interactions(session, person_id)
-    count = len(rows)
+    sessions = await _aggregate_sessions(session, rows, reference)
+    count = len(sessions)
     if count < COLD_START_INTERACTIONS:
         return TemperatureReading(
             score=None,
             insufficient=True,
             interactions=count,
-            factors={"reason": f"互动只有 {count} 次，至少 {COLD_START_INTERACTIONS} 次才评分"},
+            factors={"reason": f"有效会话只有 {count} 次，至少 {COLD_START_INTERACTIONS} 次才评分"},
             quadrant="unknown",
             quadrant_label=QUADRANT_LABELS["unknown"],
             computed_at=datetime.now(UTC),
         )
 
-    first_at = rows[0].created_at.date()
-    last_at = rows[-1].created_at.date()
+    first_at = sessions[0].started_at.date()
+    last_at = sessions[-1].ended_at.date()
     days_since = max(0, (reference - last_at).days)
-    history_months = max(MIN_HISTORY_MONTHS, (reference - first_at).days / 30.0)
-    recent_count = sum(
-        1 for row in rows if row.created_at.date() >= reference - timedelta(days=RECENT_WINDOW_DAYS)
-    )
-    baseline = count / history_months
+    span_days = max(0, (reference - first_at).days)
+    history_months = max(MIN_HISTORY_MONTHS, span_days / 30.0)
+    recent_cutoff = reference - timedelta(days=RECENT_WINDOW_DAYS)
+    recent_count = sum(1 for item in sessions if item.ended_at.date() >= recent_cutoff)
 
-    turns, proactive = await _turn_stats(session, [row.id for row in rows if row.id is not None])
-    avg_turns = turns / count if count else 0.0
-    proactive_ratio = proactive / count if count else 0.0
+    # C-08：按会话取轮次中位数，避免长聊天拉偏平均值
+    median_turns = float(statistics.median(item.turns for item in sessions))
+    proactive_ratio = sum(1 for item in sessions if item.initiated_by_other) / count
 
-    total_amount = await _amount(session, person_id, None)
+    total_amount = await _amount(session, person_id, None, reference)
     recent_amount = await _amount(
-        session, person_id, reference - timedelta(days=VALUE_WINDOW_DAYS)
+        session, person_id, reference - timedelta(days=VALUE_WINDOW_DAYS), reference
     )
     monthly_amount = total_amount / history_months
+
+    # C-03 / C-07：短历史或低样本量时不对 frequency / value 编造满分，降权并给中性 0.5 展示值
+    freq_ready = span_days >= MIN_FREQUENCY_SPAN_DAYS and count >= MIN_FREQUENCY_SESSIONS
+    value_ready = total_amount > 0 and span_days >= MIN_VALUE_SPAN_DAYS
+    baseline = count / history_months
+    ready = {
+        "recency": True,
+        "frequency": freq_ready,
+        "quality": True,
+        "value": value_ready,
+        "initiative": True,
+    }
+    eff_weights = _effective_weights(ready)
 
     raw_factors = {
         "recency": days_since,
         "frequency": recent_count,
-        "quality": avg_turns,
+        "quality": median_turns,
         "value": recent_amount,
         "initiative": proactive_ratio,
     }
     normalized = {
         # 指数衰减：30 天没联系掉到 ~37%
         "recency": _normalize(math.exp(-days_since / 30.0)),
-        # 相对自己的基线：达到基线就是 1.0，超过也封顶
-        "frequency": _normalize(recent_count / baseline) if baseline > 0 else 0.0,
-        "quality": _normalize(0.5 * min(1.0, avg_turns / 10.0) + 0.5 * proactive_ratio),
-        # 没有历史金额时给中性 0.5：有金额但没趋势可比的阶段不该被判成"没价值"
-        "value": _normalize(recent_amount / (monthly_amount * 3)) if monthly_amount > 0 else 0.5,
+        # 相对自己的基线：仅在满足样本门槛时计算，否则中性 0.5 且降权
+        "frequency": _normalize(recent_count / baseline) if (freq_ready and baseline > 0) else 0.5,
+        "quality": _normalize(0.5 * min(1.0, median_turns / 10.0) + 0.5 * proactive_ratio),
+        # 短历史或无金额时给中性 0.5 且降权，不误判为"没价值"或虚高
+        "value": (
+            _normalize(recent_amount / (monthly_amount * 3))
+            if (value_ready and monthly_amount > 0)
+            else 0.5
+        ),
         "initiative": _normalize(proactive_ratio),
     }
-    score = round(100 * sum(WEIGHTS[name] * normalized[name] for name in WEIGHTS))
+    score = round(100 * sum(eff_weights[name] * normalized[name] for name in WEIGHTS))
 
     factors = {
         name: {
             "label": FACTOR_LABELS[name],
             "raw": raw_factors[name],
             "normalized": round(normalized[name], 4),
-            "weight": WEIGHTS[name],
+            "weight": eff_weights[name],
+            "baseline_ready": ready[name],
         }
         for name in WEIGHTS
     }
@@ -276,9 +415,16 @@ async def snapshot(
     declining = 0
     if previous is not None and previous.score is not None and reading.score is not None:
         trend = reading.score - previous.score
-        for name, detail in reading.factors.items():
-            old = (previous.factors or {}).get(name)
-            if isinstance(old, dict) and old.get("normalized") is not None:
+        prev_factors = previous.factors or {}
+        # C-06：只遍历 WEIGHTS 的五个维度，不混入 `_meta`；未达基线门槛的维度不计入下降
+        for name in WEIGHTS:
+            detail = reading.factors.get(name)
+            old = prev_factors.get(name)
+            if not (isinstance(detail, dict) and isinstance(old, dict)):
+                continue
+            if detail.get("baseline_ready") is False or old.get("baseline_ready") is False:
+                continue
+            if detail.get("normalized") is not None and old.get("normalized") is not None:
                 if float(detail["normalized"]) < float(old["normalized"]) - 0.02:
                     declining += 1
 
@@ -347,6 +493,7 @@ async def latest(
             .where(TemperatureSnapshot.person_id == person_id, TemperatureSnapshot.day <= reference)
             .order_by(TemperatureSnapshot.day.desc())
             .limit(1)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
 
@@ -391,8 +538,47 @@ async def history(
     )
 
 
+async def _is_stale(
+    session: AsyncSession, person_id: int, computed_at: datetime | None
+) -> bool:
+    """C-05：当天快照生成后若新入了材料、确认了场景事实或新增了往来，则视为过期需重算。"""
+    if computed_at is None:
+        return True
+    ref_ts = _to_utc(computed_at)
+    latest_input = (
+        await session.execute(
+            select(func.max(RawInput.created_at)).where(
+                RawInput.person_id == person_id, RawInput.status == "done"
+            )
+        )
+    ).scalar_one_or_none()
+    if latest_input is not None and _to_utc(latest_input) > ref_ts:
+        return True
+
+    latest_fact = (
+        await session.execute(
+            select(func.max(Fact.last_confirmed_at)).where(
+                Fact.person_id == person_id,
+                Fact.status == "confirmed",
+                Fact.category == "situation",
+            )
+        )
+    ).scalar_one_or_none()
+    if latest_fact is not None and _to_utc(latest_fact) > ref_ts:
+        return True
+
+    latest_ledger = (
+        await session.execute(
+            select(func.max(Ledger.created_at)).where(
+                Ledger.person_id == person_id, Ledger.status == "confirmed"
+            )
+        )
+    ).scalar_one_or_none()
+    return latest_ledger is not None and _to_utc(latest_ledger) > ref_ts
+
+
 async def read(session: AsyncSession, person_id: int, today: date | None = None) -> dict[str, Any]:
-    """给接口用：今天有快照就读快照，没有就现算一条并落库（档案页打开时补算）。"""
+    """给接口用：今天有新鲜快照就读快照，缺失或过期（C-05）就现算一条并落库。"""
     reference = today or local_today()
     person = await session.get(Person, person_id)
     if person is None or person.status != "confirmed":
@@ -401,7 +587,7 @@ async def read(session: AsyncSession, person_id: int, today: date | None = None)
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     row = await latest(session, person_id, reference)
-    if row is None or row.day != reference:
+    if row is None or row.day != reference or await _is_stale(session, person_id, row.computed_at):
         row = await snapshot(session, person.user_id, person_id, reference)
     if row is None:  # 理论上不会发生，兜底别让接口 500
         return {

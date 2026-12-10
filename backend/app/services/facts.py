@@ -26,7 +26,8 @@ async def create_manual_fact(
     layer: str | None = None,
 ) -> Fact:
     """手填一条事实（D-30）。人填的=人已确认，直接 confirmed。"""
-    if await session.get(Person, person_id) is None:
+    person = await session.get(Person, person_id)
+    if person is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     fact = Fact(
@@ -45,7 +46,15 @@ async def create_manual_fact(
         last_confirmed_at=datetime.now(UTC),
     )
     session.add(fact)
+    person.summary_stale = True
+    session.add(person)
     await session.commit()
+
+    try:
+        await rag.index_fact(session, fact)
+    except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮手填事实
+        logger.warning("index manual fact failed fact_id=%s error=%s", fact.id, type(exc).__name__)
+    await profile_service.schedule_summary_refresh(user_id, person_id)
     return fact
 
 
