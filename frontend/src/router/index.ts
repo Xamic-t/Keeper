@@ -18,6 +18,7 @@ const router = createRouter({
     },
     { path: '/confirm', name: 'confirm', component: () => import('@/views/ConfirmView.vue') },
     { path: '/calendar', name: 'calendar', component: () => import('@/views/CalendarView.vue') },
+    { path: '/ledger', name: 'ledger', component: () => import('@/views/LedgerView.vue') },
     { path: '/todos', name: 'todos', component: () => import('@/views/TodosView.vue') },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     {

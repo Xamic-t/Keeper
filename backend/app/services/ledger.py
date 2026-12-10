@@ -8,12 +8,11 @@
   ③ 有结款日的往来同步成日历事件，结清就删掉事件
 """
 
-import logging
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -23,9 +22,95 @@ from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import profile as profile_service
 
-logger = logging.getLogger(__name__)
-
 LEDGER_KINDS = {"tip", "order", "gift", "payment", "refund"}
+
+
+def _apply_ledger_filters(
+    stmt: Any,
+    *,
+    person_id: int | None = None,
+    direction: str | None = None,
+    kind: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    settled: bool | None = None,
+) -> Any:
+    stmt = stmt.where(Ledger.status == "confirmed")
+    if person_id is not None:
+        stmt = stmt.where(Ledger.person_id == person_id)
+    if direction is not None:
+        stmt = stmt.where(Ledger.direction == direction)
+    if kind is not None:
+        stmt = stmt.where(Ledger.kind == kind)
+    if date_from is not None:
+        stmt = stmt.where(Ledger.occurred_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Ledger.occurred_at <= date_to)
+    if settled is True:
+        stmt = stmt.where(Ledger.settled_at.is_not(None))
+    elif settled is False:
+        stmt = stmt.where(Ledger.due_date.is_not(None), Ledger.settled_at.is_(None))
+    return stmt
+
+
+async def list_all_ledger(
+    session: AsyncSession,
+    *,
+    person_id: int | None = None,
+    direction: str | None = None,
+    kind: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    settled: bool | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> tuple[list[tuple[Ledger, str]], int, dict[str, Any]]:
+    """跨人往来列表（批次 4 独立往来页），只含已确认记录，RLS 自动隔离用户。"""
+    filters = {
+        "person_id": person_id,
+        "direction": direction,
+        "kind": kind,
+        "date_from": date_from,
+        "date_to": date_to,
+        "settled": settled,
+    }
+    unsettled_cond = (Ledger.due_date.is_not(None)) & (Ledger.settled_at.is_(None))
+    agg_stmt = _apply_ledger_filters(
+        select(
+            func.count(Ledger.id),
+            func.coalesce(
+                func.sum(case((Ledger.direction == "in", Ledger.amount), else_=0)), 0
+            ),
+            func.coalesce(
+                func.sum(case((Ledger.direction == "out", Ledger.amount), else_=0)), 0
+            ),
+            func.coalesce(func.sum(case((unsettled_cond, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((unsettled_cond, Ledger.amount), else_=0)), 0),
+        ).select_from(Ledger),
+        **filters,
+    )
+    total, total_in, total_out, unsettled_count, unsettled_amount = (
+        await session.execute(agg_stmt)
+    ).one()
+
+    rows_stmt = (
+        _apply_ledger_filters(
+            select(Ledger, Person.nickname).join(Person, Ledger.person_id == Person.id),
+            **filters,
+        )
+        .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    raw_rows = (await session.execute(rows_stmt)).all()
+    rows = [(ledger, str(nickname)) for ledger, nickname in raw_rows]
+    summary = {
+        "total_in": Decimal(total_in or 0),
+        "total_out": Decimal(total_out or 0),
+        "unsettled_count": int(unsettled_count or 0),
+        "unsettled_amount": Decimal(unsettled_amount or 0),
+    }
+    return rows, int(total or 0), summary
 
 
 async def list_ledger(

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.response import DataResponse, PageResponse, ok, page_meta
+from app.core.response import DataResponse, PageMeta, PageResponse, ok, page_meta
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.services import ledger as ledger_service
 
@@ -26,6 +26,7 @@ Money = Annotated[
 class LedgerOut(BaseModel):
     id: int
     person_id: int
+    person_nickname: str | None = None
     direction: str
     kind: str
     amount: Decimal
@@ -35,6 +36,22 @@ class LedgerOut(BaseModel):
     settled_at: date | None = None
     note: str | None = None
     created_at: datetime
+
+
+class LedgerSummaryOut(BaseModel):
+    total_in: Decimal
+    total_out: Decimal
+    unsettled_count: int
+    unsettled_amount: Decimal
+
+
+class LedgerPageMeta(PageMeta):
+    summary: LedgerSummaryOut
+
+
+class LedgerPageResponse(BaseModel):
+    data: list[LedgerOut]
+    meta: LedgerPageMeta
 
 
 class LedgerCreateIn(BaseModel):
@@ -57,10 +74,11 @@ class LedgerUpdateIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-def _out(item: Any) -> LedgerOut:
+def _out(item: Any, person_nickname: str | None = None) -> LedgerOut:
     return LedgerOut(
         id=item.id or 0,
         person_id=item.person_id,
+        person_nickname=person_nickname,
         direction=item.direction,
         kind=item.kind,
         amount=item.amount,
@@ -71,6 +89,39 @@ def _out(item: Any) -> LedgerOut:
         note=item.note,
         created_at=item.created_at,
     )
+
+
+@router.get(
+    "/ledger",
+    response_model=LedgerPageResponse,
+    summary="跨人往来列表",
+)
+async def list_all_ledger(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    person_id: int | None = None,
+    direction: Annotated[str | None, Query(pattern="^(in|out)$")] = None,
+    kind: Annotated[str | None, Query(pattern="^(tip|order|gift|payment|refund)$")] = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    settled: bool | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> dict[str, Any]:
+    """跨人往来列表（支持筛选与收付/待结清汇总），供独立往来页使用。"""
+    offset = (page - 1) * size
+    rows, total, summary = await ledger_service.list_all_ledger(
+        session,
+        person_id=person_id,
+        direction=direction,
+        kind=kind,
+        date_from=date_from,
+        date_to=date_to,
+        settled=settled,
+        offset=offset,
+        limit=size,
+    )
+    meta = {**page_meta(total, page, size), "summary": summary}
+    return ok([_out(item, nickname) for item, nickname in rows], meta)
 
 
 @router.get(
