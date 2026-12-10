@@ -25,13 +25,14 @@ from app.services import embedding  # noqa: E402
 
 
 async def _inspect(user_filter: int | None) -> None:
-    key_filled = settings.dashscope_api_key is not None
+    key_filled = settings.embedding_api_key is not None
     vec_ready = embedding.available()
 
     print("=== RAG 自检报告（只读）===")
     print(f"RAG_ENABLED        : {settings.rag_enabled}")
-    print(f"DASHSCOPE_API_KEY  : {'已填' if key_filled else '未填'}")
+    print(f"EMBEDDING_BASE_URL : {settings.embedding_base_url}")
     print(f"EMBEDDING_MODEL    : {settings.embedding_model} ({settings.embedding_dim} 维)")
+    print(f"EMBEDDING_API_KEY  : {'已填' if key_filled else '未填'}")
     print(f"embedding.available: {vec_ready}")
 
     async with SessionLocal() as probe:
@@ -79,7 +80,7 @@ async def _inspect(user_filter: int | None) -> None:
 
     cmd = "cd backend && uv run python scripts/reindex.py && uv run python scripts/check_rag.py"
     if not key_filled:
-        print("\n下一步（填完 .env 的 DASHSCOPE_API_KEY 后一键启用）：")
+        print("\n下一步（填完 .env 的 EMBEDDING_API_KEY 后一键启用）：")
         print(f"  {cmd}")
     elif null_chunks > 0 or (total_chunks == 0 and vec_ready):
         print("\n下一步（幂等回填向量）：")

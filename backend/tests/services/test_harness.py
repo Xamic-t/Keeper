@@ -110,6 +110,7 @@ def test_child_env_drops_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WECOM_WEBHOOK", "https://example.invalid/hook")
     monkeypatch.setenv("PUSHPUS_TOKEN", "token")
     monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "siliconflow")
     monkeypatch.setenv("SOME_FUTURE_TOKEN", "oops")
     monkeypatch.setenv("KEEPER_ASSISTANT_TOKEN", "keep-me")
     monkeypatch.setenv("PATH", "/usr/bin")
@@ -124,6 +125,7 @@ def test_child_env_drops_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
         "WECOM_WEBHOOK",
         "PUSHPUS_TOKEN",
         "DASHSCOPE_API_KEY",
+        "EMBEDDING_API_KEY",
         "SOME_FUTURE_TOKEN",
     ):
         assert leaked not in env, f"{leaked} 不该进子进程"

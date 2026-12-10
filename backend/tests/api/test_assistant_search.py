@@ -28,7 +28,7 @@ def assistant_as(single_user: Account) -> Iterator[Account]:
 
 @pytest.fixture(autouse=True)
 def _no_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "embedding_api_key", None)
 
 
 def _headers(user_id: int) -> dict[str, str]:

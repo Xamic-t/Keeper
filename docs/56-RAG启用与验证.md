@@ -1,7 +1,7 @@
 # 56 · RAG 启用与验证指南
 
 > 适用版本：`ARCHITECTURE` §19.7.12 / §23.13 · `docs/06` §5.16  
-> **设计原则**：RAG 是增强链路，不是主流程。未填 `DASHSCOPE_API_KEY` 时所有业务照常运行，切片照常落库（`embedding IS NULL`），检索自动降级为关键词匹配；填好 Key 后跑一次 `reindex.py` 即可无缝切换为「向量 + 关键词混合检索」。
+> **设计原则**：RAG 是增强链路，不是主流程。未填 `EMBEDDING_API_KEY` 时所有业务照常运行，切片照常落库（`embedding IS NULL`），检索自动降级为关键词匹配；填好 Key 后跑一次 `reindex.py` 即可无缝切换为「向量 + 关键词混合检索」。
 
 ---
 
@@ -24,13 +24,14 @@
 
 ### 第 1 步：配置环境变量
 
-在项目根目录 `.env` 填写阿里百炼（DashScope）Key（不进 git，不要发到聊天里）：
+在项目根目录 `.env` 填写硅基流动（SiliconFlow）API Key（不进 git，不要发到聊天里）：
 
 ```bash
 RAG_ENABLED=true
-DASHSCOPE_API_KEY=sk-你的百炼Key
-# 可选（默认值如下，不建议改维度，改维度需重做表列）
-# EMBEDDING_MODEL=text-embedding-v3
+EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
+EMBEDDING_MODEL=BAAI/bge-m3
+EMBEDDING_API_KEY=sk-你的硅基流动Key
+# 维度固定 1024（BAAI/bge-m3 原生 1024 维，与 vector(1024) 完美匹配，无需迁移）
 # EMBEDDING_DIM=1024
 ```
 
@@ -56,7 +57,7 @@ uv run python scripts/check_rag.py
 
 ### 第 3 步：验收判据（三项全过即生效）
 
-1. **未填 Key 时**：`check_rag.py` 正常退出 0，明确报告 `DASHSCOPE_API_KEY: 未填` 与 `降级中（纯关键词检索）`。
+1. **未填 Key 时**：`check_rag.py` 正常退出 0，明确报告 `EMBEDDING_API_KEY: 未填` 与 `降级中（纯关键词检索）`。
 2. **填完 Key + 回填后**：`check_rag.py` 报告 `embedding IS NOT NULL` 数量 `> 0`（而非只看"检索有返回"，因为降级关键词也能返回结果）。
 3. **语义召回实测**：在助理对话页问一句**不含原词但语义相近**的问题（例如档案写「只喝白茶」，问「谁平时偏好清淡茶叶」），助理能经 `keeper_search` 召回并引用正确出处。
 
@@ -72,4 +73,4 @@ uv run python scripts/check_rag.py
 | `uv run python scripts/reindex.py --person <id>` | 只回填指定联系人（可搭配 `--user`） |
 | `uv run python scripts/reindex.py --force` | 无 Key 时强制补齐纯文本切片（**不会清空已有向量**，仅补缺失切片或变更内容） |
 
-**成本估算**：百炼 `text-embedding-v3`（1024 维）按 token 计费，约 ¥0.0007 / 千 tokens。20 人私域规模全量回填一次（数百条切片，每次最多 20 条打包）总成本通常低于 **¥0.05**；日常每次确认事实或投喂截图增加 1 次极短请求，月成本可忽略不计。
+**成本估算**：硅基流动 `BAAI/bge-m3`（原生 1024 维、支持 8192 tokens，中英文语义检索效果极佳）当前免费 / 极低单价；20 人私域规模全量回填一次仅需数次批量请求（每批 ≤20 条），日常增量几乎零成本。

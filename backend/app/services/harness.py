@@ -60,6 +60,8 @@ _ENV_DENY_EXACT = frozenset(
         "WECOM_WEBHOOK",
         "PUSHPLUS_TOKEN",
         "DASHSCOPE_API_KEY",
+        "EMBEDDING_API_KEY",
+        "SILICONFLOW_API_KEY",
     }
 )
 # 兜底：任何名字里带这些词的键都不进子进程，防止以后新增配置时忘了加进黑名单。

@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     fallback_provider: str = "qwen"
     fallback_model: str = "qwen-vl-max"
     fallback_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    # 视觉备通道 + 向量通道共用这一个 key（没填时向量链路自动降级为关键词）
+    # 视觉备通道 key（通义千问）
     dashscope_api_key: SecretStr | None = None
     vision_timeout_s: float = 60.0
     # 助理对话预算（docs/37 F6）：只约束主服务原生/降级对话，不约束 Harness 编排。
@@ -94,11 +94,13 @@ class Settings(BaseSettings):
     # 登录后是否顺手预热 Harness 进程（把 26 秒冷启动挪到用户点页面的时候）。
     # 测试里必须关：每个用例都建号登录，预热会真的去起 dsh 子进程。
     harness_prewarm: bool = True
-    # 向量模型（阿里百炼 text-embedding-v3，1024 维，对上 docs/06 的 vector(1024)）
-    # key 复用上面「模型」分组的 DASHSCOPE_API_KEY，这里不再重复定义字段。
+    # 向量模型（OpenAI 兼容，默认硅基流动 BAAI/bge-m3，原生 1024 维，对上 docs/06 的 vector(1024)）
+    # 独立使用 EMBEDDING_API_KEY，与视觉备通道解耦；未填时自动降级为关键词检索。
     # 维度由下面的 field_validator 钉死：迁移 0008 的列是 vector(1024)，
     # 只改配置会让迁移列 / ORM / API 三者打架（docs/40 M6）。
-    embedding_model: str = "text-embedding-v3"
+    embedding_base_url: str = "https://api.siliconflow.cn/v1"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_api_key: SecretStr | None = None
     embedding_dim: int = 1024
     # 整条 RAG 链路的总开关（docs/38 C2）。关掉后检索直接返回空、切片仍照写，
     # 重新打开不用回填；关掉时也不该再去调外部向量服务。

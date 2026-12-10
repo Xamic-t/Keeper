@@ -26,7 +26,7 @@ from tests.conftest import Account, rls_session
 @pytest.fixture(autouse=True)
 def _no_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
     """默认没有向量模型（CI 里也没有 key），走关键词降级这条路。"""
-    monkeypatch.setattr(settings, "dashscope_api_key", None)
+    monkeypatch.setattr(settings, "embedding_api_key", None)
 
 
 def test_split_keeps_short_text_whole() -> None:
@@ -224,7 +224,7 @@ async def test_rag_disabled_skips_search_and_embedding(
         return []
 
     monkeypatch.setattr(settings, "rag_enabled", False)
-    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake"))
     monkeypatch.setattr(embedding, "embed", fake_embed)
     monkeypatch.setattr(rag, "_vector_search", fake_vector_search)
 
@@ -308,7 +308,7 @@ async def test_vector_hybrid_search_ranks_by_similarity_and_keyword(
         return out
 
     monkeypatch.setattr(settings, "rag_enabled", True)
-    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake"))
     monkeypatch.setattr(embedding, "embed", fake_embed)
 
     person_id = await _seed_person(single_user, "王姐")
@@ -369,7 +369,7 @@ async def test_index_source_idempotently_backfills_and_skips_unchanged(
         return [[0.5] * 1024 for _ in texts]
 
     monkeypatch.setattr(settings, "rag_enabled", True)
-    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr("fake"))
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake"))
     monkeypatch.setattr(embedding, "embed", fake_embed)
 
     async with rls_session(single_user.id) as session:
@@ -463,3 +463,59 @@ async def test_all_three_ingestion_paths_write_chunks(single_user: Account) -> N
     assert any("杭州出差" in c.content for c in chunks)
     assert any("礼盒包装" in c.content for c in chunks)
     assert any("忌海鲜" in c.content for c in chunks)
+
+
+async def test_siliconflow_bge_m3_request_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """硅基流动 BAAI/bge-m3 协议检查：地址/模型/不传 dimensions/返回维度=1024。"""
+    import httpx
+    from pydantic import SecretStr
+
+    from app.services import embedding
+
+    captured: dict[str, object] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "data": [
+                    {"index": 1, "embedding": [0.2] * 1024},
+                    {"index": 0, "embedding": [0.1] * 1024},
+                ]
+            }
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeClient":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, str], json: dict[str, object]):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return _FakeResponse()
+
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "embedding_base_url", "https://api.siliconflow.cn/v1")
+    monkeypatch.setattr(settings, "embedding_model", "BAAI/bge-m3")
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("sk-sf-test"))
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+
+    result = await embedding.embed(["第一句", "第二句"])
+
+    assert captured["url"] == "https://api.siliconflow.cn/v1/embeddings"
+    assert captured["headers"] == {"Authorization": "Bearer sk-sf-test"}
+    assert captured["json"] == {
+        "model": "BAAI/bge-m3",
+        "input": ["第一句", "第二句"],
+        "encoding_format": "float",
+    }
+    assert result is not None and len(result) == 2
+    assert result[0][0] == 0.1 and result[1][0] == 0.2
