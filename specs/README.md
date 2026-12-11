@@ -61,6 +61,7 @@
 | 09 | 提醒 | [`09-reminder.md`](./09-reminder.md) | `services/reminder.py`<br>`services/notify.py` | W9 |
 | 10 | 待办 | [`10-todos.md`](./10-todos.md) | `services/todo.py` | W10 |
 | 11 | 今日聚合 | [`11-today.md`](./11-today.md) | `services/today.py` | W10 |
+| 12 | RAG 与偏好推断 | [`12-rag.md`](./12-rag.md) | `services/rag.py`<br>`services/preference_inference.py` | V2 |
 
 ---
 

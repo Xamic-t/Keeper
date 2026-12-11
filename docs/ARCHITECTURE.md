@@ -983,7 +983,9 @@ async def create_user(..., _: User = Depends(require_owner)):
 
 所有 `SELECT` 都**不写** `WHERE user_id = ?`——RLS 会加。
 
-**唯一例外**：`users` 表没开 RLS（登录前还不知道 user_id），登录查询要手动按 `username` 过滤。
+**白名单例外（两张非租户表）**：
+- `users`：登录前还不知道 `user_id`，登录查询按 `username` 过滤。
+- `catalog_chunks`：公共静态礼赠/生活方式词典表（不含任何用户数据与隐私），`keeper_app` 仅具只读 `SELECT` 权限，写入仅限运维脚本使用 owner 角色执行。
 
 ---
 
@@ -1730,6 +1732,8 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 | **混合检索排序口径** | 当向量模型可用且查询向量生成成功时，合并向量候选池（余弦相似度 `vec ∈ [0,1]`）与关键词候选池（命中词占比 `kw ∈ [0,1]`），按 **`score = 0.8 × max(0, vec) + 0.2 × kw`**（未补齐向量的纯关键词命中记 `0.2 × kw`）降序返回；无 key / 向量失败时自动降级纯关键词检索（`score = 0.0`） |
 | **向量提供方（可配）** | 默认硅基流动 `https://api.siliconflow.cn/v1` + `BAAI/bge-m3`（原生 1024 维，对齐迁移 `0008` `vector(1024)`，独立 `EMBEDDING_API_KEY` 不与视觉备通道混用）；`EMBEDDING_API_KEY` 写入 Harness 子进程环境黑名单 |
 | **幂等回填与自检** | `scripts/reindex.py` 走 `scoped_session(user_id)`，支持 `--user` / `--person` / `--dry-run` / `--force`，原文未变且已有向量时跳过不重算；`scripts/check_rag.py` 只读打印配置状态（不打印密钥）、切片数、带向量数及降级状态。详见 `docs/56-RAG启用与验证.md` |
+| **分层元数据与全链路过滤（2026-12-11，Phase A）** | 迁移 `0021` 为 `vector_chunks` 增 `layer` / `category` 与复合索引 `ix_vector_chunks_person_filter`，仅写当前有写入源的两列（不预留空列 `domain`）；`rag.index_fact` 透传两列，仅元数据变化时原位 UPDATE 不重算向量；`rag.search`（含向量混合与无向量关键词降级路径）统一支持 `person_id` / `source_types` / `layers` / `categories` / `exclude_categories`（NULL 安全）/ `scopes` / `query_vector`；提醒/话术升级 `prompts/v2_reminder.md`（`reminder.PROMPT_VERSION = "v2"`），实行「区块 A 偏好与话题切入点 vs 区块 B 行为习惯与禁忌雷区」双轨注入。详见 `docs/63-RAG分层检索与偏好推断交接方案.md` |
+| **分簇质心 RAG 偏好推断（2026-12-11，Phase B）** | 迁移 `0022` 建 `inferred_preferences`（RLS 独立软建议表，绝不污染 `facts` / `vector_chunks`）与公共只读知识库 `catalog_chunks`（96 条内置礼赠/生活方式知识卡，由 `scripts/seed_catalog.py` 向量化入库）；纯 Python 实现 **Average Linkage** 层次凝聚聚类（`BAAI/bge-m3` 经 `scripts/calibrate_cluster_tau.py` 实测 F0.5 最优阈值 `τ = 0.63`）与衰减加权质心 → `catalog_chunks` Top-5 + `raw_input` Top-3 双路 RAG 召回 → `prompts/v1_infer_preference.md` 精排 + 禁忌/`avoid_taboos`/已忽略词语义防重（`cos >= 0.85`）后置拦截 |
 
 ### 23.14 语音输入链路（2026-12-11，`docs/53` 批次 5）
 
@@ -1747,7 +1751,7 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 
 | 项 | 约束 | 决策 |
 |---|---|---|
-| 死代码 | `weight_hint` / `summarize_facts_for_reminder` / `WeightUpdate` / `festival.today` / `reminder.PROMPT_VERSION` 删除 | D-2 A |
+| 死代码 | `weight_hint` / `summarize_facts_for_reminder` / `WeightUpdate` / `festival.today` 删除（注：`reminder.PROMPT_VERSION` 曾因 v1 硬编码无引用被删，2026-12-11 升 `v2_reminder.md` 时正式恢复并被 `_render_prompt` 与 `GET /api/settings` 动态读取） | D-2 A |
 | **保留** | `rebuild_tags`（reassign / 合并人后必须重算 `tags`，否则标签永久过期）、`storage.delete_file`（有调用点） | **D-32 A** |
 | 启动校验 | `app_env=prod` 且缺 `APP_DB_PASSWORD` → **拒启动**（与 `SECRET_KEY` 标准对齐）；dev 保留默认口令 | D-3 A |
 

@@ -319,6 +319,8 @@ class SearchItemOut(BaseModel):
     source_id: int | None = None
     person_id: int | None = None
     scope: str
+    layer: str | None = None
+    category: str | None = None
     score: float
 
 

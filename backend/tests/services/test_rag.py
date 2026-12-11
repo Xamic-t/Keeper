@@ -220,7 +220,7 @@ async def test_rag_disabled_skips_search_and_embedding(
         called.append(texts)
         return [[0.1] * 1024]
 
-    async def fake_vector_search(session, vector, limit):
+    async def fake_vector_search(session, vector, limit, **kwargs):
         return []
 
     monkeypatch.setattr(settings, "rag_enabled", False)
@@ -519,3 +519,223 @@ async def test_siliconflow_bge_m3_request_payload(monkeypatch: pytest.MonkeyPatc
     }
     assert result is not None and len(result) == 2
     assert result[0][0] == 0.1 and result[1][0] == 0.2
+
+
+# ── Phase A：分层元数据透传、原位更新与全链路过滤（含降级与 RLS）──────────
+
+
+async def test_index_fact_persists_and_updates_metadata_without_reembedding(
+    monkeypatch: pytest.MonkeyPatch, single_user: Account
+) -> None:
+    """index_fact 透传 layer/category；仅元数据变化时原位 UPDATE，不重调 embed。"""
+    from pydantic import SecretStr
+
+    from app.services import embedding
+
+    embed_calls = 0
+
+    async def fake_embed(texts: list[str]) -> list[list[float]]:
+        nonlocal embed_calls
+        embed_calls += 1
+        return [[0.2] * 1024 for _ in texts]
+
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake"))
+    monkeypatch.setattr(embedding, "embed", fake_embed)
+
+    person_id = await _seed_person(single_user, "林姐")
+    async with rls_session(single_user.id) as session:
+        fact = Fact(
+            user_id=single_user.id,
+            person_id=person_id,
+            content="喜欢香水和护手霜",
+            category="preference",
+            layer=None,
+            confidence=0.95,
+            source_type="manual",
+            status="confirmed",
+            last_confirmed_at=datetime.now(UTC),
+        )
+        session.add(fact)
+        await session.commit()
+
+        await rag.index_fact(session, fact)
+        assert embed_calls == 1
+
+        # 仅补齐 layer，content 不变
+        fact.layer = "attitude"
+        session.add(fact)
+        await session.commit()
+        await rag.index_fact(session, fact)
+
+        chunk = (await session.execute(select(VectorChunk))).scalars().one()
+
+    assert embed_calls == 1, "仅元数据变化时不应重调 Embedding 接口"
+    assert chunk.layer == "attitude"
+    assert chunk.category == "preference"
+
+
+async def test_layered_search_filters_and_null_safe_exclude_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, two_users: tuple[Account, Account]
+) -> None:
+    """向量混合与无向量降级两路共享同一套过滤口径，且 exclude_categories 不误杀 raw_input。"""
+    from pydantic import SecretStr
+
+    from app.models.input import RawInput
+    from app.services import embedding
+
+    def _vec(slot: int) -> list[float]:
+        v = [0.0] * 1024
+        v[slot] = 1.0
+        return v
+
+    async def fake_embed(texts: list[str]) -> list[list[float]]:
+        return [_vec(0) for _ in texts]
+
+    user_a, user_b = two_users
+    person_a = await _seed_person(user_a, "苏姐")
+    other_a = await _seed_person(user_a, "路人甲")
+    person_b = await _seed_person(user_b, "B客户")
+
+    async with rls_session(user_a.id) as session:
+        facts = [
+            Fact(
+                user_id=user_a.id,
+                person_id=person_a,
+                content="平时喜欢香水香氛",
+                category="preference",
+                layer="attitude",
+                confidence=0.9,
+                source_type="manual",
+                status="confirmed",
+                last_confirmed_at=datetime.now(UTC),
+            ),
+            Fact(
+                user_id=user_a.id,
+                person_id=person_a,
+                content="习惯晚上12点睡觉香氛助眠",
+                category="structure",
+                layer="behavior",
+                confidence=0.9,
+                source_type="manual",
+                status="confirmed",
+                last_confirmed_at=datetime.now(UTC),
+            ),
+            Fact(
+                user_id=user_a.id,
+                person_id=person_a,
+                content="禁忌不吃香菜和香氛浓味",
+                category="taboo",
+                layer="attitude",
+                confidence=0.95,
+                source_type="manual",
+                status="confirmed",
+                last_confirmed_at=datetime.now(UTC),
+            ),
+            Fact(
+                user_id=user_a.id,
+                person_id=other_a,
+                content="另一人也喜欢香氛",
+                category="preference",
+                layer="attitude",
+                confidence=0.9,
+                source_type="manual",
+                status="confirmed",
+                last_confirmed_at=datetime.now(UTC),
+            ),
+        ]
+        session.add_all(facts)
+        raw = RawInput(
+            user_id=user_a.id,
+            person_id=person_a,
+            kind="text",
+            raw_text="上次聊到香菜和香氛礼盒",
+            status="done",
+        )
+        session.add(raw)
+        await session.commit()
+
+        monkeypatch.setattr(settings, "rag_enabled", True)
+        monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake"))
+        monkeypatch.setattr(embedding, "embed", fake_embed)
+
+        for fact in facts:
+            await rag.index_fact(session, fact)
+        await rag.index_raw_input(session, raw)
+
+        # 1) 向量混合模式下：只查 person_a 的 fact + preference
+        vec_pref = await rag.search(
+            session,
+            "香氛",
+            limit=10,
+            person_id=person_a,
+            source_types=["fact"],
+            categories=["preference"],
+        )
+        assert [h["content"] for h in vec_pref] == ["平时喜欢香水香氛"]
+        assert vec_pref[0]["layer"] == "attitude"
+        assert vec_pref[0]["category"] == "preference"
+
+        # 2) 向量混合模式下：exclude_categories=['taboo'] 排除禁忌，且不误杀 NULL 的 raw_input
+        vec_no_taboo = await rag.search(
+            session,
+            "香氛",
+            limit=10,
+            person_id=person_a,
+            exclude_categories=["taboo"],
+        )
+        contents_vec = {h["content"] for h in vec_no_taboo}
+        assert "禁忌不吃香菜和香氛浓味" not in contents_vec
+        assert "上次聊到香菜和香氛礼盒" in contents_vec
+        assert "平时喜欢香水香氛" in contents_vec
+
+        # 3) query_vector 直查模式（供 Phase B 簇质心回溯 raw_input 使用）
+        direct_raw = await rag.search(
+            session,
+            "",
+            limit=3,
+            person_id=person_a,
+            source_types=["raw_input"],
+            query_vector=_vec(0),
+        )
+        assert [h["source_type"] for h in direct_raw] == ["raw_input"]
+
+        # 4) 切回无向量关键词降级路径：过滤口径必须完全一致
+        monkeypatch.setattr(settings, "embedding_api_key", None)
+        kw_pref = await rag.search(
+            session,
+            "香氛",
+            limit=10,
+            person_id=person_a,
+            source_types=["fact"],
+            categories=["preference"],
+        )
+        assert [h["content"] for h in kw_pref] == ["平时喜欢香水香氛"]
+
+        kw_no_taboo = await rag.search(
+            session,
+            "香氛",
+            limit=10,
+            person_id=person_a,
+            exclude_categories=["taboo"],
+        )
+        contents_kw = {h["content"] for h in kw_no_taboo}
+        assert "禁忌不吃香菜和香氛浓味" not in contents_kw
+        assert "上次聊到香菜和香氛礼盒" in contents_kw
+
+        # 白名单显式传空列表时直接返回空
+        assert await rag.search(session, "香氛", categories=[]) == []
+
+    # 5) B 账号在 RLS 下跨用户检索全部为空
+    async with rls_session(user_b.id) as session_b:
+        assert person_b > 0
+        assert (
+            await rag.search(
+                session_b,
+                "香氛",
+                limit=10,
+                person_id=person_a,
+                categories=["preference"],
+            )
+            == []
+        )

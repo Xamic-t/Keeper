@@ -107,6 +107,14 @@ class VectorChunk(SQLModel, table=True):
     __table_args__ = (
         Index("ix_vector_person_scope", "person_id", "scope"),
         Index("ix_vector_source", "user_id", "source_type", "source_id"),
+        Index(
+            "ix_vector_chunks_person_filter",
+            "user_id",
+            "person_id",
+            "source_type",
+            "category",
+            "layer",
+        ),
         CheckConstraint("scope IN ('memory', 'knowledge')", name="ck_vector_scope"),
     )
 
@@ -125,6 +133,9 @@ class VectorChunk(SQLModel, table=True):
     content: str = Field(sa_column=Column(Text, nullable=False))
     source_type: str = Field(max_length=32)
     source_id: int | None = None
+    # 迁移 0021：仅 fact 切片透传 facts.layer / facts.category；raw_input / summary 为 NULL
+    layer: str | None = Field(default=None, max_length=32)
+    category: str | None = Field(default=None, max_length=32)
     embedding: list[float] | None = Field(
         default=None,
         sa_column=Column(VectorType(settings.embedding_dim), nullable=True),

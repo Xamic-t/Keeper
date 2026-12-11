@@ -14,6 +14,7 @@ from app.models.log import ExtractionLog
 from app.models.notification import NotificationChannel
 from app.models.person import Person
 from app.models.person_tag import PersonTag
+from app.models.preference import CatalogChunk, InferredPreference
 from app.models.profile_field import ProfileField
 from app.models.relationship import Relationship
 from app.models.temperature import TemperatureSnapshot
@@ -26,11 +27,13 @@ from app.models.vector import VectorChunk
 __all__ = [
     "AdminAuditLog",
     "AgentRun",
+    "CatalogChunk",
     "ChatMessage",
     "ChatSegment",
     "Event",
     "ExtractionLog",
     "Fact",
+    "InferredPreference",
     "Ledger",
     "NotificationChannel",
     "Person",

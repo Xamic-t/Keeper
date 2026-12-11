@@ -178,7 +178,8 @@ def test_dead_code_is_gone() -> None:
     assert not hasattr(p, "WeightUpdate")
     assert not hasattr(p, "weight_hint")
     assert not hasattr(p, "summarize_facts_for_reminder")
-    assert not hasattr(r, "PROMPT_VERSION")
+    # Phase A（docs/63 §2.4）：提醒模板升级为 v2_reminder.md，恢复 PROMPT_VERSION 并接入 settings
+    assert r.PROMPT_VERSION == "v2"
 
 
 def test_storage_delete_file_is_still_used() -> None:

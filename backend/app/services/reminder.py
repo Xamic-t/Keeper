@@ -10,6 +10,7 @@
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -25,6 +26,7 @@ from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
 from app.models.ledger import Ledger
 from app.models.person import Person
+from app.models.person_tag import PersonTag
 from app.models.relationship import Relationship
 from app.models.todo import Todo
 from app.services import notify, profile
@@ -32,7 +34,10 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
+PROMPT_VERSION = "v2"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
+_BUSY_KEYWORDS = ("忙", "出差", "住院", "生病", "加班", "备考", "赶项目", "开会", "手术")
+_RECENT_SITUATION_DAYS = 60
 
 # 各类型的提醒档位（距当天几天）
 # 节日是 T-3 而非 T-2：库里 ck_reminder_level 只允许 d7/d3/d0
@@ -84,7 +89,9 @@ async def _person_context(
     relationship = (
         await session.execute(select(Relationship).where(Relationship.person_id == person_id))
     ).scalar_one_or_none()
-    facts = await profile.select_facts_for_summary(session, person_id)
+    # 拉取全量已确认事实以便双轨分区：禁忌必须全量注入（不因半衰期阈值漏掉），
+    # 偏好/习惯/近 60 天近况按权重降序由分区函数筛选。
+    facts = await profile.facts_of(session, person_id)
     ledger = list(
         (
             await session.execute(
@@ -115,6 +122,76 @@ async def _person_context(
     return person, relationship, facts, ledger, tags
 
 
+async def _load_person_tags(session: AsyncSession, person_id: int) -> list[PersonTag]:
+    """读取人工维护的人设标签，置顶优先。"""
+    return list(
+        (
+            await session.execute(
+                select(PersonTag)
+                .where(PersonTag.person_id == person_id)
+                .order_by(PersonTag.is_pinned.desc(), PersonTag.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _partition_dual_track(
+    facts: list[Fact],
+    relationship: Relationship | None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str], list[str], list[str]]:
+    """按双轨防干扰口径切分事实：区块 A（偏好与非忙事近况）vs 区块 B（行为习惯/时机与全量禁忌）。"""
+    now = datetime.now(UTC)
+    preference_facts: list[dict[str, str]] = []
+    recent_situations: list[dict[str, str]] = []
+    behavior_habits: list[str] = []
+    timing_constraints: list[str] = []
+    taboos: list[str] = []
+    seen_taboos: set[str] = set()
+
+    for raw_taboo in relationship.taboo if relationship and relationship.taboo else []:
+        cleaned = str(raw_taboo).strip()
+        if cleaned and cleaned not in seen_taboos:
+            seen_taboos.add(cleaned)
+            taboos.append(cleaned)
+
+    for fact in facts:
+        content = (fact.content or "").strip()
+        if not content:
+            continue
+        if fact.category == "taboo":
+            if content not in seen_taboos:
+                seen_taboos.add(content)
+                taboos.append(content)
+            continue
+
+        if fact.weight <= profile.WEIGHT_THRESHOLD:
+            continue
+
+        if fact.category == "preference":
+            preference_facts.append({"category": fact.category, "content": content})
+        elif fact.category == "situation":
+            anchor = fact.last_confirmed_at or fact.created_at
+            if anchor.tzinfo is None:
+                anchor = anchor.replace(tzinfo=UTC)
+            if (now - anchor).days <= _RECENT_SITUATION_DAYS:
+                if any(word in content for word in _BUSY_KEYWORDS):
+                    timing_constraints.append(content)
+                else:
+                    recent_situations.append({"category": fact.category, "content": content})
+        elif fact.category == "structure" or fact.layer == "behavior":
+            behavior_habits.append(content)
+
+    return (
+        preference_facts[:8],
+        recent_situations[:4],
+        behavior_habits[:6],
+        timing_constraints[:4],
+        taboos,
+    )
+
+
 def _render_prompt(
     *,
     level: str,
@@ -125,50 +202,58 @@ def _render_prompt(
     facts: list[Fact],
     ledger: list[Ledger],
     tags: list[Tag],
+    person_tags: list[PersonTag] | None = None,
 ) -> str:
-    template_path = PROMPTS_DIR / "v1_reminder.md"
+    template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_reminder.md"
     try:
         template = template_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL_ERROR, "提醒模板缺失", status_code=500) from exc
 
-    payload = {
+    pref_facts, recent_situations, behavior_habits, timing_constraints, taboos = (
+        _partition_dual_track(facts, relationship)
+    )
+    values = {
         "level": level,
         "event_type": event.type,
         "event_title": event.title,
         "event_date": event.occurs_on.isoformat(),
-        "days_left": days_left,
+        "days_left": str(days_left),
         "nickname": person.nickname,
         "stage": relationship.stage if relationship else "new",
         "budget_min": str(relationship.gift_budget_min) if relationship else "",
         "budget_max": str(relationship.gift_budget_max) if relationship else "",
-        "taboo": relationship.taboo if relationship else [],
         "summary": person.summary or "",
-        "tags": [{"key": tag.key, "value": tag.value} for tag in tags],
-        "memory_facts": [
-            {"category": fact.category, "content": fact.content} for fact in facts[:6]
-        ],
-        "history_ledger": [
-            {
-                "direction": item.direction,
-                "kind": item.kind,
-                "amount": str(item.amount),
-                "occurred_at": item.occurred_at.isoformat(),
-                "note": item.note,
-            }
-            for item in ledger
-        ],
+        "track_a_preferences": json.dumps(pref_facts, ensure_ascii=False),
+        "track_a_situations": json.dumps(recent_situations, ensure_ascii=False),
+        "person_tags": json.dumps(
+            [{"category": pt.category, "label": pt.label} for pt in (person_tags or [])],
+            ensure_ascii=False,
+        ),
+        "tags": json.dumps(
+            [{"key": tag.key, "value": tag.value} for tag in tags],
+            ensure_ascii=False,
+        ),
+        "track_b_habits": json.dumps(behavior_habits, ensure_ascii=False),
+        "track_b_timing": json.dumps(timing_constraints, ensure_ascii=False),
+        "track_b_taboos": json.dumps(taboos, ensure_ascii=False),
+        "history_ledger": json.dumps(
+            [
+                {
+                    "direction": item.direction,
+                    "kind": item.kind,
+                    "amount": str(item.amount),
+                    "occurred_at": item.occurred_at.isoformat(),
+                    "note": item.note,
+                }
+                for item in ledger
+            ],
+            ensure_ascii=False,
+        ),
         "knowledge_hint": "私域送礼讲究：不重复、不越界、有由头。",
     }
-
-    text = template
-    for key, value in payload.items():
-        if isinstance(value, list | dict):
-            rendered = json.dumps(value, ensure_ascii=False)
-        else:
-            rendered = str(value)
-        text = text.replace("{" + key + "}", rendered)
-    return text
+    pattern = re.compile(r"\{(" + "|".join(re.escape(k) for k in values) + r")\}")
+    return pattern.sub(lambda match: values[match.group(1)], template)
 
 
 def _degraded_payload(event: Event, days_left: int) -> dict[str, Any]:
@@ -189,6 +274,7 @@ async def generate_content(
     person, relationship, facts, ledger, tags = await _person_context(session, person_id)
     if person is None:
         return _degraded_payload(event, days_left)
+    person_tags = await _load_person_tags(session, person_id)
 
     prompt = _render_prompt(
         level=level,
@@ -199,6 +285,7 @@ async def generate_content(
         facts=facts,
         ledger=ledger,
         tags=tags,
+        person_tags=person_tags,
     )
 
     try:

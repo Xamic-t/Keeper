@@ -95,11 +95,12 @@
 3) **INPUT** —— 事件、人、档位。
 4) **OUTPUT** —— `{headline, suggestion, reasons[], script, degraded}`。
 5) **HAPPY** ——
-   - 取档案 + 标签 + 综述
-   - 取相关事实（`weight>0.5`，按 category 过滤）
+   - 取档案 + 人设标签（`person_tags`）+ 派生标签 + 综述
+   - 取该人全部已确认事实，按双轨严格分区：
+     - **区块 A（偏好与话题切入点）**：有效 `preference` + 近 60 天非忙事 `situation` + 已确认人设/派生标签
+     - **区块 B（行为习惯与硬边界约束）**：`behavior` / `structure` 类作息习惯 + 忙事时机约束 + `relationships.taboo` 与 `facts(category='taboo')` 全量
    - 取历史往来（去年送过什么）
-   - 取知识库建议
-   - 调模型（`prompts/v1_reminder.md`）
+   - 调模型（`prompts/v2_reminder.md`，`PROMPT_VERSION = "v2"`）
    - 校验输出含 `reasons`，否则降级
 6) **EDGE** ——
    - **每条建议必须能写成"因为[A]，所以建议[B]"**，不合格就重试一次
@@ -177,3 +178,4 @@
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+| 2026-12-11 | v1.1 | `generate_content` 升级 `v2_reminder.md` 双轨注入（区块 A 偏好/话题 vs 区块 B 行为习惯/禁忌全量） |
