@@ -52,9 +52,25 @@ class RawInputOut(BaseModel):
     person_id: int | None = None
     # 上传时的原始文件名，前端优先显示它；老数据为空则显示投喂时间
     original_filename: str | None = None
+    # 文本投喂或语音转写结果，供前端回看（批次 5）
+    raw_text: str | None = None
     error_msg: str | None = None
     created_at: datetime
     processed_at: datetime | None = None
+
+
+def _raw_input_out(row: Any) -> RawInputOut:
+    return RawInputOut(
+        id=row.id or 0,
+        kind=row.kind,
+        status=row.status,
+        person_id=row.person_id,
+        original_filename=row.original_filename,
+        raw_text=row.raw_text,
+        error_msg=row.error_msg,
+        created_at=row.created_at,
+        processed_at=row.processed_at,
+    )
 
 
 class TextIngestIn(BaseModel):
@@ -133,6 +149,31 @@ async def upload_text(
     )
 
 
+@router.post(
+    "/ingest/audio",
+    response_model=DataResponse[IngestData],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="语音投喂（≤3 分钟 / ≤10MB）",
+    dependencies=[Depends(require_csrf)],
+)
+async def upload_audio(
+    background: BackgroundTasks,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    file: Annotated[UploadFile, File(description="mp3 / wav / m4a / webm / ogg / flac，≤10MB")],
+    person_id: Annotated[int | None, Form()] = None,
+    duration_s: Annotated[float | None, Form()] = None,
+) -> dict[str, Any]:
+    """接收一条语音，去重存盘后异步转写并复用 text 抽取链路（批次 5）。"""
+    limit = settings.max_audio_mb * 1024 * 1024
+    item = ingest_service.build_audio_item(file.filename, await file.read(limit + 1), duration_s)
+    result = await ingest_service.ingest_audio(session, user.id, item, person_id)
+    targets = ingest_service.extraction_targets([result])
+    for raw_input_id in targets:
+        background.add_task(ingest_service.run_extraction, raw_input_id, user.id, person_id)
+    return ok(IngestData(items=[IngestItemOut(**asdict(result))], queued=len(targets)))
+
+
 @router.get("/raw-inputs", response_model=DataResponse[list[RawInputOut]], summary="最近投喂")
 async def list_raw_inputs(
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -140,21 +181,7 @@ async def list_raw_inputs(
 ) -> dict[str, Any]:
     """投喂页用它显示每条材料的处理状态。"""
     rows = await ingest_service.list_raw_inputs(session, limit)
-    return ok(
-        [
-            RawInputOut(
-                id=row.id or 0,
-                kind=row.kind,
-                status=row.status,
-                person_id=row.person_id,
-                original_filename=row.original_filename,
-                error_msg=row.error_msg,
-                created_at=row.created_at,
-                processed_at=row.processed_at,
-            )
-            for row in rows
-        ]
-    )
+    return ok([_raw_input_out(row) for row in rows])
 
 
 @router.get(
@@ -166,20 +193,9 @@ async def get_raw_input(
     raw_input_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """前端上传后轮询这个接口，看抽取成没成。"""
+    """前端上传后轮询这个接口，看抽取成没成（语音含转写文本）。"""
     raw_input = await ingest_service.get_raw_input(session, raw_input_id)
-    return ok(
-        RawInputOut(
-            id=raw_input.id or 0,
-            kind=raw_input.kind,
-            status=raw_input.status,
-            person_id=raw_input.person_id,
-            original_filename=raw_input.original_filename,
-            error_msg=raw_input.error_msg,
-            created_at=raw_input.created_at,
-            processed_at=raw_input.processed_at,
-        )
-    )
+    return ok(_raw_input_out(raw_input))
 
 
 @router.get("/raw-inputs/{raw_input_id}/file", summary="取原图")
@@ -211,18 +227,26 @@ async def dismiss_raw_input(
     用于"归属待定、我也不想管它"的材料：以前没有任何办法让它从列表里消失。
     """
     raw_input = await ingest_service.dismiss(session, raw_input_id)
-    return ok(
-        RawInputOut(
-            id=raw_input.id or 0,
-            kind=raw_input.kind,
-            status=raw_input.status,
-            person_id=raw_input.person_id,
-            original_filename=raw_input.original_filename,
-            error_msg=raw_input.error_msg,
-            created_at=raw_input.created_at,
-            processed_at=raw_input.processed_at,
-        )
-    )
+    return ok(_raw_input_out(raw_input))
+
+
+@router.post(
+    "/raw-inputs/{raw_input_id}/retry",
+    response_model=DataResponse[RawInputOut],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="重试失败的材料",
+    dependencies=[Depends(require_csrf)],
+)
+async def retry_raw_input(
+    raw_input_id: int,
+    background: BackgroundTasks,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """失败的图片/语音/文本材料可重新排队抽取（已转写的语音不重跑 ASR）。"""
+    raw_input = await ingest_service.retry_raw_input(session, raw_input_id)
+    background.add_task(ingest_service.run_extraction, raw_input.id, user.id, raw_input.person_id)
+    return ok(_raw_input_out(raw_input))
 
 
 @router.post(
@@ -244,15 +268,4 @@ async def assign_raw_input(
         session, raw_input_id, user.id, payload.person_id
     )
     background.add_task(ingest_service.run_extraction, raw_input.id, user.id, payload.person_id)
-    return ok(
-        RawInputOut(
-            id=raw_input.id or 0,
-            kind=raw_input.kind,
-            status=raw_input.status,
-            person_id=raw_input.person_id,
-            original_filename=raw_input.original_filename,
-            error_msg=raw_input.error_msg,
-            created_at=raw_input.created_at,
-            processed_at=raw_input.processed_at,
-        )
-    )
+    return ok(_raw_input_out(raw_input))

@@ -165,13 +165,13 @@ async def test_confirm_fact_triggers_summary_refresh(
     calls: list[int] = []
 
     async def _fake_rewrite(session, person_id_: int) -> str:  # noqa: ANN001, ANN202
-        calls.append(person_id_)
         person = await session.get(Person, person_id_)
         assert person is not None
         person.summary = "重写后的综述"
         person.summary_stale = False
         session.add(person)
         await session.commit()
+        calls.append(person_id_)
         return person.summary
 
     monkeypatch.setattr(profile_service, "rewrite_summary", _fake_rewrite)
