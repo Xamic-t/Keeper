@@ -61,6 +61,7 @@ _ENV_DENY_EXACT = frozenset(
         "PUSHPLUS_TOKEN",
         "DASHSCOPE_API_KEY",
         "EMBEDDING_API_KEY",
+        "ASR_API_KEY",
         "SILICONFLOW_API_KEY",
     }
 )

@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     # 重新打开不用回填；关掉时也不该再去调外部向量服务。
     rag_enabled: bool = True
 
+    # ---- 语音输入 ASR（批次 5，默认硅基流动 FunAudioLLM/SenseVoiceSmall）----
+    asr_base_url: str = "https://api.siliconflow.cn/v1"
+    asr_model: str = "FunAudioLLM/SenseVoiceSmall"
+    # 未单独配置且与 EMBEDDING_BASE_URL 同源时，自动复用 EMBEDDING_API_KEY
+    asr_api_key: SecretStr | None = None
+    asr_timeout_s: float = 60.0
+    max_audio_mb: int = 10
+    max_audio_seconds: int = 180
+
     # ---- 助理接口的认证说明（docs/40 H1，2026-11-06 起唯一路径）----
     # `/api/assistant/*` 用主服务签发的**用户级令牌**（`services/assistant_token.py`），
     # 只在孵化 Harness 子进程时注入 env（services/harness.py::_env），不落盘、不写日志。

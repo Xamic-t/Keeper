@@ -32,8 +32,8 @@ from app.models.log import ExtractionLog
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.models.user import User
+from app.services import asr, rag, storage
 from app.services import person as person_service
-from app.services import rag, storage
 from app.services.event import default_rrule
 from app.services.vision import vision
 
@@ -310,21 +310,21 @@ async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
     await session.execute(delete(ChatSegment).where(ChatSegment.raw_input_id == raw_input_id))
     await session.execute(
         delete(Fact).where(
-            Fact.source_type == "screenshot",
+            Fact.source_type.in_(("screenshot", "text")),
             Fact.source_id == raw_input_id,
             Fact.status == "pending",
         )
     )
     await session.execute(
         delete(Event).where(
-            Event.source_type == "screenshot",
+            Event.source_type.in_(("screenshot", "text")),
             Event.source_id == raw_input_id,
             Event.status == "pending",
         )
     )
     await session.execute(
         delete(Ledger).where(
-            Ledger.source_type == "screenshot",
+            Ledger.source_type.in_(("screenshot", "text")),
             Ledger.source_id == raw_input_id,
             Ledger.status == "pending",
         )
@@ -388,6 +388,7 @@ async def persist_candidates(
     raw_input_id: int,
     person_id: int | None,
     result: ExtractionResult,
+    source_type: str = "screenshot",
 ) -> int | None:
     """把抽取结果写成待确认记录。返回**最终归属的人**（可能由 detected_name 新建）。
 
@@ -449,7 +450,7 @@ async def persist_candidates(
                 half_life_days=fact.half_life_days,
                 weight=1.0,
                 confidence=fact.confidence,
-                source_type="screenshot",
+                source_type=source_type,
                 source_id=raw_input_id,
                 evidence=fact.evidence,
                 status="pending",
@@ -473,7 +474,7 @@ async def persist_candidates(
                 # 而用户以为系统记住了。
                 rrule=default_rrule(event.type),
                 lunar=event.lunar,
-                source_type="screenshot",
+                source_type=source_type,
                 source_id=raw_input_id,
                 # D-16（P0 红线）：抽取只写 pending。reminder 扫所有 is_done=false 的
                 # 事件，抽错一个生日 = 给用户发一条假提醒。人确认后才参与提醒与日历。
@@ -492,7 +493,7 @@ async def persist_candidates(
                 amount=ledger.amount,
                 occurred_at=ledger.occurred_at,
                 note=ledger.note,
-                source_type="screenshot",
+                source_type=source_type,
                 source_id=raw_input_id,
                 status="pending",
             )
@@ -537,8 +538,33 @@ async def extract_from_raw_input(
         await session.commit()
 
         try:
-            prompt = build_prompt(await _candidates(session), raw_input.kind)
-            image = storage.read_file(raw_input.file_path) if raw_input.file_path else None
+            if raw_input.kind == "audio":
+                # 批次 5：语音先转写落 raw_text（重试/指派复用已转写文本，不重复扣费）
+                if not (raw_input.raw_text or "").strip():
+                    audio_bytes = (
+                        storage.read_file(raw_input.file_path) if raw_input.file_path else None
+                    )
+                    if not audio_bytes:
+                        raise AppError(
+                            ErrorCode.NOT_FOUND, "音频文件已删除，无法转写", status_code=404
+                        )
+                    filename = (
+                        Path(raw_input.file_path).name if raw_input.file_path else "audio.wav"
+                    )
+                    raw_input.raw_text = await asr.transcribe(audio_bytes, filename=filename)
+                    session.add(raw_input)
+                    await session.commit()
+                prompt_kind = "text"
+                image = None
+            else:
+                prompt_kind = raw_input.kind
+                image = (
+                    storage.read_file(raw_input.file_path)
+                    if (raw_input.kind == "screenshot" and raw_input.file_path)
+                    else None
+                )
+
+            prompt = build_prompt(await _candidates(session), prompt_kind)
             reply = await vision.extract(
                 prompt=prompt,
                 image=image,
@@ -549,12 +575,14 @@ async def extract_from_raw_input(
             if forced_person_id is not None:
                 result.person_id = forced_person_id
 
+            source_type = "text" if raw_input.kind in {"text", "audio"} else "screenshot"
             resolved_person_id = await persist_candidates(
                 session,
                 user_id=user_id,
                 raw_input_id=raw_input_id,
                 person_id=result.person_id,
                 result=result,
+                source_type=source_type,
             )
 
             # 用 persist 的返回值（可能是由 detected_name 新建的 pending 人），

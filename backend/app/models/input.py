@@ -15,7 +15,7 @@ class RawInput(SQLModel, table=True):
 
     __tablename__ = "raw_inputs"
     __table_args__ = (
-        CheckConstraint("kind IN ('screenshot', 'text')", name="ck_raw_kind"),
+        CheckConstraint("kind IN ('screenshot', 'text', 'audio')", name="ck_raw_kind"),
         CheckConstraint(
             "status IN ('pending', 'processing', 'done', 'failed', 'ignored')",
             name="ck_raw_status",

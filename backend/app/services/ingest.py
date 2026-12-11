@@ -78,6 +78,38 @@ def build_upload_item(filename: str | None, content: bytes) -> UploadItem:
     return UploadItem(filename=filename or "upload", content=content, suffix=suffix)
 
 
+def build_audio_item(
+    filename: str | None, content: bytes, duration_s: float | None = None
+) -> UploadItem:
+    """校验音频大小、时长与真实魔数，生成上传项（批次 5）。"""
+    if not content:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "音频文件不能为空", status_code=400)
+    limit = settings.max_audio_mb * 1024 * 1024
+    if len(content) > limit:
+        raise AppError(
+            ErrorCode.FILE_TOO_LARGE,
+            f"单条语音不能超过 {settings.max_audio_mb}MB",
+            status_code=413,
+            detail={"max_mb": settings.max_audio_mb},
+        )
+    if duration_s is not None and duration_s > settings.max_audio_seconds:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"单条语音不能超过 {settings.max_audio_seconds} 秒",
+            status_code=400,
+            detail={"max_seconds": settings.max_audio_seconds},
+        )
+    suffix = storage.sniff_audio_suffix(content, filename)
+    if suffix is None:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "只支持 mp3 / wav / m4a / webm / ogg / flac 音频",
+            status_code=400,
+            detail={"filename": filename},
+        )
+    return UploadItem(filename=filename or f"audio.{suffix}", content=content, suffix=suffix)
+
+
 async def _find_duplicate(session: AsyncSession, content_hash: str) -> RawInput | None:
     """查同用户下是否已有同一张图（RLS 自动限本用户）。"""
     stmt = select(RawInput).where(RawInput.file_hash == content_hash).limit(1)
@@ -190,6 +222,76 @@ async def ingest_text(
     return raw_input
 
 
+async def ingest_audio(
+    session: AsyncSession,
+    user_id: int,
+    item: UploadItem,
+    person_id: int | None = None,
+) -> IngestResult:
+    """接收一条语音：sha256 去重、落盘写 raw_inputs(kind='audio')，供后台转写并抽取。"""
+    if person_id is not None and await session.get(Person, person_id) is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    content_hash = storage.compute_hash(item.content)
+    duplicate = await _find_duplicate(session, content_hash)
+    if duplicate is not None:
+        return IngestResult(
+            filename=item.filename,
+            raw_input_id=duplicate.id,
+            status=duplicate.status,
+            duplicate=True,
+            existing_id=duplicate.id,
+        )
+
+    raw_input = RawInput(
+        user_id=user_id,
+        person_id=person_id,
+        kind="audio",
+        file_hash=content_hash,
+        original_filename=(item.filename or "").strip()[:255] or None,
+        status="pending",
+    )
+    session.add(raw_input)
+    await session.flush()
+
+    written_path: str | None = None
+    try:
+        written_path = storage.save_upload(user_id, raw_input.id or 0, item.content, item.suffix)
+        raw_input.file_path = written_path
+        await session.commit()
+    except OSError as exc:
+        await session.rollback()
+        logger.warning("save audio failed user_id=%s error=%s", user_id, type(exc).__name__)
+        raise AppError(ErrorCode.INTERNAL_ERROR, "音频写入失败", status_code=500) from exc
+    except Exception:
+        await session.rollback()
+        if written_path:
+            storage.delete_file(written_path)
+        raise
+
+    return IngestResult(
+        filename=item.filename,
+        raw_input_id=raw_input.id,
+        status=raw_input.status,
+    )
+
+
+async def retry_raw_input(session: AsyncSession, raw_input_id: int) -> RawInput:
+    """重试失败的材料：重置为 pending 并清空错误，供后台重新转写/抽取。"""
+    raw_input = await get_raw_input(session, raw_input_id)
+    if raw_input.status != "failed":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "只有处理失败的材料才能重试",
+            status_code=400,
+        )
+    raw_input.status = "pending"
+    raw_input.error_msg = None
+    session.add(raw_input)
+    await session.commit()
+    return raw_input
+
+
 def extraction_targets(results: list[IngestResult]) -> list[int]:
     """这批上传里，**需要排队抽取**的 raw_input_id（D-22②）。
 
@@ -254,7 +356,7 @@ async def dismiss(session: AsyncSession, raw_input_id: int) -> RawInput:
     await session.execute(
         update(Fact)
         .where(
-            Fact.source_type == "screenshot",
+            Fact.source_type.in_(("screenshot", "text")),
             Fact.source_id == raw_input_id,
             Fact.status == "pending",
         )

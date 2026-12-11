@@ -63,8 +63,10 @@ POST /api/ingest/image  (multipart, 1-10 张)
 | `delete_file` | 删磁盘文件（不报错） | `delete_person`、清理任务 |
 | `ingest_images` | 批量接收截图 | `POST /api/ingest/image` |
 | `ingest_text` | 接收一句话 | `POST /api/ingest/text` |
+| `ingest_audio` | 接收一条语音（去重 + 存盘 + 排队） | `POST /api/ingest/audio` |
+| `retry_raw_input` | 重置失败材料为 pending 等待重跑 | `POST /api/raw-inputs/{id}/retry` |
 | `get_raw_input` | 查处理状态 | `GET /api/raw-inputs/{id}` |
-| `run_extraction` | 异步抽取入口 | `BackgroundTasks` |
+| `run_extraction` | 异步抽取入口（音频先调 ASR 转写落 `raw_text`） | `BackgroundTasks` |
 
 ---
 
@@ -134,6 +136,28 @@ POST /api/ingest/image  (multipart, 1-10 张)
 6) **EDGE** ——
    - 空串 → Pydantic 拦
    - 文本很长 → 仍走抽取，但 prompt 里要截断
+
+---
+
+#### `ingest_audio(session, user_id, item: UploadItem, person_id) -> IngestResult`
+
+1) **WHAT** —— 接收一条语音文件，sha256 去重后存盘写 `raw_inputs(kind='audio', status='pending')`。
+2) **WHO** —— `api/ingest.upload_audio`。
+3) **INPUT** —— 经魔数与大小/时长校验的 `UploadItem`（mp3/wav/m4a/webm/ogg/flac，≤10MB，≤180s）、可选归属人。
+4) **OUTPUT** —— `IngestResult`（含 `raw_input_id` / `duplicate` / `existing_id`）。
+5) **HAPPY** —— 查重未命中 → 写 `RawInput(kind='audio', status='pending')` → `save_upload` → commit。
+6) **EDGE** —— 重复音频返回 `duplicate=True`；`person_id` 不属于当前用户返回 404；提交失败清理孤儿文件。
+
+---
+
+#### `retry_raw_input(session, raw_input_id: int) -> RawInput`
+
+1) **WHAT** —— 将失败的材料重置为 `pending` 并清空 `error_msg`，供后台重新执行转写/抽取。
+2) **WHO** —— `api/ingest.retry_raw_input`。
+3) **INPUT** —— `raw_input_id`。
+4) **OUTPUT** —— 重置后的 `RawInput`。
+5) **HAPPY** —— 仅允许 `status == 'failed'` 重试；若音频此前已转写写入 `raw_text`，重跑直接复用 `raw_text` 不重复计费。
+6) **EDGE** —— 不存在或跨用户 → 404；非 `failed` 状态 → 400 `INVALID_STATE`。
 
 ---
 

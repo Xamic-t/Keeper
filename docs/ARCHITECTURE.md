@@ -1731,6 +1731,14 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 | **向量提供方（可配）** | 默认硅基流动 `https://api.siliconflow.cn/v1` + `BAAI/bge-m3`（原生 1024 维，对齐迁移 `0008` `vector(1024)`，独立 `EMBEDDING_API_KEY` 不与视觉备通道混用）；`EMBEDDING_API_KEY` 写入 Harness 子进程环境黑名单 |
 | **幂等回填与自检** | `scripts/reindex.py` 走 `scoped_session(user_id)`，支持 `--user` / `--person` / `--dry-run` / `--force`，原文未变且已有向量时跳过不重算；`scripts/check_rag.py` 只读打印配置状态（不打印密钥）、切片数、带向量数及降级状态。详见 `docs/56-RAG启用与验证.md` |
 
+### 23.14 语音输入链路（2026-12-11，`docs/53` 批次 5）
+
+| 规则 | 说明 |
+|---|---|
+| **ASR 选型** | 硅基流动 `FunAudioLLM/SenseVoiceSmall`（OpenAI 兼容 `POST /v1/audio/transcriptions`）；默认 `ASR_BASE_URL=https://api.siliconflow.cn/v1`，未单独填 `ASR_API_KEY` 且同属硅基流动时自动复用 `EMBEDDING_API_KEY`；`ASR_API_KEY` 写入 Harness 子进程环境黑名单 |
+| **数据模型** | 迁移 `0020` 放开 `raw_inputs.kind IN ('screenshot', 'text', 'audio')`；转写结果落 `raw_inputs.raw_text`（前端可通过 `GET /api/raw-inputs/{id}` 回看转写文本）；音频原文件保留策略与「保留原图」开关一致（关闭时抽取完成后自动删除磁盘音频） |
+| **复用不造轮子** | `POST /api/ingest/audio` 接收单条音频（魔数校验 `mp3/wav/m4a/webm/ogg/flac`、上限 `MAX_AUDIO_MB=10MB`、`MAX_AUDIO_SECONDS=180s`、sha256 去重）立即返回 202 → 后台先转写落 `raw_text`（若已转写则重试不再重跑 ASR）→ **直接走现有 `text` 抽取 + 确认队列 + RAG 切片链路**；失败支持 `POST /api/raw-inputs/{id}/retry` 重试 |
+
 ### 23.9 死代码与启动校验（**2026-12-10 校正**）
 
 > 本节曾被读成"`rebuild_tags` 与 `storage.delete_file` 全删"，但那是**错的**：

@@ -16,8 +16,10 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 允许的图片后缀。判断靠内容嗅探 + 后缀双保险（见 api/ingest.py）
-ALLOWED_SUFFIX = {"jpg", "jpeg", "png", "webp"}
+# 允许的图片与音频后缀。判断靠字节魔数嗅探，不盲信 content-type
+ALLOWED_IMAGE_SUFFIX = {"jpg", "jpeg", "png", "webp"}
+ALLOWED_AUDIO_SUFFIX = {"mp3", "wav", "m4a", "webm", "ogg", "flac", "mp4"}
+ALLOWED_SUFFIX = ALLOWED_IMAGE_SUFFIX | ALLOWED_AUDIO_SUFFIX
 
 
 def upload_root() -> Path:
@@ -47,6 +49,26 @@ def sniff_image_suffix(content: bytes) -> str | None:
             return suffix
     if len(content) > 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return "webp"
+    return None
+
+
+def sniff_audio_suffix(content: bytes, filename: str | None = None) -> str | None:
+    """按字节魔数识别音频格式（mp3 / wav / m4a / webm / ogg / flac / mp4）。识别不出返回 None。"""
+    if len(content) < 4:
+        return None
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WAVE":
+        return "wav"
+    if content[:4] == b"OggS":
+        return "ogg"
+    if content[:4] == b"fLaC":
+        return "flac"
+    if content[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if content[:3] == b"ID3" or (content[0] == 0xFF and (content[1] & 0xE0) == 0xE0):
+        return "mp3"
+    if len(content) >= 12 and content[4:8] == b"ftyp":
+        ext = Path(filename or "").suffix.lower().lstrip(".")
+        return "mp4" if ext == "mp4" else "m4a"
     return None
 
 
