@@ -344,3 +344,119 @@ async def test_env_fallback_is_redacted_when_multiple_accounts(
     assert "王姐" not in body
     assert "白茶" not in body
     assert "Keeper 有新提醒" in body
+
+
+async def test_v2_reminder_dual_track_isolates_habits_and_taboos(
+    single_user: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase A（docs/63 §2.4）：v2_reminder.md 按双轨注入，隔离偏好 vs 习惯与禁忌。"""
+    from datetime import UTC, datetime
+
+    from app.models.fact import Fact
+    from app.models.person_tag import PersonTag
+    from app.models.relationship import Relationship
+
+    person_id, event_id = await _seed(single_user)
+    event = await _event(single_user, event_id)
+
+    async with rls_session(single_user.id) as session:
+        rel = (
+            await session.execute(select(Relationship).where(Relationship.person_id == person_id))
+        ).scalar_one()
+        rel.taboo = ["不聊工作压力"]
+        session.add(rel)
+
+        session.add_all(
+            [
+                Fact(
+                    user_id=single_user.id,
+                    person_id=person_id,
+                    content="喜欢香水和护手霜",
+                    category="preference",
+                    layer="attitude",
+                    weight=1.0,
+                    confidence=0.95,
+                    source_type="manual",
+                    status="confirmed",
+                    last_confirmed_at=datetime.now(UTC),
+                ),
+                Fact(
+                    user_id=single_user.id,
+                    person_id=person_id,
+                    content="习惯晚上12点睡觉",
+                    category="structure",
+                    layer="behavior",
+                    weight=1.0,
+                    confidence=0.9,
+                    source_type="manual",
+                    status="confirmed",
+                    last_confirmed_at=datetime.now(UTC),
+                ),
+                Fact(
+                    user_id=single_user.id,
+                    person_id=person_id,
+                    content="这几天刚接大项目有点忙",
+                    category="situation",
+                    layer="behavior",
+                    weight=0.9,
+                    confidence=0.9,
+                    source_type="manual",
+                    status="confirmed",
+                    last_confirmed_at=datetime.now(UTC),
+                ),
+                Fact(
+                    user_id=single_user.id,
+                    person_id=person_id,
+                    content="绝对不吃香菜",
+                    category="taboo",
+                    layer="attitude",
+                    weight=0.2,  # 即便低权重也必须进全量禁忌轨
+                    confidence=1.0,
+                    source_type="manual",
+                    status="confirmed",
+                    last_confirmed_at=datetime.now(UTC),
+                ),
+                PersonTag(
+                    user_id=single_user.id,
+                    person_id=person_id,
+                    label="直播间老粉",
+                    category="custom",
+                    is_pinned=True,
+                ),
+            ]
+        )
+        await session.commit()
+
+    captured_prompt = ""
+
+    async def _capture_extract(*, prompt: str, **kwargs: object) -> ModelReply:
+        nonlocal captured_prompt
+        captured_prompt = prompt
+        return _reply(
+            {
+                "headline": "王姐生日还有 3 天",
+                "suggestion": "送护手霜礼盒，避开香菜相关",
+                "reasons": ["因为她喜欢香水和护手霜"],
+                "script": "王姐，提前祝您生日快乐",
+            }
+        )
+
+    monkeypatch.setattr(vision, "extract", _capture_extract)
+    async with rls_session(single_user.id) as session:
+        payload = await reminder_service.generate_content(
+            session, event, person_id, "d3", days_left=3
+        )
+
+    assert reminder_service.PROMPT_VERSION == "v2"
+    assert payload["degraded"] is False
+    assert '"track_a_preferences"' in captured_prompt
+    assert '"track_b_constraints"' in captured_prompt
+    track_a_part, track_b_part = captured_prompt.split('"track_b_constraints"', 1)
+    assert "喜欢香水和护手霜" in track_a_part
+    assert "直播间老粉" in track_a_part
+    assert "习惯晚上12点睡觉" not in track_a_part
+    assert "绝对不吃香菜" not in track_a_part
+    assert "习惯晚上12点睡觉" in track_b_part
+    assert "这几天刚接大项目有点忙" in track_b_part
+    assert "不聊工作压力" in track_b_part
+    assert "绝对不吃香菜" in track_b_part

@@ -1,0 +1,192 @@
+# 12 · RAG 分层检索与偏好推断板块 Spec
+
+> 对应文件：`services/rag.py`、`services/preference_inference.py`、`api/preferences.py`
+> 对应设计：`docs/63-RAG分层检索与偏好推断交接方案.md`、`ARCHITECTURE` §23.13、`docs/06` §5.16
+> 依赖：`vector_chunks`、`facts`、`raw_inputs`、`persons`、`relationships`、`catalog_chunks`、`inferred_preferences`
+
+---
+
+## 1. 这个板块解决什么问题
+
+**一句话**：让 RAG 切片带结构化分层元数据并支持全链路过滤（含降级路径），在此基础上用「分簇质心 + 知识库 RAG + 语境回溯 + 禁忌/负反馈拦截」产出可追溯的独立软建议。
+
+四条红线：
+1. **猜测绝不污染 `facts` 主表**：偏好推断产物只落独立表 `inferred_preferences`，严禁写入 `facts` 或 `vector_chunks`。
+2. **全链路过滤一致**：向量混合路径与无向量关键词降级路径必须共享完全一致的过滤条件，`exclude_categories` 必须 `NULL` 安全（不误杀 `raw_input`/`summary`）。
+3. **跨层抗干扰**：作息习惯（`behavior`/`structure`）不进入偏好聚类；孤立单点偏好（`len(cluster) == 1`）不建质心。
+4. **建议必带真实依据**：缺 `evidence_fact_ids` 或引用不属于该子簇真实 `fact.id` 的项一律丢弃。
+
+---
+
+## 2. 数据流
+
+| 操作 | 读 | 写 |
+|---|---|---|
+| 分层索引 (`index_source` / `index_fact`) | `facts`、`vector_chunks` | `vector_chunks` |
+| 分层混合检索 (`search`) | `vector_chunks` | — |
+| 偏好推断 (`refresh_inferred_preferences`) | `facts`、`vector_chunks`、`relationships`、`catalog_chunks`、`inferred_preferences` | `inferred_preferences` |
+| 列表与忽略 (`list_active` / `dismiss_preference`) | `inferred_preferences` | `inferred_preferences` |
+
+---
+
+## 3. 函数清单
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `rag.index_source` | 幂等写入/补齐来源切片（含 `layer`/`category`） | `index_fact`、`index_raw_input`、`index_summary` |
+| `rag.index_fact` | 透传 `layer`/`category` 索引已确认事实 | `confirm`、`facts`、`scripts/reindex.py` |
+| `rag.search` | 全链路分层过滤混合检索（含降级路径与可选向量直查） | `api/assistant.py`、`preference_inference.py` |
+| `preference_inference.cluster_embeddings` | 纯 Python Average Linkage 层次凝聚聚类 | `refresh_inferred_preferences` |
+| `preference_inference.compute_weighted_centroid` | 计算衰减加权归一化簇质心 | `refresh_inferred_preferences` |
+| `preference_inference.search_catalog` | 用簇质心在 `catalog_chunks` 召回 Top-K 礼赠知识卡 | `refresh_inferred_preferences` |
+| `preference_inference.refresh_inferred_preferences` | 执行四步抗干扰偏好推断并写入软建议表 | `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh` |
+| `preference_inference.list_active_preferences` | 列出某人当前活跃（`status='active'`）偏好软建议 | `GET /api/persons/{person_id}/inferred-preferences` |
+| `preference_inference.dismiss_preference` | 将一条软建议标为已忽略并记 `dismissed_at` | `POST /api/inferred-preferences/{pref_id}/dismiss` |
+| `preference_inference.schedule_preference_refresh` | 确认新偏好事实后按阈值增量异步触发推断 | `confirm.confirm_fact`、`confirm.reassign_fact`、`facts.create_manual_fact` |
+
+---
+
+## 4. 逐函数六问（Phase A · `services/rag.py`）
+
+---
+
+#### `rag.index_source(session, *, user_id, source_type, source_id, content, person_id=None, scope="memory", layer=None, category=None) -> int`
+
+1) **WHAT** —— 幂等切片并写入（或原位补齐元数据/向量）一份来源。
+2) **WHO** —— `index_fact`、`index_raw_input`、`index_summary`。
+3) **INPUT** —— `user_id`、`source_type`、`source_id`、`content`、可选 `person_id` / `scope` / `layer` / `category`。
+4) **OUTPUT** —— 有效切片条数（空文本删旧切片并返回 0）。
+5) **HAPPY** ——
+   - 文本切段后查已有切片（RLS 隔离，不写 `where user_id`）
+   - 若切片正文/归属/`scope` 一致：仅 `layer`/`category` 变化时原位 UPDATE 元数据不重算向量；缺向量时原位补齐；都一致直接短路返回
+   - 否则删旧切片并按需向量化后重写
+6) **EDGE** ——
+   - 文本为空 → 删除旧切片返回 0
+   - 无 `EMBEDDING_API_KEY` 或 `RAG_ENABLED=False` → 切片照写，`embedding=None`
+
+---
+
+#### `rag.index_fact(session, fact: Fact) -> int`
+
+1) **WHAT** —— 将一条已确认事实连同 `layer`/`category` 写入检索切片。
+2) **WHO** —— `confirm.confirm_fact`、`confirm.reassign_fact`、`facts.create_manual_fact`、`facts.update_fact`、`scripts/reindex.py`。
+3) **INPUT** —— `Fact` 实例。
+4) **OUTPUT** —— 切片条数；非 `confirmed` 或缺 `id`/`user_id` 返回 0。
+5) **HAPPY** —— 透传 `layer=fact.layer, category=fact.category, scope="memory", source_type="fact"` 调 `index_source`。
+6) **EDGE** —— `pending`/`rejected` 事实绝不入索引。
+
+---
+
+#### `rag.search(session, query: str, *, limit=5, person_id=None, source_types=None, layers=None, categories=None, exclude_categories=None, scopes=None, query_vector=None) -> list[dict[str, Any]]`
+
+1) **WHAT** —— 按结构化过滤条件执行向量 + 关键词混合检索（无向量降级纯关键词）。
+2) **WHO** —— `api/assistant.py::assistant_search`、`preference_inference.py`。
+3) **INPUT** —— `query`（使用 `query_vector` 时允许为空串）、`limit`（兜底 1..20）及可选过滤集合与 `query_vector`。
+4) **OUTPUT** —— 字典列表，每条含 `id / content / source_type / source_id / person_id / scope / layer / category / score`。
+5) **HAPPY** ——
+   - `RAG_ENABLED=False` 直接返回 `[]`
+   - 任一白名单过滤集合显式为空序列（如 `categories=[]`）直接返回 `[]`
+   - 若提供 `query_vector` 直接走向量过滤检索；否则调 `embedding.embed([query])` 成功走 `_hybrid_search`，失败降级 `_keyword_search`
+   - 向量与关键词两路施加完全相同的过滤条件
+6) **EDGE** ——
+   - `exclude_categories` 必须写 `(category IS NULL OR NOT (category = ANY(...)))`，绝不误杀 `raw_input`/`summary`
+   - 不写 `where user_id`，隔离靠 RLS
+
+---
+
+## 5. 逐函数六问（Phase B · `services/preference_inference.py`）
+
+---
+
+#### `cluster_embeddings(vectors: Sequence[Sequence[float]], *, tau: float) -> list[list[int]]`
+
+1) **WHAT** —— 用纯 Python 层次凝聚聚类（Average Linkage）将偏好事实索引划分为高内聚子簇。
+2) **WHO** —— `refresh_inferred_preferences`、离线校准脚本与单测。
+3) **INPUT** —— 向量列表（`N × D`）与合并阈值 `tau`。
+4) **OUTPUT** —— 簇索引列表（如 `[[0, 1], [2]]`），每个内部列表按原下标升序。
+5) **HAPPY** ——
+   - 预计算 `N × N` 余弦相似度矩阵
+   - 初始化 `N` 个单点簇；每轮找到簇间**平均**余弦相似度最大的簇对，若 `>= tau` 则合并，否则终止
+6) **EDGE** —— `N == 0` 返回 `[]`；零向量相似度按 `0.0` 处理；杜绝单桥链式塌缩。
+
+---
+
+#### `compute_weighted_centroid(vectors: Sequence[Sequence[float]], weights: Sequence[float]) -> list[float]`
+
+1) **WHAT** —— 计算簇内向量的衰减加权 L2 归一化质心。
+2) **WHO** —— `refresh_inferred_preferences`。
+3) **INPUT** —— 簇内向量序列与对应有效衰减权重 `eff_weight`。
+4) **OUTPUT** —— L2 归一化后的 `list[float]` 质心向量。
+5) **HAPPY** —— 计算 `Σ (w_i · v_i)` 并除以 L2 范数。
+6) **EDGE** —— 权重全 0 或合向量范数为 0 时抛出 `ValueError` 或由调用方跳过该簇。
+
+---
+
+#### `search_catalog(session, centroid: Sequence[float], *, limit: int = 5) -> list[dict[str, Any]]`
+
+1) **WHAT** —— 用簇质心在公共只读表 `catalog_chunks` 中检索 Top-K 礼赠/生活方式知识卡。
+2) **WHO** —— `refresh_inferred_preferences`。
+3) **INPUT** —— 归一化质心向量、`limit`（默认 5）。
+4) **OUTPUT** —— 知识卡字典列表（含 `code / label / content / meta / score`）。
+5) **HAPPY** —— `ORDER BY embedding <=> CAST(:vector AS vector) LIMIT :limit`（`embedding IS NOT NULL`）。
+6) **EDGE** —— `catalog_chunks` 为空或全部未向量化时返回 `[]`。
+
+---
+
+#### `refresh_inferred_preferences(session, user_id: int, person_id: int, *, respect_cooldown: bool = True) -> list[InferredPreference]`
+
+1) **WHAT** —— 执行四步确定性偏好推断，将带真实依据且通过禁忌/防重拦截的软建议写入 `inferred_preferences`。
+2) **WHO** —— `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh`。
+3) **INPUT** —— `user_id`、`person_id`、是否启用 5 分钟手动冷却节流 `respect_cooldown`。
+4) **OUTPUT** —— 该人当前活跃的 `InferredPreference` 列表（最多 5 条）。
+5) **HAPPY** ——
+   - 校验人物存在（404）；手动刷新命中 5 分钟冷却抛 `RATE_LIMITED` (429)
+   - 拉取该人已确认 `preference` 事实关联非空向量，算 `eff_weight = fact.weight * exp(-age_days / (fact.half_life_days or 180))`，过滤 `< 0.15`；有效数 `< 3` 时清理旧活跃项并返回 `[]`
+   - 并行拉取行为轨事实、全量禁忌（`relationships.taboo` + `facts(taboo)`）、全部已确认事实（核对 `avoid_taboos`）、历史 `dismissed` 项
+   - Average Linkage 聚类，仅保留 `len(cluster) >= 2` 子簇算质心；逐簇查 `catalog_chunks` Top-5 + `rag.search(..., person_id=person_id, source_types=['raw_input'], query_vector=centroid, limit=3)`
+   - 调 `prompts/v1_infer_preference.md` 精排，后置硬校验：① `evidence_fact_ids` 必须非空且全属本簇真实 `fact.id`；② 规则拦截禁忌与 `avoid_taboos`；③ 忽略词精确 + 语义防重（`cos >= 0.85`）
+   - 幂等写入 `inferred_preferences(status='active')`（总活跃上限 5 条），绝不覆盖 `dismissed` 行，绝不写 `facts` / `vector_chunks`
+6) **EDGE** ——
+   - 无向量或模型失败 → 安全返回现有活跃列表或空列表，不编造
+   - 跨用户 `person_id` → RLS 下 `session.get(Person, person_id)` 为 None，返回 404
+
+---
+
+#### `list_active_preferences(session, person_id: int) -> list[InferredPreference]`
+
+1) **WHAT** —— 返回某人当前所有 `status='active'` 的偏好软建议。
+2) **WHO** —— `GET /api/persons/{person_id}/inferred-preferences`。
+3) **INPUT** —— `person_id`。
+4) **OUTPUT** —— 按 `confidence DESC, created_at DESC` 排序的活跃软建议列表。
+5) **HAPPY** —— 校验 `Person` 存在（404）后查 `inferred_preferences(person_id=person_id, status='active')`。
+6) **EDGE** —— 越权 `person_id` 返回 404。
+
+---
+
+#### `dismiss_preference(session, pref_id: int) -> InferredPreference`
+
+1) **WHAT** —— 将一条偏好软建议标记为已忽略，后续同义词不再推荐。
+2) **WHO** —— `POST /api/inferred-preferences/{pref_id}/dismiss`。
+3) **INPUT** —— `pref_id`。
+4) **OUTPUT** —— 更新后的 `InferredPreference`。
+5) **HAPPY** —— 查记录（404），若未忽略则置 `status='dismissed'` 与 `dismissed_at=now()` 并提交。
+6) **EDGE** —— 重复忽略幂等返回；越权 `pref_id` 在 RLS 下返回 404。
+
+---
+
+#### `schedule_preference_refresh(user_id: int, person_id: int) -> asyncio.Task[None] | None`
+
+1) **WHAT** —— 确认新的 `preference` 事实后，若距上次推断新增确认偏好 `>= 2` 条，异步触发一次刷新。
+2) **WHO** —— `confirm.confirm_fact`、`confirm.reassign_fact`、`facts.create_manual_fact`。
+3) **INPUT** —— `user_id`、`person_id`。
+4) **OUTPUT** —— 后台 `asyncio.Task`（便于测试 `await`）或 `None`。
+5) **HAPPY** —— 按 `(user_id, person_id)` 任务去重，在 `scoped_session(user_id)` 内检查增量门槛 `>= 2`，达标后调 `refresh_inferred_preferences(..., respect_cooldown=False)`。
+6) **EDGE** —— 后台异常捕获只记 `person_id` 与异常类型，不影响确认/新增主流程。
+
+---
+
+## 变更记录
+
+| 日期 | 版本 | 变更 |
+|---|---|---|
+| 2026-12-11 | v1.0 | 首版：覆盖 Phase A 分层 RAG 索引/检索与 Phase B 分簇质心偏好推断引擎 |

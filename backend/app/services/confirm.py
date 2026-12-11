@@ -24,6 +24,7 @@ from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
 from app.services import ledger as ledger_service
+from app.services import preference_inference as pref_service
 from app.services import profile as profile_service
 from app.services import rag
 
@@ -177,6 +178,8 @@ async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> Con
 
     # D2（docs/50）：确认事实后异步重写综述，不再等用户手动点「重写」
     await profile_service.schedule_summary_refresh(user_id, fact.person_id)
+    if fact.category == "preference":
+        await pref_service.schedule_preference_refresh(user_id, fact.person_id)
 
     return ConfirmResult(
         fact_id=fact_id,
@@ -252,6 +255,8 @@ async def reassign_fact(
             "index reassigned fact failed fact_id=%s error=%s", fact_id, type(exc).__name__
         )
     await profile_service.schedule_summary_refresh(user_id, fact.person_id)
+    if fact.category == "preference":
+        await pref_service.schedule_preference_refresh(user_id, fact.person_id)
 
     return ConfirmResult(
         fact_id=fact_id,

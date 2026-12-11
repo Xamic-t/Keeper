@@ -12,8 +12,9 @@
 | 抽取 | `v5_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 事实、事件、往来、对话片段 + 归属（`detected_name`）+ 新人角色（`detected_role`） |
 | 助理（内置 / 降级） | `v2_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作。**Harness 走通时不使用** |
 | 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
-| 提醒 | `v1_reminder.md` | 无常量（固定 v1） | 每条提醒的建议文案与依据 |
+| 提醒 | `v2_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 每条提醒的双轨建议文案与依据（区块 A 偏好/话题 vs 区块 B 行为/禁忌） |
 | 综述 | `v1_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写 |
+| 偏好推断 | `v1_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 偏好分簇质心 + 知识库 RAG 软建议精排（仅落 `inferred_preferences`） |
 
 > 历史已取代版本（`v1–v4_extract.md`、`v1_assistant.md`）已于 2026-12-10（R-02）统一 `git mv` 归档至 `backend/prompts/archive/`，保留作回滚与答辩对比素材；`backend/prompts/` 根目录只保留当前生效的 4 份。
 
@@ -44,10 +45,11 @@
     必须同步同一套口径，否则用户仍然只看到一句结论（2026-12-09 实测）
   - 动作白名单与「一轮最多 3 个」由代码兜底，prompt 只负责让模型别乱提
 
-### 提醒 `v1_reminder.md` / 综述 `v1_summary.md`
+### 提醒 `v2_reminder.md` / 综述 `v1_summary.md` / 偏好推断 `v1_infer_preference.md`
 
-- 提醒：`{level, event_type, event_title, event_date, days_left, facts, ledger, tags}` → 一句 headline + suggestion + reasons
+- 提醒：`v1_reminder.md` 保留作回滚；`v2_reminder.md`（`reminder.PROMPT_VERSION = "v2"`）按双轨分区传入 `{track_a_preferences}`（偏好 + 近 60 天非忙事场景 + 已确认人设标签）与 `{track_b_constraints}`（作息/行为习惯 + 全量禁忌雷区 + 忙事时机约束），严格隔离消费偏好与作息习惯/硬禁忌。`reasons` 为空一律降级只报日期。
 - 综述：`{nickname, stage, facts[]}` → ≤150 字的人物综述
+- 偏好推断：`v1_infer_preference.md` 接收单簇已确认偏好（附真实 `fact.id`）、`catalog_chunks` Top-5 知识卡、`raw_input` 语境片段、行为习惯、全量禁忌与已忽略词，输出带 `evidence_fact_ids` 的 JSON 软建议（缺依据或跨簇引用一律后置丢弃）。
 - **改动注意**：综述失败要保留旧文案（`profile.rewrite_summary` 已处理），不要改成"失败就清空"
 
 ## 新增一个 prompt 的动作

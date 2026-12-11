@@ -18,6 +18,7 @@ from app.models.notification import NotificationChannel
 from app.services import conversation as conversation_service
 from app.services import extract as extract_service
 from app.services import profile as profile_service
+from app.services import reminder as reminder_service
 from app.services import settings as settings_service
 
 router = APIRouter(tags=["settings"])
@@ -80,7 +81,7 @@ def _settings_out(keep_images: bool, channels: list[NotificationChannel]) -> Set
         prompt_versions=PromptVersionsOut(
             extract=extract_service.PROMPT_VERSION,
             assistant=conversation_service.PROMPT_VERSION,
-            reminder="v1",
+            reminder=reminder_service.PROMPT_VERSION,
             summary=profile_service.PROMPT_VERSION,
         ),
         models=ModelsOut(

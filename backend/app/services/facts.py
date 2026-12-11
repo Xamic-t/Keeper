@@ -10,6 +10,7 @@ from app.core.errors import AppError, ErrorCode
 from app.models.fact import Fact, Tag
 from app.models.person import Person
 from app.models.vector import VectorChunk
+from app.services import preference_inference as pref_service
 from app.services import profile as profile_service
 from app.services import rag
 
@@ -55,6 +56,8 @@ async def create_manual_fact(
     except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮手填事实
         logger.warning("index manual fact failed fact_id=%s error=%s", fact.id, type(exc).__name__)
     await profile_service.schedule_summary_refresh(user_id, person_id)
+    if category == "preference":
+        await pref_service.schedule_preference_refresh(user_id, person_id)
     return fact
 
 
