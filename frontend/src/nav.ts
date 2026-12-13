@@ -20,12 +20,12 @@ export interface NavItem {
 
 /** 业务区一级菜单。桌面侧栏与手机底部 tab 共用这一份。 */
 export const BUSINESS_NAV: NavItem[] = [
-  // D-31 + 批次 4：一级菜单收成 5 项；待办已并入「今日」（/todos 保留为二级引导页），腾出独立「往来」。
+  // 2026-12-13 用户拍板：一级菜单 5 项（对话 / 今日 / 人 / 日历 / 产品）；往来收归「人」详情页「往来」页签。
   { name: 'assistant', label: '对话', icon: 'chat' },
   { name: 'today', label: '今日', icon: 'today' },
   { name: 'persons', label: '人', icon: 'persons' },
   { name: 'calendar', label: '日历', icon: 'calendar' },
-  { name: 'ledger', label: '往来', icon: 'ledger' },
+  { name: 'products', label: '产品', icon: 'products' },
 ]
 
 /**
@@ -34,8 +34,8 @@ export const BUSINESS_NAV: NavItem[] = [
  */
 export const SECONDARY_ROUTES: Record<string, string> = {
   settings: '左下角账号区「设置」',
-  person: '「人」列表 / 「往来」列表点进详情',
-  products: '「人」列表页「产品库 / 导入产品」入口或档案页推荐区',
+  person: '「人」列表点进详情（内含「往来」页签）',
+  ledger: '深链接兼容页（往来主入口已收归「人」详情页「往来」页签）',
   admin: '左下角账号区「管理后台」（仅 owner）',
   // 投喂不再占 tab：手机右下悬浮按钮，桌面侧栏顶部主按钮（快捷键 N）
   ingest: '手机右下「投喂」悬浮按钮 / 桌面侧栏顶部「投喂」（快捷键 N）',

@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 
 import { api } from '@/api/client'
 import type { Circle, PersonListItem, PromotionCandidateOut, TagOut } from '@/api/types'
-import { useProductsStore } from '@/stores/products'
 import {
   KButton,
   KEmpty,
@@ -21,7 +20,6 @@ defineProps<{
 }>()
 
 const toast = useToast()
-const productsStore = useProductsStore()
 
 const items = ref<PersonListItem[]>([])
 const tags = ref<TagOut[]>([])
@@ -225,7 +223,6 @@ onMounted(() => {
   void load()
   void loadTags()
   void loadPromotions()
-  void productsStore.refresh()
 })
 
 defineExpose({
@@ -247,19 +244,10 @@ defineExpose({
             核心圈 {{ coreCount }} 位 · 泛客池 {{ poolCount }} 位
           </p>
         </div>
-        <div class="flex items-center gap-1.5">
-          <RouterLink
-            :to="{ name: 'products' }"
-            data-testid="products-entry"
-            class="rounded-[8px] px-2 py-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
-          >
-            {{ productsStore.activeCount > 0 ? `产品库 (${productsStore.activeCount})` : '导入产品' }}
-          </RouterLink>
-          <KButton variant="line" size="sm" @click="openCreate">
-            <KIcon name="plus" :size="15" />
-            <span>新建</span>
-          </KButton>
-        </div>
+        <KButton variant="line" size="sm" @click="openCreate">
+          <KIcon name="plus" :size="15" />
+          <span>新建</span>
+        </KButton>
       </div>
     </header>
 

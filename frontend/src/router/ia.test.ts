@@ -61,8 +61,16 @@ describe('信息架构', () => {
     expect(ORPHAN_ROUTES).toEqual([])
   })
 
-  it('一级菜单不超过 5 项（D-31：手机上一屏放得下）', () => {
+  it('一级菜单不超过 5 项（对话 / 今日 / 人 / 日历 / 产品，往来收归人详情）', () => {
     expect(BUSINESS_NAV.length).toBeLessThanOrEqual(5)
+    expect(BUSINESS_NAV.map((item) => item.name)).toEqual([
+      'assistant',
+      'today',
+      'persons',
+      'calendar',
+      'products',
+    ])
+    expect(BUSINESS_NAV.map((item) => item.name)).not.toContain('ledger')
   })
 
   it('一级菜单里的文案不许重复（同一功能两个名字＝用户找不到）', () => {

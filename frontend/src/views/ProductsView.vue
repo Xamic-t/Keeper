@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 
 import { api } from '@/api/client'
 import type {
@@ -27,7 +27,7 @@ import {
   useToast,
 } from '@/ui'
 
-const router = useRouter()
+const route = useRoute()
 const toast = useToast()
 const confirm = useConfirm()
 const productsStore = useProductsStore()
@@ -350,28 +350,22 @@ async function confirmImport() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  if (typeof route.query.q === 'string' && route.query.q.trim()) {
+    keyword.value = route.query.q.trim()
+  }
+  void load()
+})
 </script>
 
 <template>
   <div class="mx-auto max-w-[820px]">
-    <div class="flex h-11 items-center -ml-2 pt-1 @[900px]/app:pt-6">
-      <button
-        type="button"
-        class="inline-flex items-center gap-0.5 rounded-[8px] px-2 py-1.5 text-[14.5px] text-ink-2 hover:bg-line hover:text-ink"
-        @click="router.push({ name: 'persons' })"
-      >
-        <KIcon name="back" :size="19" />
-        <span>人</span>
-      </button>
-    </div>
-
     <PageHeader
-      title="产品库"
+      title="产品"
       :subtitle="
         productsStore.activeCount > 0
           ? `当前 ${productsStore.activeCount} 件在售/限定商品参与单客推品匹配。`
-          : '空库时全站自动隐藏推品区块，导入或添加商品后生效。'
+          : '空库时客户档案页自动隐藏推品区块，导入或添加商品后生效。'
       "
     >
       <template #action>
