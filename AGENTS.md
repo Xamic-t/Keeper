@@ -2,22 +2,25 @@
 
 Keeper 是面向私域关系维护的 AI Agent 系统：用户只提供原始材料（聊天截图、一句话），系统完成多模态抽取、双层画像、关系状态判断与主动提醒——**人只做两件事：投喂和查看**。技术栈：Python 3.13 + FastAPI + SQLModel + PostgreSQL 17（RLS + pgvector）+ APScheduler；前端 Vue 3 + TypeScript + Vite + Tailwind + 自建组件 + reka-ui + PWA；模型 DeepSeek `deepseek-flash`（主）→ 通义 `qwen-vl-max`（备），助理编排走 `dsh --profile sdk` 常驻子进程。**唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。**
 
-动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/06` / `docs/07` / `docs/10`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1790+ 行）：先看章节标题，再按章节号查。它当前是 v4.0，引用章节号前先核对。
+动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/技术架构/数据库设计.md` / `docs/技术架构/后端接口设计.md` / `docs/技术架构/接口响应规范.md`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1790+ 行）：先看章节标题，再按章节号查。它当前是 v4.0，引用章节号前先核对。
 
 ## 文档优先级
 
 ```
-CONSTITUTION > ARCHITECTURE > docs/06 > docs/07 > docs/10 > docs/05 > docs/02 > docs/01
+CONSTITUTION > ARCHITECTURE > docs/技术架构/数据库设计.md > docs/技术架构/后端接口设计.md > docs/技术架构/接口响应规范.md > docs/技术架构/技术栈与产品形态.md > docs/产品设计/产品基线.md > docs/产品设计/立项说明.md
 ```
+
+> 文档总入口为 `docs/README.md`，采用企业分层中文目录（`产品设计/`、`技术架构/`、`工程治理/`、`运维与交接/`），新增文档不加数字序号前缀。
 
 下层与上层冲突时以下层为准，然后**回头把上层改对**——不许改文档迁就代码。`docs/archive/HANDOFF.md` / `docs/archive/HANDOFF2.md` / `docs/archive/` 内历史文档是**已归档历史文档**，不要按它们的排期和状态开发；其中的六条铁律、9 步、已知的坑、验收命令仍然有效。
 
 ## 仓库布局
 
 ```
-docs/               架构总纲 ARCHITECTURE、宪法 CONSTITUTION、现行分册 + archive/ 归档 + design/ 样张
-specs/              函数级 spec：README 总纲 + 01-auth … 11-today 共 11 个板块
-backend/app/models/     表定义（SQLModel），22 张表 = 21 业务表 + users 白名单
+docs/               总入口 README、宪法 CONSTITUTION、架构总纲 ARCHITECTURE + 4 大中文目录（产品设计/技术架构/工程治理/运维与交接）+ prompts/ + design/ + archive/
+specs/              函数级 spec：README 总纲 + 01-auth … 14-pc-sync 共 14 个板块
+backend/app/models/     表定义（SQLModel），26 张表 = 24 业务表 + users + catalog_chunks
+desktop-sync/       Win + Mac 独立桌面只读同步小助手（Python 托盘 + 本地 3 屏配置页）
 backend/app/api/        路由层，一个业务模块一个文件
 backend/app/services/   业务逻辑，可脱离 HTTP 单测
 backend/app/jobs/       定时任务入口，内部只调 service
@@ -137,7 +140,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 ## 验证与交付标准
 
 - [ ] 只改了任务范围内的文件，没夹带无关重构 / 格式化 / 依赖升级
-- [ ] 动了表结构 → `docs/06` 改了吗？动了接口 → `docs/07` / `docs/10` 改了吗？
+- [ ] 动了表结构 → `docs/技术架构/数据库设计.md` 改了吗？动了接口 → `docs/技术架构/后端接口设计.md` / `docs/技术架构/接口响应规范.md` 改了吗？
 - [ ] `uv run pytest -q` 与 `uv run ruff check .` 全绿
 - [ ] curl 验过状态码、响应格式、日志
 - [ ] **换第二个账号验过 RLS**（跨用户拿不到数据）
@@ -166,7 +169,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 
 ## 待拍板与待操作
 
-`docs/29-待决策清单.md` 是**唯一入口**（详见顶部速查表与未决项）。不要在别处复制清单内容。遇到需要人拍板的事，往 `docs/29` 追加，**不要自己替用户决定**。
+`docs/工程治理/待决策清单.md` 是**唯一入口**（详见顶部速查表与未决项）。不要在别处复制清单内容。遇到需要人拍板的事，往 `docs/工程治理/待决策清单.md` 追加，**不要自己替用户决定**。
 
 ## 界面相关工作
 

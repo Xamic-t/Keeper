@@ -1,4 +1,4 @@
-"""检查 `docs/07` 的端点总表与代码实际路由是否漂移。
+"""检查 `docs/技术架构/后端接口设计.md` 的端点总表与代码实际路由是否漂移。
 
 为什么需要：文档里的接口表是手写的，代码是 FastAPI 自动生成的。两边一旦不同步，
 答辩时"文档说有这么个接口"、"演示时打不通"就会同时发生。人工核对 60+ 个端点不可靠。
@@ -108,11 +108,18 @@ def apply_fix(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="检查 docs/07 端点表与代码路由是否漂移")
+    parser = argparse.ArgumentParser(
+        description="检查 docs/技术架构/后端接口设计.md 端点表与代码路由是否漂移"
+    )
     parser.add_argument(
         "--docs",
-        default=str(pathlib.Path(__file__).resolve().parents[2] / "docs" / "07-后端设计.md"),
-        help="文档路径（默认 ../docs/07-后端设计.md）",
+        default=str(
+            pathlib.Path(__file__).resolve().parents[2]
+            / "docs"
+            / "技术架构"
+            / "后端接口设计.md"
+        ),
+        help="文档路径（默认 ../docs/技术架构/后端接口设计.md）",
     )
     parser.add_argument(
         "--fix",
@@ -156,7 +163,7 @@ def main() -> int:
     print(f"代码端点：{len(code)} 条 · 文档端点：{len(docs)} 条")
 
     if only_code:
-        print(f"\n① 代码有、文档无（{len(only_code)} 条）—— 补 docs/07：")
+        print(f"\n① 代码有、文档无（{len(only_code)} 条）—— 补 docs/技术架构/后端接口设计.md：")
         for method, path in only_code:
             print(f"  {method:6} {code[(method, path)]}")
 
