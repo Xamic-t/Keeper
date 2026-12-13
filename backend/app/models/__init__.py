@@ -15,8 +15,10 @@ from app.models.notification import NotificationChannel
 from app.models.person import Person
 from app.models.person_tag import PersonTag
 from app.models.preference import CatalogChunk, InferredPreference
+from app.models.product import Product
 from app.models.profile_field import ProfileField
 from app.models.relationship import Relationship
+from app.models.sync_device import SyncDevice
 from app.models.temperature import TemperatureSnapshot
 from app.models.todo import Todo
 from app.models.todo_reminder import TodoReminder
@@ -38,9 +40,11 @@ __all__ = [
     "NotificationChannel",
     "Person",
     "PersonTag",
+    "Product",
     "ProfileField",
     "RawInput",
     "Relationship",
+    "SyncDevice",
     "TemperatureSnapshot",
     "Reminder",
     "Tag",

@@ -1,6 +1,7 @@
 """设置与推送通道的业务规则。API 层只取参数、调这里。"""
 
 import ipaddress
+from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
 
@@ -50,28 +51,50 @@ async def list_channels(session: AsyncSession, user_id: int) -> list[Notificatio
     return await notify_service.list_channels(session, user_id)
 
 
-async def load(session: AsyncSession, user_id: int) -> tuple[bool, list[NotificationChannel]]:
-    """返回（是否保留原图, 通道列表）。"""
+async def load(
+    session: AsyncSession, user_id: int
+) -> tuple[bool, Decimal, list[NotificationChannel]]:
+    """返回（是否保留原图, 小额往来阈值, 通道列表）。"""
     user = await session.get(User, user_id)
     if user is None:
         raise AppError(ErrorCode.UNAUTHENTICATED, "请先登录", status_code=401)
     channels = await notify_service.list_channels(session, user_id)
-    return bool(user.keep_original_images), channels
+    threshold = (
+        Decimal(user.small_ledger_threshold)
+        if user.small_ledger_threshold is not None
+        else Decimal("200")
+    )
+    return bool(user.keep_original_images), threshold, channels
 
 
 async def update_keep_images(
-    session: AsyncSession, user_id: int, value: bool | None
-) -> tuple[bool, list[NotificationChannel]]:
-    """改“保留原图”开关；None 表示不改。"""
+    session: AsyncSession,
+    user_id: int,
+    value: bool | None,
+    *,
+    small_ledger_threshold: Decimal | None = None,
+) -> tuple[bool, Decimal, list[NotificationChannel]]:
+    """改用户设置（保留原图开关、小额往来阈值）；None 表示不改。"""
     user = await session.get(User, user_id)
     if user is None:
         raise AppError(ErrorCode.UNAUTHENTICATED, "请先登录", status_code=401)
+    dirty = False
     if value is not None:
         user.keep_original_images = value
+        dirty = True
+    if small_ledger_threshold is not None:
+        user.small_ledger_threshold = small_ledger_threshold
+        dirty = True
+    if dirty:
         session.add(user)
         await session.commit()
     channels = await notify_service.list_channels(session, user_id)
-    return bool(user.keep_original_images), channels
+    threshold = (
+        Decimal(user.small_ledger_threshold)
+        if user.small_ledger_threshold is not None
+        else Decimal("200")
+    )
+    return bool(user.keep_original_images), threshold, channels
 
 
 async def create_channel(

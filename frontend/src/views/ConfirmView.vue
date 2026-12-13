@@ -1,23 +1,44 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
-import { NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage } from 'naive-ui'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { ConfirmationGroup, PersonListItem } from '@/api/types'
-import EmptyState from '@/components/EmptyState.vue'
+import type { Circle, ConfirmationGroup, PersonListItem } from '@/api/types'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import {
+  KButton,
+  KEmpty,
+  KIcon,
+  KSegmented,
+  KSelect,
+  KSpinner,
+  KTextarea,
+  SealMark,
+  Stamp,
+  useToast,
+} from '@/ui'
 
 const route = useRoute()
+const router = useRouter()
+const toast = useToast()
+
 const groups = ref<ConfirmationGroup[]>([])
 const persons = ref<PersonListItem[]>([])
+const circleFilter = ref<'all' | Circle>('all')
+const newPersonCircle = ref<Record<number, Circle>>({})
 const loading = ref(true)
 const busy = ref<number | null>(null)
 const error = ref('')
-const message = useMessage()
 const lightboxOpen = ref(false)
 const lightboxIndex = ref(0)
+
+/** 盖章动画态：itemKey -> 'stamping' | 'collapsing' */
+const animState = ref<Record<string, 'stamping' | 'collapsing'>>({})
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const lightboxImages = computed<LightboxImage[]>(() => {
   const seen = new Map<string, LightboxImage>()
@@ -47,7 +68,6 @@ function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
 }
 
-/** 投喂页的「查看这批抽出了什么」会带 ?raw_input_id=（docs/50 F2）。 */
 const rawInputId = computed(() => {
   const raw = route.query.raw_input_id
   const value = Number(Array.isArray(raw) ? raw[0] : raw)
@@ -57,10 +77,18 @@ const rawInputId = computed(() => {
 async function load() {
   loading.value = true
   try {
+    const query: Record<string, string | number> = {}
+    if (rawInputId.value) query.raw_input_id = rawInputId.value
+    if (circleFilter.value !== 'all') query.circle = circleFilter.value
     groups.value = await api.get<ConfirmationGroup[]>(
       '/confirmations',
-      rawInputId.value ? { raw_input_id: rawInputId.value } : undefined,
+      Object.keys(query).length ? query : undefined,
     )
+    for (const group of groups.value) {
+      if (group.person_id && group.person_status === 'pending' && !newPersonCircle.value[group.person_id]) {
+        newPersonCircle.value[group.person_id] = group.person_circle === 'core' ? 'core' : 'pool'
+      }
+    }
   } catch (err) {
     showError(err, '确认列表没取到，刷新试试')
   } finally {
@@ -68,26 +96,22 @@ async function load() {
   }
 }
 
+const circleFilterOptions = [
+  { value: 'all', label: '全部' },
+  { value: 'core', label: '核心圈' },
+  { value: 'pool', label: '泛客池' },
+]
+
+function onCircleFilterChange(next: string) {
+  circleFilter.value = next === 'core' || next === 'pool' ? next : 'all'
+  void load()
+}
+
 async function loadPersons() {
   const payload = await api.raw<{ data: PersonListItem[] }>('/persons?size=100')
   persons.value = payload.data
 }
 
-/**
- * 处理完一条后只在本地摘掉它，**不重新拉列表**。
- * 重新拉的话后端顺序一变，用户刚点过的那个人就会跳到别处，
- * 视线跟着跑，连着点几条会点错。
- */
-function dropItem(itemId: number) {
-  const next: ConfirmationGroup[] = []
-  for (const group of groups.value) {
-    const items = group.items.filter((item) => item.id !== itemId)
-    if (items.length) next.push({ ...group, items })
-  }
-  groups.value = next
-}
-
-/** D-16 / D-11：事件 / 往来 / 新人各有自己的确认接口 */
 const KIND_ENDPOINTS: Record<string, string> = {
   event: 'events',
   ledger: 'ledger',
@@ -95,20 +119,72 @@ const KIND_ENDPOINTS: Record<string, string> = {
 }
 
 const KIND_LABELS: Record<string, string> = {
-  event: '日程',
+  event: '事件',
   ledger: '往来',
   new_person: '新联系人',
+  unassigned: '未归属',
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+  permanent: '基本',
+  taboo: '禁忌',
+  structure: '结构',
+  preference: '偏好',
+  situation: '近况',
+  mood: '情绪',
 }
 
 const itemKey = (item: { kind: string; id: number }) => `${item.kind}-${item.id}`
 
-function dropTyped(item: { kind: string; id: number }) {
+function canViewProfile(group: ConfirmationGroup): boolean {
+  if (!group.person_id) return false
+  if (group.person_status === 'pending') return false
+  return !group.items.some((item) => item.kind === 'new_person')
+}
+
+function dropItem(target: { kind: string; id: number }, opts?: { markConfirmed?: boolean }) {
   const next: ConfirmationGroup[] = []
   for (const group of groups.value) {
-    const items = group.items.filter((it) => !(it.kind === item.kind && it.id === item.id))
-    if (items.length) next.push({ ...group, items })
+    const items = group.items.filter((item) => !(item.kind === target.kind && item.id === target.id))
+    if (items.length) {
+      const personStatus =
+        opts?.markConfirmed && group.person_id === target.id ? 'confirmed' : group.person_status
+      next.push({ ...group, person_status: personStatus, items })
+    }
   }
   groups.value = next
+}
+
+function dropGroup(personId: number) {
+  groups.value = groups.value.filter((group) => group.person_id !== personId)
+}
+
+/** 盖章并收起：在 prefers-reduced-motion 下直接移除 */
+function runStampAndDrop(key: string, drop: () => void, stamped: boolean) {
+  if (prefersReducedMotion()) {
+    drop()
+    return
+  }
+  if (stamped) {
+    animState.value = { ...animState.value, [key]: 'stamping' }
+    window.setTimeout(() => {
+      animState.value = { ...animState.value, [key]: 'collapsing' }
+    }, 650)
+    window.setTimeout(() => {
+      drop()
+      const next = { ...animState.value }
+      delete next[key]
+      animState.value = next
+    }, 1050)
+  } else {
+    animState.value = { ...animState.value, [key]: 'collapsing' }
+    window.setTimeout(() => {
+      drop()
+      const next = { ...animState.value }
+      delete next[key]
+      animState.value = next
+    }, 320)
+  }
 }
 
 async function confirmTyped(item: { kind: string; id: number }) {
@@ -117,9 +193,17 @@ async function confirmTyped(item: { kind: string; id: number }) {
   busy.value = item.id
   error.value = ''
   try {
-    await api.post(`/confirmations/${path}/${item.id}/confirm`)
-    dropTyped(item)
-    message.success('已确认')
+    const body =
+      item.kind === 'new_person'
+        ? { circle: newPersonCircle.value[item.id] ?? 'pool' }
+        : undefined
+    await api.post(`/confirmations/${path}/${item.id}/confirm`, body)
+    toast.success('已记下')
+    runStampAndDrop(
+      itemKey(item),
+      () => dropItem(item, { markConfirmed: item.kind === 'new_person' }),
+      true,
+    )
   } catch (err) {
     showError(err, '确认失败')
   } finally {
@@ -134,8 +218,12 @@ async function rejectTyped(item: { kind: string; id: number }) {
   error.value = ''
   try {
     await api.post(`/confirmations/${path}/${item.id}/reject`)
-    dropTyped(item)
-    message.success('已驳回')
+    toast.info('已跳过')
+    runStampAndDrop(
+      itemKey(item),
+      () => (item.kind === 'new_person' ? dropGroup(item.id) : dropItem(item)),
+      false,
+    )
   } catch (err) {
     showError(err, '驳回失败')
   } finally {
@@ -143,13 +231,13 @@ async function rejectTyped(item: { kind: string; id: number }) {
   }
 }
 
-async function confirmOne(factId: number) {
-  busy.value = factId
+async function confirmOne(item: ConfirmationGroup['items'][number]) {
+  busy.value = item.id
   error.value = ''
   try {
-    await api.post(`/confirmations/${factId}/confirm`)
-    dropItem(factId)
-    message.success('已确认，进档案了')
+    await api.post(`/confirmations/${item.id}/confirm`)
+    toast.success('已记下，进档案了')
+    runStampAndDrop(itemKey(item), () => dropItem(item), true)
   } catch (err) {
     showError(err, '确认失败')
   } finally {
@@ -157,13 +245,13 @@ async function confirmOne(factId: number) {
   }
 }
 
-async function rejectOne(factId: number) {
-  busy.value = factId
+async function rejectOne(item: ConfirmationGroup['items'][number]) {
+  busy.value = item.id
   error.value = ''
   try {
-    await api.post(`/confirmations/${factId}/reject`)
-    dropItem(factId)
-    message.success('已驳回')
+    await api.post(`/confirmations/${item.id}/reject`)
+    toast.info('已跳过')
+    runStampAndDrop(itemKey(item), () => dropItem(item), false)
   } catch (err) {
     showError(err, '驳回失败')
   } finally {
@@ -171,7 +259,6 @@ async function rejectOne(factId: number) {
   }
 }
 
-/** 后端单次上限 200，这里按 50 分片：一批出问题只影响 50 条，也更好看进度。 */
 const BATCH_CHUNK = 50
 
 async function confirmAll() {
@@ -184,20 +271,17 @@ async function confirmAll() {
       .map((item) => item.id)
     if (!factIds.length) return
 
-    // 以前一次把全部 id 发出去，超过后端上限就整个失败，一条都确认不了
     let done = 0
     for (let start = 0; start < factIds.length; start += BATCH_CHUNK) {
       const slice = factIds.slice(start, start + BATCH_CHUNK)
-      // 每片 50 条逐条提交 + 建索引，30 秒容易不够
       await api.post('/confirmations/batch', { fact_ids: slice }, { timeoutMs: 90_000 })
       done += slice.length
     }
 
-    // 只清掉 fact 卡片，归属待定的那些还得人工指定
     groups.value = groups.value
       .map((group) => ({ ...group, items: group.items.filter((item) => item.kind !== 'fact') }))
       .filter((group) => group.items.length > 0)
-    message.success(`已全部确认 ${done} 条`)
+    toast.success(`记下了 ${done} 条`)
   } catch (err) {
     showError(err, '批量确认失败')
   } finally {
@@ -205,15 +289,12 @@ async function confirmAll() {
   }
 }
 
-// 归属待定：每张卡片记一个选中的 person_id，确认后走 assign 接口
-const pickedPerson = ref<Record<number, number>>({})
-
-// 已归属事实的"改内容/改归属后确认"。后端契约早就有了，这里把它真正接进界面。
+const pickedPerson = ref<Record<number, number | null>>({})
 const editingId = ref<number | null>(null)
 const editForm = ref({ content: '', category: 'preference', personId: 0 })
 
 const CATEGORIES = [
-  { value: 'permanent', label: '永久' },
+  { value: 'permanent', label: '基本' },
   { value: 'taboo', label: '禁忌' },
   { value: 'structure', label: '结构' },
   { value: 'preference', label: '偏好' },
@@ -225,14 +306,6 @@ const personOptions = computed(() =>
   persons.value.map((person) => ({ label: person.nickname, value: person.id })),
 )
 
-/** 编辑表单里 personId 用 0 表示"没选"，桥接成 null 让 NSelect 显示占位文案。 */
-const editPersonId = computed<number | null>({
-  get: () => editForm.value.personId || null,
-  set: (value) => {
-    editForm.value.personId = value ?? 0
-  },
-})
-
 function startEdit(item: ConfirmationGroup['items'][number], personId: number | null) {
   editingId.value = item.id
   editForm.value = {
@@ -243,7 +316,7 @@ function startEdit(item: ConfirmationGroup['items'][number], personId: number | 
   error.value = ''
 }
 
-async function saveEdit(factId: number) {
+async function saveEdit(item: ConfirmationGroup['items'][number]) {
   if (!editForm.value.content.trim()) {
     error.value = '内容不能为空'
     return
@@ -252,17 +325,17 @@ async function saveEdit(factId: number) {
     error.value = '先选归属人'
     return
   }
-  busy.value = factId
+  busy.value = item.id
   error.value = ''
   try {
-    await api.patch(`/confirmations/${factId}`, {
+    await api.patch(`/confirmations/${item.id}`, {
       person_id: editForm.value.personId,
       content: editForm.value.content.trim(),
       category: editForm.value.category,
     })
     editingId.value = null
-    dropItem(factId)
-    message.success('已修改并确认')
+    toast.success('已修改并记下')
+    runStampAndDrop(itemKey(item), () => dropItem(item), true)
   } catch (err) {
     showError(err, '修改失败')
   } finally {
@@ -270,23 +343,19 @@ async function saveEdit(factId: number) {
   }
 }
 
-async function assignOne(rawInputId: number) {
-  const personId = pickedPerson.value[rawInputId]
+async function assignOne(rawId: number) {
+  const personId = pickedPerson.value[rawId]
   if (!personId) {
     error.value = '先选一个人'
     return
   }
-  busy.value = rawInputId
+  busy.value = rawId
   error.value = ''
   try {
-    await api.post(`/raw-inputs/${rawInputId}/assign`, { person_id: personId })
-    delete pickedPerson.value[rawInputId]
-    dropItem(rawInputId)
-    message.success('已指派，正在按这个人重新抽取')
-
-    // 指派会触发后台重新抽取，抽出来的新事实应当出现在这个列表里。
-    // 以前只弹一句话，界面什么都不变，用户以为没生效。抽取是异步的，
-    // 所以过几秒再拉一次（拉早了只能拿到旧结果）。
+    await api.post(`/raw-inputs/${rawId}/assign`, { person_id: personId })
+    delete pickedPerson.value[rawId]
+    dropItem({ kind: 'unassigned', id: rawId })
+    toast.success('已指派，正在按这个人重新抽取')
     window.setTimeout(() => void load(), 3000)
   } catch (err) {
     showError(err, '指派失败')
@@ -295,6 +364,10 @@ async function assignOne(rawInputId: number) {
   }
 }
 
+const totalCount = computed(() =>
+  groups.value.reduce((sum, group) => sum + group.items.length, 0),
+)
+
 const factTotal = computed(() =>
   groups.value.reduce(
     (sum, group) => sum + group.items.filter((item) => item.kind === 'fact').length,
@@ -302,152 +375,292 @@ const factTotal = computed(() =>
   ),
 )
 
+const headerSubtitle = computed(() =>
+  totalCount.value > 0
+    ? `还有 ${totalCount.value} 条。看一眼出处，对就记下。`
+    : '都处理完了。',
+)
+
 onMounted(async () => {
   await load()
-  // 编辑已归属事实时也要选人，和归属待定一样复用这份列表
   await loadPersons().catch(() => undefined)
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl">
-    <PageHeader
-      title="确认"
-      subtitle="AI 抽出来的东西，点一遍才进档案"
-      :action-label="factTotal > 0 ? '全部确认' : ''"
-      @action="confirmAll()"
-    />
+  <div class="mx-auto max-w-[720px]">
+    <!-- 返回今日 -->
+    <div class="flex h-11 items-center -ml-2 pt-1 @[900px]/app:pt-6">
+      <button
+        type="button"
+        class="inline-flex items-center gap-0.5 rounded-[8px] px-2 py-1.5 text-[14.5px] text-ink-2 hover:bg-line hover:text-ink"
+        @click="router.push({ name: 'today' })"
+      >
+        <KIcon name="back" :size="19" />
+        <span>今日</span>
+      </button>
+    </div>
 
-    <NAlert v-if="rawInputId" type="info" class="mb-3 rounded-md px-3 py-2 text-xs text-ink-soft">
-      只显示材料 #{{ rawInputId }} 抽出来的东西。
-      <RouterLink :to="{ name: 'confirm' }" class="text-accent hover:underline">看全部</RouterLink>
-    </NAlert>
+    <PageHeader title="确认" :subtitle="headerSubtitle">
+      <template v-if="factTotal > 0" #action>
+        <KButton
+          variant="line"
+          size="sm"
+          :disabled="busy !== null"
+          @click="confirmAll"
+        >
+          全部记下
+        </KButton>
+      </template>
+    </PageHeader>
 
-    <NAlert v-if="error" type="warning" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
+    <div v-if="!rawInputId" class="mb-4 max-w-[260px]">
+      <KSegmented
+        :model-value="circleFilter"
+        :options="circleFilterOptions"
+        data-testid="confirm-circle-filter"
+        @update:model-value="onCircleFilterChange"
+      />
+    </div>
+
+    <div
+      v-if="rawInputId"
+      class="mb-4 flex items-center justify-between rounded-[10px] bg-bg-2 px-3.5 py-2.5 text-[13px] text-ink-2"
+    >
+      <span>只显示材料 #{{ rawInputId }} 抽出来的东西。</span>
+      <RouterLink :to="{ name: 'confirm' }" class="font-medium text-ink underline underline-offset-4">
+        看全部
+      </RouterLink>
+    </div>
+
+    <div
+      v-if="error"
+      role="alert"
+      class="mb-4 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13.5px] text-ochre"
+    >
       {{ error }}
-    </NAlert>
+    </div>
 
-    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
-      <NSpin size="small" /> 加载中…
+    <div v-if="loading" class="flex items-center gap-2 py-10 text-[14px] text-ink-3">
+      <KSpinner size="sm" />
+      <span>加载中…</span>
     </div>
 
     <template v-else-if="groups.length">
-      <section v-for="group in groups" :key="group.person_id ?? 'unknown'" class="mb-6">
-        <h2 class="mb-2 text-sm font-medium text-ink-soft">
-          {{ group.nickname }}
-          <span class="text-xs">（{{ group.items.length }}）</span>
-        </h2>
+      <section v-for="group in groups" :key="group.person_id ?? 'unknown'" class="mb-4">
+        <div class="flex items-baseline justify-between border-b border-line pt-6 pb-2">
+          <div class="font-serif text-[20px] font-bold text-ink">
+            {{ group.nickname || '没认出是谁' }}
+            <small class="num ml-2 font-sans text-[12.5px] font-medium text-ink-3">
+              {{ group.items.length }} 条
+            </small>
+          </div>
+          <RouterLink
+            v-if="group.person_id && canViewProfile(group)"
+            :to="{ name: 'person', params: { id: group.person_id } }"
+            class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
+          >
+            <span>看档案</span>
+            <KIcon name="chev" :size="13" />
+          </RouterLink>
+        </div>
 
-        <div class="space-y-2">
-          <NCard v-for="item in group.items" :key="itemKey(item)" class="p-4" :content-style="{ padding: 0 }">
-            <div class="mb-1 text-sm">{{ item.content }}</div>
-            <div class="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-              <NTag size="small">
-                {{ KIND_LABELS[item.kind] ?? item.category }}
-              </NTag>
-              <span v-if="item.kind === 'fact'">置信度 {{ (item.confidence * 100).toFixed(0) }}%</span>
+        <div
+          v-for="item in group.items"
+          :key="itemKey(item)"
+          class="relative overflow-hidden border-b border-line transition-all duration-350"
+          :class="
+            animState[itemKey(item)] === 'collapsing'
+              ? 'max-h-0 border-b-0 py-0 opacity-0'
+              : 'max-h-[460px] py-4 opacity-100'
+          "
+        >
+          <div class="num flex items-center gap-2 text-[12px] font-medium text-ink-3">
+            <span>{{ KIND_LABELS[item.kind] ?? CATEGORY_LABELS[item.category] ?? item.category }}</span>
+            <span
+              v-if="item.kind === 'fact'"
+              :class="item.confidence < 0.7 ? 'font-semibold text-ochre' : ''"
+            >
+              置信 {{ item.confidence.toFixed(2) }}{{ item.confidence < 0.7 ? ' · 请留意' : '' }}
+            </span>
+          </div>
+
+          <div class="mt-1.5 font-serif text-[17px] leading-[1.65] text-ink">
+            {{ item.content }}
+          </div>
+
+          <div v-if="item.evidence || item.thumb_url" class="mt-2.5 flex items-center gap-2.5 text-[12.5px] text-ink-3">
+            <button
+              v-if="item.thumb_url"
+              type="button"
+              class="h-[38px] w-[38px] shrink-0 overflow-hidden rounded-[7px] border border-line bg-bg-2"
+              aria-label="看原图"
+              @click="openLightbox(item.thumb_url)"
+            >
+              <img :src="item.thumb_url" alt="" class="h-full w-full object-cover" />
+            </button>
+            <span v-if="item.evidence" class="min-w-0 flex-1 leading-relaxed">
+              出处：{{ item.evidence }}
+            </span>
+            <button
+              v-if="item.thumb_url"
+              type="button"
+              class="shrink-0 text-[12.5px] text-ink-2 hover:text-ink hover:underline"
+              @click="openLightbox(item.thumb_url)"
+            >
+              看原图
+            </button>
+          </div>
+
+          <!-- 归属待定 -->
+          <div v-if="item.kind === 'unassigned'" class="mt-3.5 flex gap-2">
+            <div class="min-w-0 flex-1">
+              <KSelect
+                :model-value="pickedPerson[item.id] ?? null"
+                :options="personOptions"
+                placeholder="归给谁…"
+                :disabled="busy !== null"
+                @update:model-value="(v) => { pickedPerson[item.id] = typeof v === 'number' ? v : null }"
+              />
+            </div>
+            <KButton
+              variant="primary"
+              :disabled="busy !== null || !pickedPerson[item.id]"
+              @click="assignOne(item.id)"
+            >
+              指派
+            </KButton>
+          </div>
+
+          <!-- 事件 / 往来 / 新联系人 -->
+          <div
+            v-else-if="KIND_ENDPOINTS[item.kind]"
+            class="mt-3.5 flex flex-wrap items-center gap-2 @[900px]/app:justify-end"
+          >
+            <div v-if="item.kind === 'new_person'" class="mr-auto flex items-center gap-1.5 text-[12.5px] text-ink-2">
+              <span>落入</span>
               <button
-                v-if="item.thumb_url"
                 type="button"
-                class="text-accent hover:underline"
-                @click="openLightbox(item.thumb_url)"
+                class="rounded-[6px] border px-2 py-1 text-[12px]"
+                :class="(newPersonCircle[item.id] ?? 'pool') === 'pool' ? 'border-ink bg-ink text-bg' : 'border-line text-ink-2'"
+                @click="newPersonCircle[item.id] = 'pool'"
               >
-                看原图
+                泛客池
+              </button>
+              <button
+                type="button"
+                class="rounded-[6px] border px-2 py-1 text-[12px]"
+                :class="newPersonCircle[item.id] === 'core' ? 'border-ink bg-ink text-bg' : 'border-line text-ink-2'"
+                @click="newPersonCircle[item.id] = 'core'"
+              >
+                核心圈
               </button>
             </div>
-            <blockquote
-              v-if="item.evidence"
-              class="mb-3 border-l-2 border-border-strong pl-3 text-xs text-ink-soft"
+            <KButton
+              variant="text"
+              size="sm"
+              class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="rejectTyped(item)"
             >
-              {{ item.evidence }}
-            </blockquote>
+              <KIcon name="x" :size="15" />
+              <span>不记</span>
+            </KButton>
+            <KButton
+              variant="seal"
+              size="sm"
+              class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="confirmTyped(item)"
+            >
+              <KIcon name="check" :size="15" :stroke-width="2.2" />
+              <span>记下</span>
+            </KButton>
+          </div>
 
-            <!-- 归属待定：选人 → 指派，走 /raw-inputs/{id}/assign -->
-            <div v-if="item.kind === 'unassigned'" class="flex gap-2">
-              <NSelect
-                v-model:value="pickedPerson[item.id]"
+          <!-- 就地编辑 -->
+          <div v-else-if="editingId === item.id" class="mt-3.5 space-y-2.5">
+            <KTextarea v-model="editForm.content" :rows="3" maxlength="2000" />
+            <div class="grid grid-cols-2 gap-2">
+              <KSelect
+                :model-value="editForm.personId || null"
                 :options="personOptions"
-                placeholder="选一个人…"
-                class="min-w-0 flex-1"
-                :disabled="busy !== null"
+                placeholder="归属给谁…"
+                @update:model-value="(v) => { editForm.personId = typeof v === 'number' ? v : 0 }"
               />
-              <NButton
-                type="primary"
-                class="shrink-0"
-                :disabled="busy !== null || !pickedPerson[item.id]"
-                @click="assignOne(item.id)"
-              >
-                指派
-              </NButton>
-            </div>
-
-            <!-- 事件 / 往来 / 新人：走各自的确认接口（D-16 / D-11） -->
-            <div v-else-if="KIND_ENDPOINTS[item.kind]" class="flex gap-2">
-              <NButton
-                type="primary"
-                size="small"
-                :disabled="busy !== null"
-                @click="confirmTyped(item)"
-              >
-                确认
-              </NButton>
-              <NButton
-                size="small"
-                quaternary
-                :disabled="busy !== null"
-                @click="rejectTyped(item)"
-              >
-                驳回
-              </NButton>
-            </div>
-
-            <!-- 已归属事实：确认 / 驳回 / 改正后确认 -->
-            <div v-else-if="editingId === item.id" class="space-y-2">
-              <NInput
-                v-model:value="editForm.content"
-                type="textarea"
-                :autosize="{ minRows: 3, maxRows: 6 }"
-                maxlength="2000"
-                class="w-full"
+              <KSelect
+                :model-value="editForm.category"
+                :options="CATEGORIES"
+                @update:model-value="(v) => { editForm.category = String(v ?? 'preference') }"
               />
-              <div class="flex gap-2">
-                <NSelect
-                  v-model:value="editPersonId"
-                  :options="personOptions"
-                  placeholder="归属给谁…"
-                  class="min-w-0 flex-1"
-                />
-                <NSelect
-                  v-model:value="editForm.category"
-                  :options="CATEGORIES"
-                  class="min-w-0 flex-1"
-                />
-              </div>
-              <div class="flex gap-2">
-                <NButton type="primary" :disabled="busy !== null" @click="saveEdit(item.id)">
-                  保存并确认
-                </NButton>
-                <NButton secondary :disabled="busy !== null" @click="editingId = null">取消</NButton>
-              </div>
             </div>
+            <div class="flex justify-end gap-2">
+              <KButton variant="line" size="sm" :disabled="busy !== null" @click="editingId = null">
+                取消
+              </KButton>
+              <KButton variant="seal" size="sm" :disabled="busy !== null" @click="saveEdit(item)">
+                保存并记下
+              </KButton>
+            </div>
+          </div>
 
-            <div v-else class="flex gap-2">
-              <NButton type="primary" :disabled="busy !== null" @click="confirmOne(item.id)">
-                确认
-              </NButton>
-              <NButton secondary :disabled="busy !== null" @click="rejectOne(item.id)">
-                驳回
-              </NButton>
-              <NButton secondary :disabled="busy !== null" @click="startEdit(item, group.person_id)">
-                改
-              </NButton>
-            </div>
-          </NCard>
+          <!-- 事实：不记 / 改 / 记下 -->
+          <div v-else class="mt-3.5 flex gap-2 @[900px]/app:justify-end">
+            <KButton
+              variant="text"
+              size="sm"
+              class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="rejectOne(item)"
+            >
+              <KIcon name="x" :size="15" />
+              <span>不记</span>
+            </KButton>
+            <KButton
+              variant="line"
+              size="sm"
+              class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="startEdit(item, group.person_id)"
+            >
+              <KIcon name="edit" :size="14" />
+              <span>改</span>
+            </KButton>
+            <KButton
+              variant="seal"
+              size="sm"
+              class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="confirmOne(item)"
+            >
+              <KIcon name="check" :size="15" :stroke-width="2.2" />
+              <span>记下</span>
+            </KButton>
+          </div>
+
+          <!-- 盖章动画 -->
+          <div
+            v-if="animState[itemKey(item)] === 'stamping'"
+            class="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2"
+          >
+            <Stamp text="已记" />
+          </div>
         </div>
       </section>
     </template>
 
-    <EmptyState v-else title="没有待确认的东西" hint="投喂截图后，AI 抽到的事实会出现在这里" />
+    <KEmpty
+      v-else
+      title="今天的新记录都盖过章了。"
+      description="投喂截图或记一句话后，AI 抽到的事实会出现在这里。"
+      class="py-16"
+    >
+      <template #icon>
+        <div class="mb-4 flex justify-center">
+          <SealMark text="毕" size="lg" />
+        </div>
+      </template>
+    </KEmpty>
 
     <ImageLightbox
       v-model:show="lightboxOpen"

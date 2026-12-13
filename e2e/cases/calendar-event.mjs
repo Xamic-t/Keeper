@@ -1,11 +1,10 @@
 // 日历上自己建的事件：能建、能删。
 // 以前只能看，建错了没有任何办法撤掉。
 //
-// Naive UI 迁移后（docs/44 第六节 / ARCHITECTURE §8.1）：
+// v4.0 自建组件层 + reka-ui（ARCHITECTURE §8.1）：
 //  · FullCalendar 内部 DOM（.fc-daygrid / .fc-event / td[data-date]）是红线，原样保留
 //  · 按钮 / 输入不再用手写 class 定位，改 getByRole + data-testid
-//  · 原生 confirm() 已换成 useDialog().warning()，page.on('dialog') 不再触发，
-//    必须等 .n-dialog 出来后点「确认」按钮
+//  · 确认弹窗走 KConfirmHost（暴露 role="dialog"），先等 dialog 出来再点「确认」按钮
 
 import { expect } from '../lib/harness.mjs'
 
@@ -39,8 +38,8 @@ export async function run({ page, config, shot }) {
   await shot('sheet')
   await deleteButton.click()
 
-  // 组件库确认弹窗：先等 .n-dialog 出现，再点「确认」（positiveText）
-  const confirmDialog = page.locator('.n-dialog')
+  // 确认弹窗：先等包含「确认」按钮的 dialog 出现，再点「确认」
+  const confirmDialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: '确认' }) })
   await confirmDialog.waitFor({ state: 'visible', timeout: 5000 })
   await confirmDialog.getByRole('button', { name: '确认' }).click()
   await page.waitForTimeout(2000)

@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Keeper 是面向私域关系维护的 AI Agent 系统：用户只提供原始材料（聊天截图、一句话），系统完成多模态抽取、双层画像、关系状态判断与主动提醒——**人只做两件事：投喂和查看**。技术栈：Python 3.13 + FastAPI + SQLModel + PostgreSQL 17（RLS + pgvector）+ APScheduler；前端 Vue 3 + TypeScript + Vite + Tailwind + Naive UI + PWA；模型 DeepSeek `deepseek-flash`（主）→ 通义 `qwen-vl-max`（备），助理编排走 `dsh --profile sdk` 常驻子进程。**唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。**
+Keeper 是面向私域关系维护的 AI Agent 系统：用户只提供原始材料（聊天截图、一句话），系统完成多模态抽取、双层画像、关系状态判断与主动提醒——**人只做两件事：投喂和查看**。技术栈：Python 3.13 + FastAPI + SQLModel + PostgreSQL 17（RLS + pgvector）+ APScheduler；前端 Vue 3 + TypeScript + Vite + Tailwind + 自建组件 + reka-ui + PWA；模型 DeepSeek `deepseek-flash`（主）→ 通义 `qwen-vl-max`（备），助理编排走 `dsh --profile sdk` 常驻子进程。**唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。**
 
-动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/06` / `docs/07` / `docs/10`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1790+ 行）：先看章节标题，再按章节号查。它当前是 v3.9，引用章节号前先核对。
+动手前的阅读顺序，不要跳：`docs/CONSTITUTION.md` → `docs/ARCHITECTURE.md` §11 / §16 / §19.6 → 对应分册（`docs/06` / `docs/07` / `docs/10`）→ 对应 `specs/NN-xxx.md`。**不要通读 ARCHITECTURE**（1790+ 行）：先看章节标题，再按章节号查。它当前是 v4.0，引用章节号前先核对。
 
 ## 文档优先级
 
@@ -180,4 +180,4 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 pus
 
 ## 编辑本文件
 
-`AGENTS.md` 是真身，`CLAUDE.md` 只是指向它的六个字。规则变化时改这里，每条保持自包含并带出处章节号，细节链接到权威文档，不要把 `ARCHITECTURE` / `docs/06` / `docs/07` 的内容抄进来。ARCHITECTURE 的版本会变（当前 v3.9），引用章节号前先核对。
+`AGENTS.md` 是真身，`CLAUDE.md` 只是指向它的六个字。规则变化时改这里，每条保持自包含并带出处章节号，细节链接到权威文档，不要把 `ARCHITECTURE` / `docs/06` / `docs/07` 的内容抄进来。ARCHITECTURE 的版本会变（当前 v4.0），引用章节号前先核对。

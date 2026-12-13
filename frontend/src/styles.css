@@ -1,31 +1,88 @@
-/* Keeper 设计基调（对齐 docs/design/style-preview-v5-dual.html）
-   暖米底 + 陶土橙强调色，圆角柔和，正文用系统字体。 */
+/* Keeper 设计系统 v6「档案」（对齐 docs/design/redesign-preview-v6.html）
+   令牌只在 @theme 与下方夜间覆盖一处定义（ARCHITECTURE v4.0 §7.6.2）。 */
 
 @import 'tailwindcss';
 
 @theme {
-  --color-bg: #faf7f2;
-  --color-bg-alt: #f5f0e8;
-  --color-surface: #ffffff;
-  --color-border: #eae2d6;
-  --color-border-strong: #dcd2c2;
-  --color-ink: #2b2622;
-  --color-ink-soft: #6f675e;
-  --color-accent: #d9694a;
-  --color-accent-soft: #fbeae4;
-  --color-accent-deep: #b9502f;
-  --color-success: #5b8c6e;
-  --color-success-soft: #e8f1ea;
-  --color-warn: #c08a2e;
-  --color-warn-soft: #fbf0dd;
-  --color-danger: #c0392b;
-  --color-danger-soft: #fbe9e7;
-
-  --radius-card: 14px;
+  /* 纸（默认日间） */
+  --color-bg: #F6F4EF;
+  --color-bg-2: #EEEBE4;
+  --color-surface: #FFFFFF;
+  --color-ink: #1D1915;
+  --color-ink-2: #5B544C;
+  --color-ink-3: #958C81;
+  --color-line: rgb(29 25 21 / 0.085);
+  --color-line-2: rgb(29 25 21 / 0.17);
+  --color-seal: #B3322A;
+  --color-seal-soft: rgb(179 50 42 / 0.075);
+  --color-moss: #4D7457;
+  --color-ochre: #94701F;
+  --color-ochre-soft: rgb(148 112 31 / 0.10);
 
   --font-sans:
-    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
-    sans-serif;
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --font-serif:
+    'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'Source Han Serif CN', 'STSong', serif;
+  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --ease-keeper: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root {
+  --shadow-keeper: 0 1px 2px rgb(29 25 21 / 0.04), 0 10px 32px rgb(29 25 21 / 0.10);
+  --scrim-keeper: rgb(24 20 16 / 0.30);
+  --color-seg-bg: var(--color-bg-2);
+  --color-tag-bg: var(--color-bg-2);
+  --color-bubble-u: var(--color-bg-2);
+  color-scheme: light;
+}
+
+/* 夜（暖黑底，给凌晨关灯时用） */
+:root[data-theme='night'] {
+  --color-bg: #131210;
+  --color-bg-2: #1B1916;
+  --color-surface: #1E1C19;
+  --color-ink: #ECE6DB;
+  --color-ink-2: #A39A8E;
+  --color-ink-3: #6E675E;
+  --color-line: rgb(236 230 219 / 0.075);
+  --color-line-2: rgb(236 230 219 / 0.15);
+  --color-seal: #E0604F;
+  --color-seal-soft: rgb(224 96 79 / 0.13);
+  --color-moss: #86AD90;
+  --color-ochre: #C9A257;
+  --color-ochre-soft: rgb(201 162 87 / 0.12);
+  --shadow-keeper: 0 1px 2px rgb(0 0 0 / 0.40), 0 16px 40px rgb(0 0 0 / 0.50);
+  --scrim-keeper: rgb(0 0 0 / 0.55);
+  --color-seg-bg: #0E0D0B;
+  --color-tag-bg: #23201C;
+  --color-bubble-u: #25221E;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='paper']) {
+    --color-bg: #131210;
+    --color-bg-2: #1B1916;
+    --color-surface: #1E1C19;
+    --color-ink: #ECE6DB;
+    --color-ink-2: #A39A8E;
+    --color-ink-3: #6E675E;
+    --color-line: rgb(236 230 219 / 0.075);
+    --color-line-2: rgb(236 230 219 / 0.15);
+    --color-seal: #E0604F;
+    --color-seal-soft: rgb(224 96 79 / 0.13);
+    --color-moss: #86AD90;
+    --color-ochre: #C9A257;
+    --color-ochre-soft: rgb(201 162 87 / 0.12);
+    --shadow-keeper: 0 1px 2px rgb(0 0 0 / 0.40), 0 16px 40px rgb(0 0 0 / 0.50);
+    --scrim-keeper: rgb(0 0 0 / 0.55);
+    --color-seg-bg: #0E0D0B;
+    --color-tag-bg: #23201C;
+    --color-bubble-u: #25221E;
+    color-scheme: dark;
+  }
 }
 
 @layer base {
@@ -41,13 +98,21 @@
     color: var(--color-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
     font-size: 15px;
     line-height: 1.6;
+    letter-spacing: 0.005em;
+    transition: background-color 0.3s var(--ease-keeper), color 0.3s var(--ease-keeper);
   }
 
   button {
     font: inherit;
+    color: inherit;
     cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
   }
 
   input,
@@ -56,80 +121,185 @@
     font: inherit;
     color: inherit;
   }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+}
+
+/* 通用排版工具 */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* 动效 */
+@keyframes k-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes k-stamp {
+  0% {
+    transform: scale(1.9) rotate(-14deg);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(0.92) rotate(-7deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(-7deg);
+    opacity: 1;
+  }
+}
+
+@keyframes k-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.k-fade-in {
+  animation: k-fade-in 0.32s var(--ease-keeper) both;
+}
+
+.k-stamp-anim {
+  animation: k-stamp 0.42s var(--ease-keeper) both;
+}
+
+.k-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  background: var(--color-ink);
+  vertical-align: -2px;
+  margin-left: 2px;
+  animation: k-blink 1s steps(2) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ===== FullCalendar v6 =====
    v6 的样式由 JS 在运行时自动注入，不需要 import 任何 css。
-   染色只改变量（--fc-*）；不要用 @apply / !important 去压 .fc-* 的 class，
-   层叠越改越脏，而且 v6 内部 class 名不承诺稳定。 */
+   染色只改变量（--fc-*）；不要用 @apply / !important 去压 .fc-* 的 class（ARCHITECTURE §7.6.1）。 */
 .fc {
-  --fc-border-color: var(--color-border);
-  --fc-page-bg-color: var(--color-surface);
-  --fc-neutral-bg-color: var(--color-bg-alt);
-  --fc-today-bg-color: var(--color-accent-soft);
-  --fc-event-bg-color: var(--color-accent);
-  --fc-event-border-color: var(--color-accent);
-  --fc-event-text-color: #fff;
-  --fc-button-bg-color: var(--color-accent);
-  --fc-button-border-color: var(--color-accent);
-  --fc-button-text-color: #fff;
-  --fc-button-hover-bg-color: var(--color-accent-deep);
-  --fc-button-hover-border-color: var(--color-accent-deep);
-  --fc-button-active-bg-color: var(--color-accent-deep);
-  --fc-button-active-border-color: var(--color-accent-deep);
+  --fc-border-color: var(--color-line);
+  --fc-page-bg-color: var(--color-bg);
+  --fc-neutral-bg-color: var(--color-bg-2);
+  --fc-today-bg-color: var(--color-seal-soft);
+  --fc-event-bg-color: var(--color-bg-2);
+  --fc-event-border-color: var(--color-line-2);
+  --fc-event-text-color: var(--color-ink);
+  --fc-button-bg-color: var(--color-bg);
+  --fc-button-border-color: var(--color-line-2);
+  --fc-button-text-color: var(--color-ink-2);
+  --fc-button-hover-bg-color: var(--color-bg-2);
+  --fc-button-hover-border-color: var(--color-line-2);
+  --fc-button-active-bg-color: var(--color-ink);
+  --fc-button-active-border-color: var(--color-ink);
   --fc-small-font-size: 12px;
+  --fc-list-event-hover-bg-color: var(--color-bg-2);
 
-  /* 侧栏是 fixed，给日历自己的层叠上下文，避免弹层被压住 */
   isolation: isolate;
   font-size: 13px;
 }
 
-/* 落在日历外层的月网格在手机上偏挤，这里只调根节点间距，不碰内部 class */
 .fc .fc-toolbar {
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .fc .fc-toolbar-title {
-  font-size: 15px;
-  font-weight: 600;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
-/* 网格里的小胶囊。这个节点是 eventContent 插槽渲染出来的，
-   属于我们自己的 DOM，所以可以正常用 class（FullCalendar 内部的零件不行）。 */
+/* 网格里的小胶囊（eventContent 插槽自绘 DOM） */
 .cal-pill {
   display: block;
   max-width: 100%;
   overflow: hidden;
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0.5px 6px;
-  font-size: 12px;
-  line-height: 1.55;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
   white-space: nowrap;
   text-overflow: ellipsis;
   cursor: pointer;
 }
 
-/* 事件：实心。待办：描边（底色淡、字和边同色）。 */
 .cal-pill-solid {
-  font-weight: 500;
+  font-weight: 550;
 }
 
-/* 手机上一格放不下字，只用一个小圆点表示"这天有东西"。 */
+.cal-pill-ink {
+  background-color: var(--color-tag-bg);
+  color: var(--color-ink-2);
+  border-color: var(--color-line);
+}
+
+.cal-pill-seal {
+  background-color: var(--color-seal-soft);
+  color: var(--color-seal);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.cal-pill-todo {
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  border-color: var(--color-line-2);
+}
+
+.cal-pill-todo-seal {
+  background-color: var(--color-seal-soft);
+  color: var(--color-seal);
+  border-color: var(--color-seal);
+}
+
 .cal-dot {
   display: block;
-  width: 9px;
-  height: 9px;
+  width: 6px;
+  height: 6px;
   margin: 2px 0 0 3px;
   border-radius: 999px;
 }
 
-/* ---- 助理回答的 Markdown（docs/50 A2）------------------------------------
-   内容是 v-html 注入的，不在组件 scoped 作用域内，所以样式必须放全局。
-   只覆盖"说话要用的几种语法"，不做完整排版系统。 */
+/* ---- 助理回答的 Markdown（唯一 v-html 出口：lib/markdown.ts） ---- */
 .chat-markdown {
+  font-size: 15.5px;
+  line-height: 1.8;
   overflow-wrap: anywhere;
+  color: var(--color-ink);
 }
 
 .chat-markdown > :first-child {
@@ -141,33 +311,56 @@
 }
 
 .chat-markdown p {
-  margin: 0.4rem 0;
+  margin: 0 0 10px;
 }
 
 .chat-markdown strong {
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .chat-markdown em {
   font-style: italic;
 }
 
-.chat-markdown ul,
-.chat-markdown ol {
-  margin: 0.4rem 0 0.4rem 1.15rem;
-  padding: 0;
-}
-
 .chat-markdown ul {
+  margin: 4px 0 12px 1.2rem;
+  padding: 0;
   list-style: disc;
 }
 
-.chat-markdown ol {
-  list-style: decimal;
+.chat-markdown ul li {
+  margin: 4px 0;
 }
 
-.chat-markdown li {
-  margin: 0.15rem 0;
+.chat-markdown ol {
+  margin: 4px 0 12px;
+  padding-left: 0;
+  list-style: none;
+  counter-reset: k-ol;
+}
+
+.chat-markdown ol li {
+  counter-increment: k-ol;
+  position: relative;
+  padding-left: 26px;
+  margin: 6px 0;
+}
+
+.chat-markdown ol li::before {
+  content: counter(k-ol);
+  position: absolute;
+  left: 0;
+  top: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-tag-bg);
+  font-size: 11px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  color: var(--color-ink-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .chat-markdown li > p {
@@ -178,39 +371,40 @@
 .chat-markdown h2,
 .chat-markdown h3,
 .chat-markdown h4 {
-  margin: 0.7rem 0 0.35rem;
-  font-weight: 600;
+  margin: 0.9rem 0 0.4rem;
+  font-family: var(--font-serif);
+  font-weight: 700;
   line-height: 1.4;
 }
 
 .chat-markdown h1 {
-  font-size: 1.06rem;
+  font-size: 1.12rem;
 }
 
 .chat-markdown h2 {
-  font-size: 1rem;
+  font-size: 1.05rem;
 }
 
 .chat-markdown h3,
 .chat-markdown h4 {
-  font-size: 0.95rem;
+  font-size: 0.98rem;
 }
 
 .chat-markdown code {
   border-radius: 4px;
-  background: var(--color-bg-alt);
-  padding: 0.1em 0.32em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.88em;
+  background: var(--color-tag-bg);
+  padding: 0.1em 0.35em;
+  font-family: var(--font-mono);
+  font-size: 0.87em;
 }
 
 .chat-markdown pre {
-  margin: 0.5rem 0;
+  margin: 0.6rem 0;
   overflow-x: auto;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-bg-alt);
-  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-bg-2);
+  padding: 0.65rem 0.85rem;
 }
 
 .chat-markdown pre code {
@@ -220,42 +414,80 @@
 }
 
 .chat-markdown blockquote {
-  margin: 0.5rem 0;
-  border-left: 2px solid var(--color-border-strong);
-  padding-left: 0.7rem;
-  color: var(--color-ink-soft);
+  margin: 8px 0 12px;
+  padding: 12px 58px 12px 16px;
+  border-left: 2px solid var(--color-ink);
+  background: var(--color-surface);
+  border-radius: 0 10px 10px 0;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  line-height: 1.85;
+  position: relative;
+  box-shadow: 0 0 0 1px var(--color-line);
+  color: var(--color-ink);
+}
+
+.chat-markdown blockquote p:last-of-type {
+  margin-bottom: 0;
+}
+
+.chat-markdown blockquote .copy-quote-btn {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-ink-3);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: 0;
+  line-height: 1.4;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.chat-markdown blockquote .copy-quote-btn:hover {
+  background: var(--color-line);
+  color: var(--color-ink);
 }
 
 .chat-markdown table {
   display: block;
   max-width: 100%;
   overflow-x: auto;
-  margin: 0.5rem 0;
+  margin: 0.6rem 0;
   border-collapse: collapse;
   font-size: 0.92em;
 }
 
 .chat-markdown th,
 .chat-markdown td {
-  border: 1px solid var(--color-border);
-  padding: 0.28rem 0.55rem;
+  border: 1px solid var(--color-line);
+  padding: 0.35rem 0.65rem;
   text-align: left;
   vertical-align: top;
 }
 
 .chat-markdown th {
-  background: var(--color-bg-alt);
+  background: var(--color-bg-2);
   font-weight: 600;
 }
 
 .chat-markdown a {
-  color: var(--color-accent);
+  color: var(--color-ink);
+  font-weight: 550;
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: var(--color-line-2);
+  text-underline-offset: 3px;
+}
+
+.chat-markdown a:hover {
+  text-decoration-color: var(--color-ink);
 }
 
 .chat-markdown hr {
-  margin: 0.75rem 0;
+  margin: 0.9rem 0;
   border: 0;
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--color-line);
 }

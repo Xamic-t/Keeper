@@ -30,11 +30,12 @@ from app.models.person_tag import PersonTag
 from app.models.relationship import Relationship
 from app.models.todo import Todo
 from app.services import notify, profile
+from app.services import preference_inference as pref_service
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 _BUSY_KEYWORDS = ("忙", "出差", "住院", "生病", "加班", "备考", "赶项目", "开会", "手术")
 _RECENT_SITUATION_DAYS = 60
@@ -50,6 +51,8 @@ LEVELS: dict[str, tuple[int, ...]] = {
 LEVEL_NAMES = {7: "d7", 3: "d3", 0: "d0"}
 # 扫描窗口：未来 7 天
 SCAN_DAYS = 7
+# Batch M1（docs/67 §3.2）：泛客池仅放行确定性事务提醒（结款到期与手动事件），不触发主动维护/生日
+POOL_ALLOWED_EVENT_TYPES = {"payment_due", "custom"}
 
 
 @dataclass(slots=True)
@@ -203,6 +206,7 @@ def _render_prompt(
     ledger: list[Ledger],
     tags: list[Tag],
     person_tags: list[PersonTag] | None = None,
+    matched_products: list[dict[str, Any]] | None = None,
 ) -> str:
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_reminder.md"
     try:
@@ -234,6 +238,7 @@ def _render_prompt(
             [{"key": tag.key, "value": tag.value} for tag in tags],
             ensure_ascii=False,
         ),
+        "track_a_products": json.dumps(matched_products or [], ensure_ascii=False),
         "track_b_habits": json.dumps(behavior_habits, ensure_ascii=False),
         "track_b_timing": json.dumps(timing_constraints, ensure_ascii=False),
         "track_b_taboos": json.dumps(taboos, ensure_ascii=False),
@@ -275,6 +280,19 @@ async def generate_content(
     if person is None:
         return _degraded_payload(event, days_left)
     person_tags = await _load_person_tags(session, person_id)
+    matched_products: list[dict[str, Any]] = []
+    if relationship is None or relationship.circle == "core":
+        active_recs = await pref_service.list_active_preferences(session, person_id)
+        matched_products = [
+            {
+                "name": rec.label,
+                "price_label": rec.price_label,
+                "is_seasonal": rec.is_seasonal,
+                "reason": rec.reason,
+            }
+            for rec in active_recs
+            if rec.kind == "product"
+        ][:2]
 
     prompt = _render_prompt(
         level=level,
@@ -286,6 +304,7 @@ async def generate_content(
         ledger=ledger,
         tags=tags,
         person_tags=person_tags,
+        matched_products=matched_products,
     )
 
     try:
@@ -357,6 +376,17 @@ async def scan_due_events(session: AsyncSession, today: date) -> list[ReminderDr
         Event.status == "confirmed",
     )
     events = list((await session.execute(stmt)).scalars().all())
+    person_ids = {event.person_id for event in events if event.person_id is not None}
+    circles_by_person: dict[int, str] = {}
+    if person_ids:
+        circle_rows = (
+            await session.execute(
+                select(Relationship.person_id, Relationship.circle).where(
+                    Relationship.person_id.in_(person_ids)
+                )
+            )
+        ).all()
+        circles_by_person = {pid: circle for pid, circle in circle_rows}
 
     drafts: list[ReminderDraft] = []
     for event in events:
@@ -364,6 +394,12 @@ async def scan_due_events(session: AsyncSession, today: date) -> list[ReminderDr
         if not _hits(event.type, days_left):
             continue
         if event.type in {"birthday", "payment_due", "custom"} and event.person_id is None:
+            continue
+        if (
+            event.person_id is not None
+            and circles_by_person.get(event.person_id) == "pool"
+            and event.type not in POOL_ALLOWED_EVENT_TYPES
+        ):
             continue
 
         level = _level_name(days_left)

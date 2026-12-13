@@ -20,6 +20,14 @@ class RawInput(SQLModel, table=True):
             "status IN ('pending', 'processing', 'done', 'failed', 'ignored')",
             name="ck_raw_status",
         ),
+        CheckConstraint(
+            "denoise_status IN ('none', 'skipped_noise', 'extracted_empty', 'extracted')",
+            name="ck_raw_denoise_status",
+        ),
+        CheckConstraint(
+            "source_channel IN ('web', 'pc_sync')",
+            name="ck_raw_source_channel",
+        ),
         Index("ix_raw_user_status", "user_id", "status"),
         Index("ix_raw_user_person", "user_id", "person_id"),
         Index(
@@ -28,6 +36,13 @@ class RawInput(SQLModel, table=True):
             "file_hash",
             unique=True,
             postgresql_where=text("file_hash IS NOT NULL"),
+        ),
+        Index(
+            "uq_raw_user_sync_fp",
+            "user_id",
+            "sync_fingerprint",
+            unique=True,
+            postgresql_where=text("sync_fingerprint IS NOT NULL"),
         ),
     )
 
@@ -47,6 +62,19 @@ class RawInput(SQLModel, table=True):
         max_length=20,
         nullable=False,
         sa_column_kwargs={"server_default": "pending"},
+    )
+    denoise_status: str = Field(
+        default="none",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'none'")},
+    )
+    sync_fingerprint: str | None = Field(default=None, max_length=64)
+    source_channel: str = Field(
+        default="web",
+        max_length=20,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'web'")},
     )
     error_msg: str | None = Field(default=None, max_length=500)
     file_deleted_at: datetime | None = Field(

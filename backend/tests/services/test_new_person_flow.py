@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.models.fact import Fact
+from app.models.input import RawInput
 from app.models.person import Person
 from app.services import confirm as confirm_service
 from app.services import extract as extract_service
@@ -247,3 +248,68 @@ async def test_captured_by_is_recorded_for_extracted_facts(single_user: Account)
     assert row.layer == "attitude"
     assert row.captured_by == "ai_pending"
     assert row.captured_at is not None
+
+
+async def test_list_confirmations_by_raw_input_includes_linked_pending_person_and_status(
+    two_users: tuple[Account, Account],
+) -> None:
+    """按 raw_input_id 过滤时必须带出关联的 pending 新人，标明 person_status，且受 RLS 隔离。"""
+    user_a, user_b = two_users
+    pending_a = await _pending(user_a, "小赵", confidence=0.82)
+    other_pending = await _pending(user_a, "无关新人", confidence=0.7)
+    confirmed_c = await _confirmed(user_a, "熟客王姐")
+
+    async with rls_session(user_a.id) as session:
+        # 仅产生 pending 新人、没有抽取事实的材料：以前按 raw_input_id 查会返回 []
+        raw_new_only = RawInput(
+            user_id=user_a.id, person_id=pending_a, kind="screenshot", status="done"
+        )
+        raw_other = RawInput(
+            user_id=user_a.id, person_id=other_pending, kind="screenshot", status="done"
+        )
+        raw_confirmed = RawInput(
+            user_id=user_a.id,
+            person_id=confirmed_c,
+            kind="text",
+            raw_text="爱喝龙井",
+            status="done",
+        )
+        session.add_all([raw_new_only, raw_other, raw_confirmed])
+        await session.flush()
+        session.add(
+            Fact(
+                user_id=user_a.id,
+                person_id=confirmed_c,
+                content="爱喝龙井",
+                category="preference",
+                confidence=0.9,
+                source_type="text",
+                source_id=raw_confirmed.id,
+                status="pending",
+            )
+        )
+        await session.commit()
+        raw_new_id = raw_new_only.id
+        raw_confirmed_id = raw_confirmed.id
+    assert raw_new_id is not None and raw_confirmed_id is not None
+
+    async with rls_session(user_a.id) as session:
+        groups_pending = await confirm_service.list_confirmations(session, raw_input_id=raw_new_id)
+        groups_confirmed = await confirm_service.list_confirmations(
+            session, raw_input_id=raw_confirmed_id
+        )
+
+    assert len(groups_pending) == 1
+    assert groups_pending[0].person_id == pending_a
+    assert groups_pending[0].person_status == "pending"
+    assert [(it.kind, it.id) for it in groups_pending[0].items] == [("new_person", pending_a)]
+
+    assert len(groups_confirmed) == 1
+    assert groups_confirmed[0].person_id == confirmed_c
+    assert groups_confirmed[0].person_status == "confirmed"
+    assert [it.kind for it in groups_confirmed[0].items] == ["fact"]
+
+    # 双账号 RLS 隔离：user_b 传 user_a 的 raw_input_id 拿不到任何数据
+    async with rls_session(user_b.id) as session:
+        cross_groups = await confirm_service.list_confirmations(session, raw_input_id=raw_new_id)
+    assert cross_groups == []

@@ -402,9 +402,17 @@ export function demoEnvelope(
   if (clean === '/auth/me') return { data: USER }
   if (clean === '/auth/logout' || clean === '/auth/password') return { data: { ok: true } }
   if (clean === '/today') return { data: TODAY }
-  if (clean === '/persons') return { data: PERSONS, meta: { total: PERSONS.length } }
+  if (clean === '/persons')
+    return {
+      data: PERSONS,
+      meta: { total: PERSONS.length, core_count: PERSONS.length, pool_count: 0 },
+    }
+  if (clean === '/persons/promotion-candidates') return { data: [] }
+  if (clean === '/products' && upper === 'GET')
+    return { data: [], meta: { total: 0, active_count: 0 } }
   if (clean === '/persons/1') return { data: DETAIL }
   if (clean === '/persons/1/facts') return { data: FACTS }
+  if (/^\/persons\/\d+\/inferred-preferences$/.test(clean)) return { data: [] }
   if (clean === '/persons/1/ledger') return { data: LEDGER }
   if (clean === '/ledger' && upper === 'GET')
     return {
@@ -435,8 +443,13 @@ export function demoEnvelope(
   if (clean === '/confirmations') return { data: CONFIRMATIONS }
   if (clean === '/events') return { data: CALENDAR }
   if (clean === '/todos') return { data: TODO_LIST }
-  if (clean === '/raw-inputs') return { data: RAW_INPUTS }
+  if (clean === '/raw-inputs')
+    return {
+      data: RAW_INPUTS,
+      meta: { today_summary: { scanned: RAW_INPUTS.length, denoised: 0, pending_created: 2 } },
+    }
   if (clean === '/settings') return { data: SETTINGS }
+  if (clean === '/sync/devices' && upper === 'GET') return { data: [] }
   if (clean === '/admin/users') return { data: ADMIN_USERS }
   if (clean === '/conversation/messages' && upper === 'GET') return { data: CONVERSATION }
   if (clean === '/conversation/messages' && upper === 'POST') return { data: ASSISTANT_TURN }

@@ -284,12 +284,36 @@ async def test_confirmations_list_and_fact_delete(
     groups = await client.get("/api/confirmations")
     assert groups.status_code == 200
     assert groups.json()["data"][0]["person_id"] == person_id
+    assert groups.json()["data"][0]["person_status"] == "confirmed"
     assert any(item["id"] == pending_id for item in groups.json()["data"][0]["items"])
 
     deleted = await client.delete(f"/api/facts/{confirmed_id}", headers=csrf_headers(csrf))
     assert deleted.status_code == 204
     facts = await client.get(f"/api/persons/{person_id}/facts")
     assert all(item["id"] != confirmed_id for item in facts.json()["data"])
+
+
+async def test_confirmations_raw_input_filter_exposes_pending_person_status(
+    client: httpx.AsyncClient, account: Account
+) -> None:
+    async with rls_session(account.id) as session:
+        person = Person(user_id=account.id, nickname="契约待确认新人", status="pending")
+        session.add(person)
+        await session.flush()
+        session.add(Relationship(user_id=account.id, person_id=person.id))
+        raw = RawInput(user_id=account.id, person_id=person.id, kind="screenshot", status="done")
+        session.add(raw)
+        await session.commit()
+        person_id, raw_id = person.id, raw.id
+
+    await login(client, account)
+    resp = await client.get("/api/confirmations", params={"raw_input_id": raw_id})
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert len(data) == 1
+    assert data[0]["person_id"] == person_id
+    assert data[0]["person_status"] == "pending"
+    assert [(it["kind"], it["id"]) for it in data[0]["items"]] == [("new_person", person_id)]
 
 
 async def test_person_delete_removes_detail(client: httpx.AsyncClient, account: Account) -> None:

@@ -1,0 +1,33 @@
+[project]
+name = "keeper-desktop-sync"
+version = "0.1.0"
+description = "Keeper 独立桌面只读同步小助手（Win + Mac 系统托盘，严格只读不写）"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.28.0",
+    "pystray>=0.19.5",
+    "Pillow>=11.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+keeper-sync = "keeper_sync.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["keeper_sync"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

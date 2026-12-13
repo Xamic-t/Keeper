@@ -1,27 +1,38 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import {
-  NAlert,
-  NButton,
-  NCard,
-  NInput,
-  NPopconfirm,
-  NRadioButton,
-  NRadioGroup,
-  NSwitch,
-  NTag,
-} from 'naive-ui'
 
 import { api } from '@/api/client'
-import type { SettingsOut, TodoTemplateOut } from '@/api/types'
+import type {
+  SettingsOut,
+  SyncDeviceCreatedOut,
+  SyncDeviceOut,
+  TodoTemplateOut,
+} from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
-import { inputTestId } from '@/lib/testid'
 import { demoEnabled, disableDemo } from '@/demo/flag'
 import { useAuthStore } from '@/stores/auth'
+import { useThemeStore, type ThemeMode } from '@/stores/theme'
+import {
+  KBadge,
+  KButton,
+  KInput,
+  KSegmented,
+  KSheet,
+  KSwitch,
+  KTabs,
+  SectionHeader,
+  useConfirm,
+  useToast,
+  type TabItem,
+} from '@/ui'
 
 const router = useRouter()
 const auth = useAuthStore()
+const theme = useThemeStore()
+const toast = useToast()
+const confirm = useConfirm()
+
 const demoMode = demoEnabled()
 const settings = ref<SettingsOut | null>(null)
 const channelKind = ref<'wecom' | 'pushplus'>('wecom')
@@ -30,19 +41,40 @@ const channelSecret = ref('')
 const error = ref('')
 const message = ref('')
 
-/** 设置分组（docs/50 G1）：原来 4 块平铺，现在左导航 + 6 组。 */
-type Group = 'account' | 'remind' | 'data' | 'look' | 'assistant' | 'about'
+type Group = 'account' | 'remind' | 'sync' | 'data' | 'look' | 'assistant' | 'about'
 const group = ref<Group>('account')
-const GROUPS: { key: Group; label: string; hint: string }[] = [
-  { key: 'account', label: '账号与安全', hint: '密码、退出' },
-  { key: 'remind', label: '提醒与推送', hint: '通道、每日模板' },
-  { key: 'data', label: '数据与隐私', hint: '原图、导出、清空对话' },
-  { key: 'look', label: '外观', hint: '字号' },
-  { key: 'assistant', label: '助理', hint: '模型与 prompt 版本' },
-  { key: 'about', label: '关于', hint: '版本与文档' },
+
+const GROUP_TABS: TabItem[] = [
+  { key: 'account', label: '账号与安全', testId: 'settings-tab-account' },
+  { key: 'remind', label: '提醒与推送', testId: 'settings-tab-remind' },
+  { key: 'sync', label: '集成与同步', testId: 'settings-tab-sync' },
+  { key: 'data', label: '数据与隐私', testId: 'settings-tab-data' },
+  { key: 'look', label: '外观', testId: 'settings-tab-look' },
+  { key: 'assistant', label: '助理', testId: 'settings-tab-assistant' },
+  { key: 'about', label: '关于', testId: 'settings-tab-about' },
 ]
 
-// 外观：字号只影响根字号，15px 是设计基准（ARCHITECTURE §23.8 版式规范）
+const SYNC_SCOPE_OPTIONS = [
+  { label: '仅核心圈（推荐）', value: 'core_only' },
+  { label: '全量联系人', value: 'all' },
+]
+
+const THEME_OPTIONS = [
+  { label: '跟随系统', value: 'system' },
+  { label: '纸 · 日间', value: 'paper' },
+  { label: '夜 · 暗光', value: 'night' },
+]
+
+const FONT_OPTIONS = [
+  { label: '标准', value: 'base' },
+  { label: '大号', value: 'large' },
+]
+
+const CHANNEL_KIND_OPTIONS = [
+  { label: '企微机器人', value: 'wecom' },
+  { label: 'PushPlus', value: 'pushplus' },
+]
+
 const FONT_KEY = 'keeper-font-size'
 const fontSize = ref<'base' | 'large'>(
   window.localStorage.getItem(FONT_KEY) === 'large' ? 'large' : 'base',
@@ -56,17 +88,22 @@ function applyFontSize(value: 'base' | 'large') {
 const clearingChat = ref(false)
 async function clearChat() {
   if (clearingChat.value) return
+  const ok = await confirm({
+    title: '清空对话记录？',
+    content: '清空后对话页历史就没了，档案不受影响。',
+    confirmText: '确认',
+    danger: true,
+  })
+  if (!ok) return
   clearingChat.value = true
   const done = await guard(() => api.delete('/conversation/messages'), '清空失败')
   clearingChat.value = false
-  if (done !== null) message.value = '对话记录已清空'
+  if (done !== null) {
+    message.value = '对话记录已清空'
+    toast.success('对话记录已清空')
+  }
 }
 
-/**
- * 统一收口：每个会调接口的动作都过一遍。
- * 以前这里没有 catch，接口一错页面就静默白屏（评审 P3-1），
- * 用户只会看到"什么都没变"，不知道该干嘛。
- */
 async function guard<T>(action: () => Promise<T>, fallback: string): Promise<T | null> {
   error.value = ''
   try {
@@ -82,18 +119,88 @@ async function load() {
   if (data) settings.value = data
 }
 
-// ── 每日待办模板（docs/50 B2）─────────────────────────────
-// 原来是硬编码 3 条，现在存表：能改、能停用。停用不删除，
-// 所以「全关掉」之后不会再被种回默认 3 条。
+// ── 每日待办模板 ─────────────────────────────────────────
 const templates = ref<TodoTemplateOut[]>([])
 const newTemplateTitle = ref('')
 
 async function loadTemplates() {
+  if (demoMode) {
+    templates.value = []
+    return
+  }
   const items = await guard(
     () => api.get<TodoTemplateOut[]>('/todo-templates'),
     '模板没取到',
   )
   if (items) templates.value = items
+}
+
+// ── 电脑同步助手设备配对（Batch M5） ──────────────────────
+const syncDevices = ref<SyncDeviceOut[]>([])
+const newDeviceName = ref('')
+const newDeviceScope = ref<'core_only' | 'all'>('core_only')
+const newDeviceAutoDiscover = ref(false)
+const creatingDevice = ref(false)
+const createdTokenModal = ref<SyncDeviceCreatedOut | null>(null)
+const serverOrigin = computed(() => window.location.origin)
+
+async function loadSyncDevices() {
+  if (demoMode) {
+    syncDevices.value = []
+    return
+  }
+  const items = await guard(() => api.get<SyncDeviceOut[]>('/sync/devices'), '同步设备列表没取到')
+  if (items) syncDevices.value = items
+}
+
+async function createSyncDevice() {
+  const name = newDeviceName.value.trim()
+  if (!name || creatingDevice.value) {
+    if (!name) error.value = '请先填设备备注名，如「店里 Windows 电脑」'
+    return
+  }
+  creatingDevice.value = true
+  const created = await guard(
+    () =>
+      api.post<SyncDeviceCreatedOut>('/sync/devices', {
+        name,
+        sync_scope: newDeviceScope.value,
+        auto_discover_new: newDeviceScope.value === 'all' ? newDeviceAutoDiscover.value : false,
+      }),
+    '生成配对令牌失败',
+  )
+  creatingDevice.value = false
+  if (!created) return
+  newDeviceName.value = ''
+  createdTokenModal.value = created
+  syncDevices.value = [created, ...syncDevices.value]
+  toast.success('配对令牌已生成，请立即复制保存')
+}
+
+async function revokeSyncDevice(dev: SyncDeviceOut) {
+  const ok = await confirm({
+    title: `解绑并吊销「${dev.name}」？`,
+    content: '吊销后该设备上的同步令牌将立即失效，已同步入库的历史记录不受影响。',
+    confirmText: '确认吊销',
+    danger: true,
+  })
+  if (!ok) return
+  const updated = await guard(
+    () => api.delete<SyncDeviceOut>(`/sync/devices/${dev.id}`),
+    '吊销失败',
+  )
+  if (!updated) return
+  syncDevices.value = syncDevices.value.map((d) => (d.id === dev.id ? updated : d))
+  toast.success('已远程吊销该设备')
+}
+
+async function copyText(val: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(val)
+    toast.success(`已复制${label}`)
+  } catch {
+    toast.info(`请手动选中复制${label}`)
+  }
 }
 
 async function addTemplate() {
@@ -108,6 +215,7 @@ async function addTemplate() {
   )
   if (created === null) return
   newTemplateTitle.value = ''
+  toast.success('已添加模板')
   await loadTemplates()
 }
 
@@ -119,7 +227,6 @@ async function setTemplateActive(item: TodoTemplateOut, value: boolean) {
   if (done !== null) await loadTemplates()
 }
 
-/** DELETE 是停用不是真删（后端语义），按钮文案写「停用」免得用户以为没了。 */
 async function deactivateTemplate(id: number) {
   const done = await guard(() => api.delete(`/todo-templates/${id}`), '停用失败')
   if (done !== null) await loadTemplates()
@@ -155,6 +262,7 @@ async function addChannel() {
   channelName.value = ''
   channelSecret.value = ''
   message.value = '通道已添加，点「测试」验一下能不能收到'
+  toast.success('通道已添加')
   await load()
 }
 
@@ -175,26 +283,21 @@ async function removeChannel(id: number) {
 
 async function signOut() {
   await auth.logout()
-  router.push({ name: 'login' })
+  void router.push({ name: 'login' })
 }
 
 function exitDemo() {
   disableDemo()
-  // 重新加载，清掉 demo 期间内存里的状态
   window.location.href = '/login'
 }
 
 // ── 改密码 ──────────────────────────────────────────────
-// 后端 /api/auth/password 一直存在，但前端从没调用过：
-// 改了初始密码这件事只能靠命令行去做。
 const passwordForm = ref({ old: '', next: '', again: '' })
 const changingPassword = ref(false)
 
 async function changePassword() {
   message.value = ''
-  // :loading 不会让按钮 disabled，也不会阻止原生 form submit；不守卫的话连点两下
-  // 会发两个 POST /auth/password，第二次因旧密码已改而报错，把成功结果盖掉
-  // （2026-12-07，R4-03）。
+  error.value = ''
   if (changingPassword.value) return
   if (passwordForm.value.next.length < 8) {
     error.value = '新密码至少 8 位'
@@ -217,11 +320,13 @@ async function changePassword() {
   if (done === null) return
   passwordForm.value = { old: '', next: '', again: '' }
   message.value = '密码已修改，下次登录用新密码'
+  toast.success('密码已修改')
 }
 
 onMounted(() => {
   void load()
   void loadTemplates()
+  void loadSyncDevices()
   applyFontSize(fontSize.value)
 })
 
@@ -235,260 +340,442 @@ const promptRows = computed(() => {
   ]
 })
 
-// NSwitch 是受控组件：读 settings、把切换直接转发给原来的 PATCH 函数，
-// 保证「每次切换即保存」与服务端回填的时机都不变。
 const keepOriginal = computed({
   get: () => settings.value?.keep_original_images ?? true,
-  set: (value: boolean) => { void toggleKeepOriginal(value) },
+  set: (value: boolean) => {
+    void toggleKeepOriginal(value)
+  },
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl">
-    <PageHeader title="设置" />
+  <div class="mx-auto max-w-[1040px]">
+    <PageHeader title="设置" subtitle="账号、提醒、数据、外观与版本信息" />
 
-    <NCard v-if="demoMode" class="mb-4 border-accent/40 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-1 text-sm font-medium">当前是离线演示</h2>
-      <p class="mb-3 text-xs text-ink-soft">
-        所有数据来自预录 fixture，不会写库，也不调模型。关掉浏览器标签页也会自动退出。
-      </p>
-      <NButton secondary @click="exitDemo">退出演示</NButton>
-    </NCard>
+    <div
+      v-if="demoMode"
+      class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-seal-soft px-4 py-3.5"
+    >
+      <div>
+        <div class="text-[14.5px] font-semibold text-ink">当前是离线演示</div>
+        <p class="mt-0.5 text-[12.5px] text-ink-2">
+          所有数据来自预录 fixture，不会写库，也不调模型。关掉标签页也会自动退出。
+        </p>
+      </div>
+      <KButton variant="line" size="sm" @click="exitDemo">退出演示</KButton>
+    </div>
 
-    <div class="mb-4 flex flex-col gap-4 lg:flex-row">
-      <nav class="flex gap-2 overflow-x-auto lg:w-44 lg:shrink-0 lg:flex-col">
-        <NButton
-          v-for="item in GROUPS"
-          :key="item.key"
-          :type="group === item.key ? 'primary' : 'default'"
-          :quaternary="group !== item.key"
-          class="shrink-0 justify-start text-left"
-          :data-testid="`settings-tab-${item.key}`"
-          @click="group = item.key"
-        >
-          <span class="flex flex-col items-start">
-            <span>{{ item.label }}</span>
-            <span class="mt-0.5 hidden text-[11px] opacity-70 lg:block">{{ item.hint }}</span>
-          </span>
-        </NButton>
-      </nav>
+    <div class="space-y-6 @[900px]/app:grid @[900px]/app:grid-cols-[200px_minmax(0,1fr)] @[900px]/app:items-start @[900px]/app:gap-12 @[900px]/app:space-y-0">
+      <!-- 分组导航（单一实例，手机横滑 / 桌面竖排，避免重复 data-testid） -->
+      <div>
+        <KTabs
+          :model-value="group"
+          :items="GROUP_TABS"
+          responsive-vertical
+          @update:model-value="(v) => { group = v as Group; error = ''; message = '' }"
+        />
+      </div>
 
-      <div class="min-w-0 flex-1">
-    <NAlert v-if="error" type="error" class="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
-      {{ error }}
-    </NAlert>
-
-    <NCard v-if="group === 'data'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <label class="flex items-center justify-between">
-        <span>
-          <span class="block text-sm font-medium">保留聊天原图</span>
-          <span class="block text-xs text-ink-soft">
-            关掉后，识别完就把图片从磁盘删掉，只留文字（已经打开的缩略图会失效）
-          </span>
-        </span>
-        <NSwitch v-model:value="keepOriginal" aria-label="保留聊天原图" />
-      </label>
-    </NCard>
-
-    <NCard v-if="group === 'remind'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-1 text-sm font-medium">每日待办模板</h2>
-      <p class="mb-3 text-xs text-ink-soft">
-        每天自动加到「今日」清单里的固定动作。关掉就不再生成；停用不会删除，改天可以再打开。
-      </p>
-
-      <div v-if="templates.length" class="mb-3 space-y-2">
+      <!-- 右侧内容区 -->
+      <div class="min-w-0 max-w-[600px]">
         <div
-          v-for="item in templates"
-          :key="item.id"
-          class="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
+          v-if="error"
+          role="alert"
+          class="mb-4 rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13.5px] text-seal"
         >
-          <span :class="item.is_active ? '' : 'text-ink-soft line-through'">{{ item.title }}</span>
-          <span class="flex items-center gap-3">
-            <NSwitch
-              :value="item.is_active"
-              size="small"
-              :aria-label="`启用模板：${item.title}`"
-              @update:value="setTemplateActive(item, $event)"
-            />
-            <NButton
-              v-if="item.is_active"
-              quaternary
-              size="tiny"
-              class="text-ink-soft"
-              @click="deactivateTemplate(item.id)"
+          {{ error }}
+        </div>
+
+        <div
+          v-if="message"
+          role="status"
+          class="mb-4 rounded-[10px] bg-bg-2 px-3.5 py-2.5 text-[13.5px] text-ink-2"
+        >
+          {{ message }}
+        </div>
+
+        <!-- 账号与安全 -->
+        <section v-if="group === 'account'" class="space-y-8">
+          <div>
+            <SectionHeader title="改密码" />
+            <form class="mt-4 space-y-3.5" @submit.prevent="changePassword">
+              <KInput
+                v-model="passwordForm.old"
+                type="password"
+                autocomplete="current-password"
+                placeholder="当前密码"
+                data-testid="settings-password-old"
+              />
+              <KInput
+                v-model="passwordForm.next"
+                type="password"
+                autocomplete="new-password"
+                placeholder="新密码（至少 8 位）"
+                data-testid="settings-password-next"
+              />
+              <KInput
+                v-model="passwordForm.again"
+                type="password"
+                autocomplete="new-password"
+                placeholder="再输一次新密码"
+                data-testid="settings-password-again"
+              />
+              <KButton
+                variant="primary"
+                type="submit"
+                :loading="changingPassword"
+                :disabled="changingPassword"
+              >
+                {{ changingPassword ? '保存中…' : '保存新密码' }}
+              </KButton>
+            </form>
+          </div>
+
+          <div class="border-t border-line pt-6">
+            <KButton variant="line" class="!text-seal" @click="signOut">
+              退出登录
+            </KButton>
+          </div>
+        </section>
+
+        <!-- 提醒与推送 -->
+        <section v-else-if="group === 'remind'" class="space-y-9">
+          <div>
+            <SectionHeader title="每日待办模板" :count="templates.length" />
+            <p class="mt-2.5 text-[13px] text-ink-3">
+              每天自动加到「今日」清单里的固定动作。关掉就不再生成；停用不会删除，改天可以再打开。
+            </p>
+            <div v-if="templates.length" class="mt-3 divide-y divide-line">
+              <div
+                v-for="item in templates"
+                :key="item.id"
+                class="flex items-center justify-between gap-3 py-3 text-[14.5px]"
+              >
+                <span :class="item.is_active ? 'text-ink' : 'text-ink-3 line-through'">
+                  {{ item.title }}
+                </span>
+                <div class="flex shrink-0 items-center gap-3">
+                  <KSwitch
+                    :model-value="item.is_active"
+                    :aria-label="`启用模板：${item.title}`"
+                    @update:model-value="setTemplateActive(item, $event)"
+                  />
+                  <KButton
+                    v-if="item.is_active"
+                    variant="text"
+                    size="sm"
+                    @click="deactivateTemplate(item.id)"
+                  >
+                    停用
+                  </KButton>
+                </div>
+              </div>
+            </div>
+            <div class="mt-4 flex gap-2">
+              <div class="min-w-0 flex-1">
+                <KInput
+                  v-model="newTemplateTitle"
+                  placeholder="加一条每天固定要做的事"
+                  maxlength="200"
+                  data-testid="template-title"
+                  @keydown.enter="addTemplate"
+                />
+              </div>
+              <KButton variant="line" class="h-11" data-testid="template-add" @click="addTemplate">
+                添加
+              </KButton>
+            </div>
+          </div>
+
+          <div>
+            <SectionHeader title="推送通道" :count="settings?.channels.length ?? 0" />
+            <p class="mt-2.5 text-[13px] text-ink-3">
+              按优先级从上往下试，前一个失败自动降级。至少配一个，否则每日提醒只落库、不推送。
+            </p>
+
+            <div v-if="settings?.channels.length" class="mt-3 divide-y divide-line">
+              <div
+                v-for="channel in settings.channels"
+                :key="channel.id"
+                class="flex items-center justify-between gap-3 py-3 text-[14.5px]"
+              >
+                <div class="flex items-center gap-2">
+                  <span class="text-ink">{{ channel.name }}</span>
+                  <KBadge tone="mute">{{ channel.kind }}</KBadge>
+                </div>
+                <div class="flex items-center gap-1">
+                  <KButton variant="text" size="sm" @click="testChannel(channel.id)">测试</KButton>
+                  <KButton
+                    variant="text"
+                    size="sm"
+                    class="!text-seal"
+                    @click="removeChannel(channel.id)"
+                  >
+                    删除
+                  </KButton>
+                </div>
+              </div>
+            </div>
+            <p v-else class="mt-3 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13px] text-ochre">
+              还没有通道。现在提醒只会存进今日页，手机上收不到。
+            </p>
+
+            <div class="mt-4 space-y-3">
+              <KSegmented
+                :model-value="channelKind"
+                :options="CHANNEL_KIND_OPTIONS"
+                full-width
+                @update:model-value="(v) => { channelKind = v as 'wecom' | 'pushplus' }"
+              />
+              <KInput v-model="channelName" placeholder="通道名称，比如「客户群」" />
+              <KInput
+                v-model="channelSecret"
+                :placeholder="
+                  channelKind === 'wecom'
+                    ? '企微群机器人 webhook 地址'
+                    : 'PushPlus token（pushplus.plus 登录后拿）'
+                "
+              />
+              <KButton variant="line" @click="addChannel">添加通道</KButton>
+            </div>
+
+            <p class="mt-3 text-[12px] leading-relaxed text-ink-3">
+              企微：群设置 → 群机器人 → 添加 → 复制 webhook。PushPlus：微信登录 pushplus.plus → 一对一推送 → 复制 token。
+            </p>
+          </div>
+        </section>
+
+        <!-- 集成与同步（Batch M5：电脑同步助手） -->
+        <section v-else-if="group === 'sync'" class="space-y-8" data-testid="settings-sync-section">
+          <div>
+            <SectionHeader title="电脑同步助手" :count="syncDevices.filter((d) => !d.revoked_at).length" />
+            <p class="mt-2.5 text-[13px] leading-relaxed text-ink-3">
+              供独立桌面只读小助手（Win / Mac）配对使用。小助手只读单聊纯文本并推送降噪，绝不代发消息；配对令牌仅限白名单拉取与单聊推送，无权读取档案事实或往来账。
+            </p>
+
+            <div class="mt-4 space-y-3 border-b border-line pb-5">
+              <KInput
+                v-model="newDeviceName"
+                placeholder="设备备注名，例如「店里 Windows 电脑」「我的 Mac」"
+                maxlength="60"
+                data-testid="sync-device-name"
+                @keydown.enter="createSyncDevice"
+              />
+              <KSegmented
+                :model-value="newDeviceScope"
+                :options="SYNC_SCOPE_OPTIONS"
+                full-width
+                @update:model-value="(v) => { newDeviceScope = v as 'core_only' | 'all' }"
+              />
+              <div
+                v-if="newDeviceScope === 'all'"
+                class="flex items-center justify-between gap-4 py-1"
+              >
+                <div>
+                  <div class="text-[14px] font-medium text-ink">自动发现高价值新客户</div>
+                  <p class="text-[12px] text-ink-3">
+                    仅对未建档且非水话的高价值意向对话生成泛客池待确认新人。
+                  </p>
+                </div>
+                <KSwitch v-model="newDeviceAutoDiscover" aria-label="自动发现高价值新客户" />
+              </div>
+              <KButton
+                variant="line"
+                :loading="creatingDevice"
+                data-testid="sync-device-create"
+                @click="createSyncDevice"
+              >
+                添加设备并生成令牌
+              </KButton>
+            </div>
+
+            <div v-if="syncDevices.length" class="mt-2 divide-y divide-line">
+              <div
+                v-for="dev in syncDevices"
+                :key="dev.id"
+                class="flex flex-wrap items-center justify-between gap-3 py-3.5"
+                data-testid="sync-device-row"
+              >
+                <div class="min-w-0 space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[15px] font-medium text-ink">{{ dev.name }}</span>
+                    <KBadge :tone="dev.revoked_at ? 'mute' : 'moss'">
+                      {{ dev.revoked_at ? '已吊销' : '生效中' }}
+                    </KBadge>
+                    <KBadge tone="mute">
+                      {{ dev.sync_scope === 'core_only' ? '仅核心圈' : '全量' }}
+                    </KBadge>
+                  </div>
+                  <div class="num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-ink-3">
+                    <span class="font-mono">{{ dev.token_prefix }}…</span>
+                    <span v-if="dev.last_sync_at">
+                      最近同步 {{ new Date(dev.last_sync_at).toLocaleString('zh-CN') }}
+                    </span>
+                    <span v-else>尚未同步</span>
+                    <span v-if="dev.last_stats">
+                      累计扫描 {{ dev.last_stats.scanned ?? 0 }} · 过滤水话 {{ dev.last_stats.denoised ?? 0 }} · 待确认 {{ dev.last_stats.pending_created ?? 0 }}
+                    </span>
+                  </div>
+                </div>
+                <KButton
+                  v-if="!dev.revoked_at"
+                  variant="text"
+                  size="sm"
+                  class="!text-seal"
+                  data-testid="sync-device-revoke"
+                  @click="revokeSyncDevice(dev)"
+                >
+                  解绑 / 吊销
+                </KButton>
+              </div>
+            </div>
+            <p v-else class="mt-4 text-[13px] text-ink-3">
+              还没有配对的电脑设备。手机截图与语音投喂随时可用。
+            </p>
+          </div>
+        </section>
+
+        <!-- 数据与隐私 -->
+        <section v-else-if="group === 'data'" class="space-y-8">
+          <div>
+            <SectionHeader title="原图保留" />
+            <div class="flex items-center justify-between gap-4 border-b border-line py-4">
+              <div>
+                <div class="text-[15px] font-medium text-ink">保留聊天原图</div>
+                <p class="mt-0.5 text-[12.5px] text-ink-3">
+                  关掉后，识别完就把图片从磁盘删掉，只留文字（已经打开的缩略图会失效）。
+                </p>
+              </div>
+              <KSwitch v-model="keepOriginal" aria-label="保留聊天原图" />
+            </div>
+          </div>
+
+          <div>
+            <SectionHeader title="导出与清理" />
+            <p class="mt-3 text-[13px] text-ink-3">
+              导出会打包成 ZIP，里面是你全部人的档案。
+            </p>
+            <div class="mt-4 flex flex-wrap gap-2.5">
+              <a
+                href="/api/export"
+                download
+                class="inline-flex h-[42px] items-center justify-center rounded-[10px] border border-line-2 px-4 text-[14.5px] font-medium text-ink transition-colors hover:bg-line"
+              >
+                导出全部数据
+              </a>
+              <KButton
+                variant="text"
+                class="!text-seal"
+                :loading="clearingChat"
+                :disabled="clearingChat"
+                @click="clearChat"
+              >
+                清空对话记录
+              </KButton>
+            </div>
+          </div>
+        </section>
+
+        <!-- 外观 -->
+        <section v-else-if="group === 'look'" class="space-y-8">
+          <div>
+            <SectionHeader title="外观主题" />
+            <p class="mt-2.5 text-[13px] text-ink-3">
+              「纸」为默认日间色，「夜」采用暖黑底，方便深夜下播关灯时查看。
+            </p>
+            <div class="mt-3.5">
+              <KSegmented
+                :model-value="theme.mode"
+                :options="THEME_OPTIONS"
+                @update:model-value="(v) => theme.setMode(v as ThemeMode)"
+              />
+            </div>
+          </div>
+
+          <div>
+            <SectionHeader title="字号" />
+            <p class="mt-2.5 text-[13px] text-ink-3">
+              光线暗或者手机字号偏小时，用大号更省眼。
+            </p>
+            <div class="mt-3.5">
+              <KSegmented
+                :model-value="fontSize"
+                :options="FONT_OPTIONS"
+                @update:model-value="(v) => applyFontSize(v as 'base' | 'large')"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- 助理 -->
+        <section v-else-if="group === 'assistant'" class="space-y-4">
+          <SectionHeader title="模型与 prompt 版本" />
+          <p class="text-[13px] text-ink-3">
+            只读。改 prompt 须新建 <code class="font-mono">vN</code> 文件并同步升版本。
+          </p>
+          <dl class="divide-y divide-line text-[14.5px]">
+            <div class="flex justify-between py-3">
+              <dt class="text-ink-3">主模型</dt>
+              <dd class="font-mono text-[13.5px] text-ink">{{ settings?.models?.vision ?? '—' }}</dd>
+            </div>
+            <div class="flex justify-between py-3">
+              <dt class="text-ink-3">备用模型</dt>
+              <dd class="font-mono text-[13.5px] text-ink">{{ settings?.models?.fallback ?? '—' }}</dd>
+            </div>
+            <div
+              v-for="row in promptRows"
+              :key="row.label"
+              class="flex justify-between py-3"
             >
-              停用
-            </NButton>
-          </span>
-        </div>
-      </div>
+              <dt class="text-ink-3">{{ row.label }}</dt>
+              <dd class="num font-mono text-[13.5px] text-ink">{{ row.version }}</dd>
+            </div>
+          </dl>
+        </section>
 
-      <div class="flex gap-2">
-        <NInput
-          v-model:value="newTemplateTitle"
-          placeholder="加一条每天固定要做的事"
-          :input-props="inputTestId('template-title')"
-          maxlength="200"
-          @keydown.enter="addTemplate"
-        />
-        <NButton data-testid="template-add" @click="addTemplate">添加</NButton>
-      </div>
-    </NCard>
-
-    <NCard v-if="group === 'remind'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-1 text-sm font-medium">推送通道</h2>
-      <p class="mb-3 text-xs text-ink-soft">
-        按优先级从上往下试，前一个失败自动降级到下一个。至少配一个，否则每日提醒只落库、不推送。
-      </p>
-
-      <div v-if="settings?.channels.length" class="mb-3 space-y-2">
-        <div
-          v-for="channel in settings.channels"
-          :key="channel.id"
-          class="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
-        >
-          <span>{{ channel.name }} <NTag size="small" class="ml-1">{{ channel.kind }}</NTag></span>
-          <span class="flex gap-3 text-xs">
-            <NButton quaternary size="tiny" class="text-accent" @click="testChannel(channel.id)">测试</NButton>
-            <NButton
-              quaternary
-              size="tiny"
-              class="text-ink-soft hover:text-accent-deep"
-              @click="removeChannel(channel.id)"
-            >
-              删除
-            </NButton>
-          </span>
-        </div>
-      </div>
-      <NAlert v-else type="warning" class="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">
-        还没有通道。现在提醒只会存进今日页，手机上收不到。
-      </NAlert>
-
-      <div class="space-y-2">
-        <NRadioGroup v-model:value="channelKind" class="flex w-full gap-2">
-          <NRadioButton value="wecom" label="企微机器人" class="flex-1" />
-          <NRadioButton value="pushplus" label="PushPlus" class="flex-1" />
-        </NRadioGroup>
-
-        <NInput v-model:value="channelName" class="w-full" placeholder="通道名称，比如「客户群」" />
-        <NInput
-          v-model:value="channelSecret"
-          class="w-full"
-          :placeholder="
-            channelKind === 'wecom' ? '企微群机器人 webhook 地址' : 'PushPlus token（pushplus.plus 登录后拿）'
-          "
-        />
-        <NButton secondary class="w-full" @click="addChannel">添加通道</NButton>
-      </div>
-
-      <p class="mt-2 text-xs text-ink-soft">
-        企微：群设置 → 群机器人 → 添加 → 复制 webhook。PushPlus：微信登录 pushplus.plus → 一对一推送 → 复制 token。
-      </p>
-      <NAlert v-if="message" type="info" class="mt-2 text-xs text-accent-deep">{{ message }}</NAlert>
-    </NCard>
-
-    <NCard v-if="group === 'account'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">改密码</h2>
-      <form class="space-y-2" @submit.prevent="changePassword">
-        <NInput
-          v-model:value="passwordForm.old"
-          type="password"
-          class="w-full"
-          :input-props="inputTestId('settings-password-old', { autocomplete: 'current-password' })"
-          placeholder="当前密码"
-        />
-        <NInput
-          v-model:value="passwordForm.next"
-          type="password"
-          class="w-full"
-          :input-props="inputTestId('settings-password-next', { autocomplete: 'new-password' })"
-          placeholder="新密码（至少 8 位）"
-        />
-        <NInput
-          v-model:value="passwordForm.again"
-          type="password"
-          class="w-full"
-          :input-props="inputTestId('settings-password-again', { autocomplete: 'new-password' })"
-          placeholder="再输一次新密码"
-        />
-        <NButton
-          secondary
-          attr-type="submit"
-          class="w-full"
-          :loading="changingPassword"
-          :disabled="changingPassword"
-        >
-          {{ changingPassword ? '保存中…' : '保存新密码' }}
-        </NButton>
-      </form>
-    </NCard>
-
-    <NCard v-if="group === 'data'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">数据</h2>
-      <p class="mb-3 text-xs text-ink-soft">导出会打包成 ZIP，里面是你全部人的档案。</p>
-      <div class="flex flex-wrap gap-2">
-        <NButton tag="a" href="/api/export" download secondary>导出全部数据</NButton>
-        <NPopconfirm @positive-click="clearChat">
-          <template #trigger>
-            <NButton quaternary :loading="clearingChat" :disabled="clearingChat">
-              清空对话记录
-            </NButton>
-          </template>
-          清空后对话页历史就没了，档案不受影响。
-        </NPopconfirm>
-      </div>
-    </NCard>
-
-    <!-- 外观 -->
-    <NCard v-if="group === 'look'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">字号</h2>
-      <p class="mb-3 text-xs text-ink-soft">光线暗或者手机字号偏小时，用大号更省眼。</p>
-      <NRadioGroup :value="fontSize" @update:value="applyFontSize">
-        <NRadioButton value="base" label="标准" />
-        <NRadioButton value="large" label="大号" />
-      </NRadioGroup>
-    </NCard>
-
-    <!-- 助理（docs/50 D3：prompt 版本只读展示） -->
-    <NCard v-if="group === 'assistant'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">模型与 prompt 版本</h2>
-      <p class="mb-3 text-xs text-ink-soft">
-        只读。要改 prompt 先看 <code>docs/prompts/README.md</code>，改完必须新建 vN 并升版本。
-      </p>
-      <div class="space-y-2 text-sm">
-        <div class="flex justify-between border-b border-border pb-2">
-          <span class="text-ink-soft">主模型</span>
-          <span>{{ settings?.models?.vision ?? '—' }}</span>
-        </div>
-        <div class="flex justify-between border-b border-border pb-2">
-          <span class="text-ink-soft">备用模型</span>
-          <span>{{ settings?.models?.fallback ?? '—' }}</span>
-        </div>
-        <div
-          v-for="row in promptRows"
-          :key="row.label"
-          class="flex justify-between border-b border-border pb-2 last:border-b-0"
-        >
-          <span class="text-ink-soft">{{ row.label }}</span>
-          <span class="tabular-nums">{{ row.version }}</span>
-        </div>
-      </div>
-    </NCard>
-
-    <!-- 关于 -->
-    <NCard v-if="group === 'about'" class="mb-4 p-4" :content-style="{ padding: 0 }">
-      <h2 class="mb-2 text-sm font-medium">关于 Keeper</h2>
-      <p class="mb-2 text-sm">私域关系维护 AI Agent：投喂聊天截图 → 抽取 → 你确认 → 档案与提醒。</p>
-      <p class="text-xs text-ink-soft">
-        唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。
-      </p>
-    </NCard>
-
-    <NButton v-if="group === 'account'" secondary class="w-full" @click="signOut">
-      退出登录
-    </NButton>
+        <!-- 关于 -->
+        <section v-else-if="group === 'about'" class="space-y-4">
+          <SectionHeader title="关于 Keeper" />
+          <p class="font-serif text-[17px] leading-[1.85] text-ink">
+            私域关系维护 AI Agent：投喂聊天截图 → 抽取 → 你确认 → 档案与提醒。
+          </p>
+          <p class="text-[13.5px] text-ink-2">
+            唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。
+          </p>
+        </section>
       </div>
     </div>
+
+    <!-- 一次性同步令牌弹窗 -->
+    <KSheet
+      :open="Boolean(createdTokenModal)"
+      title="配对令牌已生成（仅显示一次）"
+      @update:open="(v) => { if (!v) createdTokenModal = null }"
+    >
+      <div v-if="createdTokenModal" class="space-y-4">
+        <p class="text-[13px] leading-relaxed text-seal">
+          关闭后将无法再查看明文令牌；请现在复制到电脑同步小助手中。如不慎泄露，可随时点击「解绑 / 吊销」立即作废。
+        </p>
+        <div class="space-y-2">
+          <div class="text-[12px] font-medium text-ink-3">服务器地址</div>
+          <div class="flex items-center gap-2 rounded-[8px] border border-line bg-bg-2 px-3 py-2">
+            <code class="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">{{ serverOrigin }}</code>
+            <KButton variant="text" size="sm" @click="copyText(serverOrigin, '服务器地址')">复制</KButton>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <div class="text-[12px] font-medium text-ink-3">配对令牌（X-Sync-Token）</div>
+          <div class="flex items-center gap-2 rounded-[8px] border border-line bg-bg-2 px-3 py-2">
+            <code class="min-w-0 flex-1 break-all font-mono text-[12.5px] text-ink" data-testid="sync-token-once">
+              {{ createdTokenModal.token }}
+            </code>
+            <KButton variant="text" size="sm" @click="copyText(createdTokenModal.token, '配对令牌')">复制</KButton>
+          </div>
+        </div>
+        <div class="flex justify-end pt-2">
+          <KButton variant="primary" @click="createdTokenModal = null">我已保存</KButton>
+        </div>
+      </div>
+    </KSheet>
   </div>
 </template>

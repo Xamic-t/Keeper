@@ -14,6 +14,7 @@ import os
 # D-9：**必须在 import app.config 之前**置位，否则 Settings 会把 dev 库的连接串缓存下来。
 os.environ.setdefault("APP_ENV", "test")
 
+import asyncio  # noqa: E402
 import pathlib  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
@@ -33,9 +34,32 @@ from app.core.security import hash_password
 from app.db import SessionLocal
 from app.main import app
 from app.services import idempotency
+from app.services import preference_inference as pref_service
+from app.services import profile as profile_service
 
 TEST_PASSWORD = "Test-pass-123"
 BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_SESSION_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def _capture_session_loop() -> AsyncIterator[None]:
+    """记录 pytest-asyncio 的 session 事件循环，供同步 teardown 清理后台任务防锁死。"""
+    global _SESSION_LOOP
+    _SESSION_LOOP = asyncio.get_running_loop()
+    yield
+    _SESSION_LOOP = None
+
+
+async def _cancel_bg_tasks_for(user_ids: set[int]) -> None:
+    tasks: list[asyncio.Task[None]] = []
+    for registry in (profile_service._SUMMARY_REFRESH_TASKS, pref_service._PREF_REFRESH_TASKS):
+        for (uid, _pid), task in list(registry.items()):
+            if uid in user_ids and not task.done():
+                task.cancel()
+                tasks.append(task)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +150,12 @@ def delete_users(*user_ids: int) -> None:
     """删账号。persons 等表靠外键 ON DELETE CASCADE 跟着清。"""
     if not user_ids:
         return
+    if (
+        _SESSION_LOOP is not None
+        and not _SESSION_LOOP.is_running()
+        and not _SESSION_LOOP.is_closed()
+    ):
+        _SESSION_LOOP.run_until_complete(_cancel_bg_tasks_for(set(user_ids)))
     with _sync_engine.begin() as conn:
         conn.execute(
             text("DELETE FROM users WHERE id IN :ids").bindparams(bindparam("ids", expanding=True)),

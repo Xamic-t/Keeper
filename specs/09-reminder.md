@@ -78,6 +78,7 @@
 4) **OUTPUT** —— 提醒草稿列表（含 event_id、person_id、level、payload）。
 5) **HAPPY** ——
    - 查未来 7 天的事件（含 rrule 展开）
+   - **双圈层隔离（M1）**：`circle='core'` 全部事件正常触发；`circle='pool'` 仅放行确定性事务提醒（`payment_due` 结款到期与 `custom` 手动事件），不触发主动关系维护/生日/节日推送。
    - 按类型匹配档位：
      生日 `[7,3,0]`、结款 `[3,0]`、节日 `[2]`
    - 命中的 → 调 `generate_content`

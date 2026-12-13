@@ -22,6 +22,7 @@ dependencies = [
     "lunar-python>=1.4",
     "chinesecalendar>=1.10",
     "python-dateutil>=3.0.0",
+    "openpyxl>=3.1.0",
 ]
 
 [dependency-groups]

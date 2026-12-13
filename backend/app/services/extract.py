@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -32,14 +32,14 @@ from app.models.log import ExtractionLog
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.models.user import User
-from app.services import asr, rag, storage
+from app.services import asr, denoise, rag, storage
 from app.services import person as person_service
 from app.services.event import default_rrule
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v5"
+PROMPT_VERSION = "v6"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -290,11 +290,16 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
 
 
 async def _candidates(session: AsyncSession) -> list[dict[str, Any]]:
-    """最近活跃的 20 个人。名单进 prompt，用来判归属。"""
+    """最近活跃的 20 个人（核心圈优先，Batch M1）。名单进 prompt，用来判归属。"""
     stmt = (
         select(Person.id, Person.nickname, Person.aliases)
         .join(Relationship, Relationship.person_id == Person.id)
-        .order_by(Relationship.last_interaction_at.desc().nulls_last(), Person.id.desc())
+        .where(Person.status == "confirmed")
+        .order_by(
+            case((Relationship.circle == "core", 0), else_=1),
+            Relationship.last_interaction_at.desc().nulls_last(),
+            Person.id.desc(),
+        )
         .limit(20)
     )
     rows = (await session.execute(stmt)).all()
@@ -375,6 +380,8 @@ async def _resolve_or_create_person(
         roles=[result.detected_role],
         status="pending",
         detected_name_confidence=result.detected_name_confidence,
+        # Batch M1（docs/67 §3.4）：自动识别的陌生新人默认建议落入泛客池，确认页可一键改选核心圈
+        circle="pool",
     )
     person_id = summary.person.id
     logger.info("extract created pending person person_id=%s", person_id)
@@ -389,6 +396,8 @@ async def persist_candidates(
     person_id: int | None,
     result: ExtractionResult,
     source_type: str = "screenshot",
+    small_ledger_threshold: Decimal = denoise.DEFAULT_SMALL_LEDGER_THRESHOLD,
+    skip_denoise: bool = False,
 ) -> int | None:
     """把抽取结果写成待确认记录。返回**最终归属的人**（可能由 detected_name 新建）。
 
@@ -424,23 +433,28 @@ async def persist_candidates(
             update(RawInput).where(RawInput.id == raw_input_id).values(person_id=person_id)
         )
 
-    # D-34 B：落库按 (person_id, content) 去重，避免称呼类/重复事实反复塞满确认队列。
+    # D-34 B + Batch M2：落库按规范化文本 + 向量余弦(>=0.88) 同义防重压制，
     # 仅与 pending / confirmed 去重；rejected 允许后续新材料再次提取。
-    existing_contents = (
-        await session.execute(
-            select(Fact.content).where(
-                Fact.person_id == person_id,
-                Fact.status.in_(("pending", "confirmed")),
+    existing_contents = list(
+        (
+            await session.execute(
+                select(Fact.content).where(
+                    Fact.person_id == person_id,
+                    Fact.status.in_(("pending", "confirmed")),
+                )
             )
         )
-    ).scalars().all()
-    seen_contents = {content.strip() for content in existing_contents if content}
+        .scalars()
+        .all()
+    )
+    suppressed = await denoise.filter_duplicate_facts(
+        [fact.content for fact in result.facts], existing_contents
+    )
 
-    for fact in result.facts:
+    for fact, is_dup in zip(result.facts, suppressed, strict=True):
         normalized_content = fact.content.strip()
-        if not normalized_content or normalized_content in seen_contents:
+        if not normalized_content or is_dup:
             continue
-        seen_contents.add(normalized_content)
         session.add(
             Fact(
                 user_id=user_id,
@@ -482,8 +496,16 @@ async def persist_candidates(
             )
         )
 
-    # 往来同样只写 pending（D-16）：金额抽错代价高，确认前不进结款提醒 / 时间线 / 统计。
+    # 往来同样只写 pending（D-16），并按 Batch M2 金额分层跳过零散小额碎账
     for ledger in result.ledgers:
+        if not skip_denoise and denoise.should_skip_ledger(
+            kind=ledger.kind,
+            amount=ledger.amount,
+            note=ledger.note,
+            evidence=ledger.evidence,
+            small_ledger_threshold=small_ledger_threshold,
+        ):
+            continue
         session.add(
             Ledger(
                 user_id=user_id,
@@ -505,11 +527,29 @@ async def persist_candidates(
         person.summary_stale = True
         session.add(person)
 
+    # 推进最近联系时间：优先取聊天片段中最晚的 said_at，兜底取材料入库时间，只前进不倒退
+    said_times = [
+        seg.said_at if seg.said_at.tzinfo is not None else seg.said_at.replace(tzinfo=UTC)
+        for seg in result.segments
+        if seg.said_at is not None
+    ]
+    if said_times:
+        interaction_at: datetime | None = max(said_times)
+    else:
+        interaction_at = (
+            await session.execute(select(RawInput.created_at).where(RawInput.id == raw_input_id))
+        ).scalar_one_or_none()
+    await person_service.advance_last_interaction(session, person_id, interaction_at)
+
     return person_id
 
 
 async def extract_from_raw_input(
-    raw_input_id: int, user_id: int, forced_person_id: int | None = None
+    raw_input_id: int,
+    user_id: int,
+    forced_person_id: int | None = None,
+    *,
+    skip_denoise: bool = False,
 ) -> ExtractionResult:
     """编排整个抽取流程。**自己开 session**，绝不复用请求的。
 
@@ -564,6 +604,56 @@ async def extract_from_raw_input(
                     else None
                 )
 
+            user_row = await session.get(User, user_id)
+            threshold = (
+                Decimal(user_row.small_ledger_threshold)
+                if user_row is not None and user_row.small_ledger_threshold is not None
+                else denoise.DEFAULT_SMALL_LEDGER_THRESHOLD
+            )
+
+            # Batch M2 第一级快速降噪：纯文本/语音命中纯水话时直接留档可搜 + 推进联系时间，
+            # 不调重型模型、不产生待确认卡片；`skip_denoise=True`（强制重抽）可绕过。
+            # 截图必须走 VLM 看图，绝不按空文本拦截。
+            if not skip_denoise and raw_input.kind in {"text", "audio"}:
+                text_body = (raw_input.raw_text or raw_input.ocr_text or "").strip()
+                noisy, noise_reason = (
+                    denoise.is_pure_noise(text_body, small_ledger_threshold=threshold)
+                    if text_body
+                    else (False, None)
+                )
+                if noisy:
+                    resolved_pid = forced_person_id or raw_input.person_id
+                    raw_input.person_id = resolved_pid
+                    raw_input.status = "done"
+                    raw_input.denoise_status = "skipped_noise"
+                    raw_input.error_msg = None
+                    raw_input.processed_at = datetime.now(UTC)
+                    session.add(raw_input)
+                    if resolved_pid is not None:
+                        max_said = (
+                            await session.execute(
+                                select(func.max(ChatSegment.said_at)).where(
+                                    ChatSegment.raw_input_id == raw_input_id
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        await person_service.advance_last_interaction(
+                            session, resolved_pid, max_said or raw_input.created_at
+                        )
+                    await session.commit()
+                    logger.info(
+                        "extract denoised raw_input_id=%s reason=%s", raw_input_id, noise_reason
+                    )
+                    try:
+                        await rag.index_raw_input(session, raw_input, [])
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "index denoised raw_input failed raw_input_id=%s error=%s",
+                            raw_input_id,
+                            type(exc).__name__,
+                        )
+                    return ExtractionResult(person_id=resolved_pid)
+
             prompt = build_prompt(await _candidates(session), prompt_kind)
             reply = await vision.extract(
                 prompt=prompt,
@@ -583,12 +673,34 @@ async def extract_from_raw_input(
                 person_id=result.person_id,
                 result=result,
                 source_type=source_type,
+                small_ledger_threshold=threshold,
+                skip_denoise=skip_denoise,
             )
+
+            await session.flush()
+            pending_items_created = 0
+            for model in (Fact, Event, Ledger):
+                pending_items_created += int(
+                    (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(model)
+                            .where(
+                                model.source_type == source_type,
+                                model.source_id == raw_input_id,
+                                model.status == "pending",
+                            )
+                        )
+                    ).scalar_one()
+                )
 
             # 用 persist 的返回值（可能是由 detected_name 新建的 pending 人），
             # 不能用 result.person_id —— 那是模型原始判断，会把归属覆盖回 NULL
             raw_input.person_id = resolved_person_id
             raw_input.status = "done"
+            raw_input.denoise_status = (
+                "extracted" if pending_items_created > 0 else "extracted_empty"
+            )
             raw_input.error_msg = None
             raw_input.processed_at = datetime.now(UTC)
             session.add(raw_input)

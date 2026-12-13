@@ -1,105 +1,264 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton } from 'naive-ui'
 
+import IngestPanel from '@/components/IngestPanel.vue'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
+import { useTodayBadgeStore } from '@/stores/todayBadge'
+import { KButton, KIcon, KIconButton, KSheet, type IconName } from '@/ui'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const todayBadge = useTodayBadgeStore()
 
-// 一级菜单只从 nav.ts 取：那份是导航的唯一事实源，
-// router/ia.test.ts 会断言"每条路由都被归类"，避免再出现"页面加了、旧入口没删"。
 const navItems = BUSINESS_NAV
-// 管理后台**不混在业务菜单里**（2026-11-03 用户明确要求）：它是独立界面，
-// 入口放在左下角账号区，和「设置」并列但单独一行、带分隔线。
 const isOwner = computed(() => auth.user?.role === 'owner')
 
-const active = computed(() => String(route.name ?? 'today'))
+const activeNav = computed(() => {
+  const name = String(route.name ?? 'assistant')
+  if (name === 'person') return 'persons'
+  if (name === 'confirm') return 'today'
+  return name
+})
+
+const hideFab = computed(() => {
+  const name = String(route.name ?? '')
+  return name === 'assistant' || name === 'confirm' || name === 'ingest'
+})
+
+const hideMobileTopBar = computed(() => {
+  const name = String(route.name ?? '')
+  return name === 'person' || name === 'confirm' || name === 'assistant'
+})
+
+const isFullHeightPage = computed(() => String(route.name ?? '') === 'assistant')
+
+const todayShort = computed(() => {
+  const d = new Date()
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${m}·${day} ${weekdays[d.getDay()]}`
+})
+
+const displayName = computed(() => auth.user?.display_name || auth.user?.username || '用户')
+const avatarLetter = computed(() => displayName.value.slice(0, 1).toUpperCase())
+const roleText = computed(() => (isOwner.value ? '所有者' : '成员'))
+const ingestOpen = ref(false)
+
+function openIngest() {
+  if (route.name === 'ingest') return
+  ingestOpen.value = true
+}
 
 async function signOut() {
   await auth.logout()
-  router.push({ name: 'login' })
+  void router.push({ name: 'login' })
 }
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key !== 'n' && event.key !== 'N') return
+  const target = event.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    return
+  }
+  if (window.innerWidth >= 900 && route.name !== 'ingest') {
+    event.preventDefault()
+    openIngest()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+  if (auth.user) {
+    void todayBadge.ensureLoaded()
+  }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
-  <div class="min-h-full bg-bg text-ink">
-    <!-- 桌面：左侧栏 -->
-    <aside class="fixed inset-y-0 left-0 hidden w-56 flex-col border-r border-border bg-bg-alt/60 px-4 py-6 lg:flex">
-      <div class="px-2">
-        <div class="text-lg font-semibold tracking-wide">Keeper</div>
-        <div class="text-xs text-ink-soft">私域关系维护</div>
+  <div class="@container/app relative flex h-dvh w-full overflow-hidden bg-bg text-ink">
+    <!-- 桌面：左侧栏 248px -->
+    <aside
+      class="hidden w-[248px] shrink-0 flex-col border-r border-line bg-bg-2 px-3.5 pt-[22px] pb-4 @[900px]/app:flex"
+    >
+      <div class="flex items-baseline justify-between px-2.5 pb-[18px]">
+        <RouterLink
+          :to="{ name: 'assistant' }"
+          class="font-serif text-[21px] font-bold tracking-[0.02em] text-ink"
+        >
+          Keeper
+        </RouterLink>
+        <span class="num text-[12px] text-ink-3">{{ todayShort }}</span>
       </div>
 
-      <nav class="mt-8 flex flex-col gap-1">
+      <KButton
+        variant="primary"
+        class="mb-[18px] w-full !justify-between"
+        @click="openIngest"
+      >
+        <span class="flex items-center gap-2">
+          <KIcon name="plus" :size="16" :stroke-width="2" />
+          <span>投喂</span>
+        </span>
+        <kbd class="rounded-[4px] border border-current/40 px-1.5 font-mono text-[11px] opacity-65">
+          N
+        </kbd>
+      </KButton>
+
+      <nav aria-label="主导航" class="flex flex-col gap-0.5">
         <RouterLink
           v-for="item in navItems"
           :key="item.name"
           :to="{ name: item.name }"
-          class="flex items-center gap-3 rounded-xl px-3 py-2 text-sm text-ink-soft transition hover:bg-surface"
-          :class="active === item.name ? 'bg-surface font-medium text-ink shadow-sm' : ''"
+          :aria-current="activeNav === item.name ? 'page' : undefined"
+          class="relative flex h-[38px] items-center gap-3 rounded-[8px] px-2.5 text-[14.5px] transition-colors"
+          :class="
+            activeNav === item.name
+              ? 'bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--color-line)]'
+              : 'text-ink-2 hover:bg-line hover:text-ink'
+          "
         >
-          <span class="w-4 text-center">{{ item.icon }}</span>
+          <KIcon :name="item.icon as IconName" :size="19" :stroke-width="activeNav === item.name ? 1.9 : 1.6" />
           <span>{{ item.label }}</span>
+          <span
+            v-if="item.name === 'today' && todayBadge.hasDueToday"
+            class="ml-auto h-1.5 w-1.5 rounded-full bg-seal"
+            title="今天有到期"
+          />
         </RouterLink>
-
       </nav>
 
-      <div class="mt-auto px-2 text-sm">
-        <div class="mb-2 text-ink-soft">{{ auth.user?.display_name || auth.user?.username }}</div>
-        <RouterLink :to="{ name: 'settings' }" class="block py-1 text-ink-soft hover:text-ink">
-          设置
-        </RouterLink>
-        <NButton quaternary size="small" class="block py-1 text-ink-soft hover:text-ink" @click="signOut">退出</NButton>
-
-        <!-- 管理员才有：单独一条，靠分隔线隔开，不和业务菜单混排 -->
-        <RouterLink
-          v-if="isOwner"
-          :to="{ name: 'admin' }"
-          class="mt-3 flex items-center gap-2 border-t border-border pt-3 text-ink-soft hover:text-ink"
-        >
-          <span class="w-4 text-center">⚙</span>
-          <span>管理后台</span>
-        </RouterLink>
+      <div class="mt-auto border-t border-line pt-3">
+        <div class="flex items-center gap-2.5 px-2.5 py-1.5">
+          <span
+            class="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-ink text-[13px] font-semibold text-bg"
+          >
+            {{ avatarLetter }}
+          </span>
+          <div class="min-w-0">
+            <div class="truncate text-[13.5px] font-semibold leading-tight text-ink">
+              {{ displayName }}
+            </div>
+            <div class="text-[11.5px] text-ink-3">{{ roleText }}</div>
+          </div>
+        </div>
+        <div class="mt-1 flex flex-wrap gap-0.5 px-1">
+          <RouterLink
+            :to="{ name: 'settings' }"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+          >
+            设置
+          </RouterLink>
+          <RouterLink
+            v-if="isOwner"
+            :to="{ name: 'admin' }"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+          >
+            管理后台
+          </RouterLink>
+          <button
+            type="button"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+            @click="signOut"
+          >
+            退出
+          </button>
+        </div>
       </div>
     </aside>
 
-    <!-- 手机：顶栏 -->
-    <header class="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-bg/90 px-4 py-3 backdrop-blur lg:hidden">
-      <div class="text-base font-semibold">Keeper</div>
-      <RouterLink :to="{ name: 'settings' }" class="text-sm text-ink-soft">设置</RouterLink>
-    </header>
+    <!-- 主内容区 -->
+    <div class="relative flex min-w-0 flex-1 flex-col">
+      <!-- 手机精简顶栏（仅非对话/非详情页，提供设置入口） -->
+      <header
+        v-if="!hideMobileTopBar"
+        class="flex h-12 shrink-0 items-center justify-between px-5 @[900px]/app:hidden"
+      >
+        <RouterLink :to="{ name: 'assistant' }" class="font-serif text-[19px] font-bold text-ink">
+          Keeper
+        </RouterLink>
+        <div class="flex items-center gap-1">
+          <RouterLink
+            v-if="isOwner"
+            :to="{ name: 'admin' }"
+            class="rounded-[8px] px-2 py-1 text-[12.5px] text-ink-3 hover:bg-line hover:text-ink"
+          >
+            管理后台
+          </RouterLink>
+          <RouterLink :to="{ name: 'settings' }" aria-label="设置">
+            <KIconButton label="设置" size="sm">
+              <KIcon name="gear" :size="18" />
+            </KIconButton>
+          </RouterLink>
+        </div>
+      </header>
 
-    <main class="px-4 pt-4 pb-24 lg:ml-56 lg:px-10 lg:pt-10 lg:pb-16">
-      <!-- D-31 版式规范：内容有最大宽度，宽屏不再把正文拉满整屏 -->
-      <div class="mx-auto w-full max-w-[1040px]">
+      <main
+        class="no-scrollbar min-h-0 flex-1"
+        :class="
+          isFullHeightPage
+            ? 'flex flex-col overflow-hidden'
+            : 'overflow-y-auto px-5 pb-[148px] @[900px]/app:px-14 @[900px]/app:pb-20'
+        "
+      >
         <slot />
-      </div>
-    </main>
+      </main>
+    </div>
 
-    <!-- 投喂不再占 tab：手机中间一个「＋」（D-31） -->
-    <RouterLink
-      :to="{ name: 'ingest' }"
-      class="fixed bottom-16 left-1/2 z-10 flex h-12 w-12 -translate-x-1/2 items-center justify-center rounded-full bg-accent text-xl text-white shadow-lg lg:hidden"
+    <!-- 手机右下悬浮「＋ 投喂」药丸按钮（在 / 与 /confirm 隐藏） -->
+    <button
+      v-if="!hideFab"
+      type="button"
       aria-label="投喂"
+      class="fixed right-[18px] bottom-[calc(76px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-2 rounded-full bg-ink pr-5 pl-4 text-[15px] font-semibold text-bg shadow-[0_8px_24px_rgb(0_0_0/0.20),0_1px_3px_rgb(0_0_0/0.12)] transition-transform active:scale-95 @[900px]/app:hidden"
+      @click="openIngest"
     >
-      ＋
-    </RouterLink>
+      <KIcon name="plus" :size="19" :stroke-width="2.2" />
+      <span>投喂</span>
+    </button>
 
-    <!-- 手机：底部 tab -->
-    <nav class="fixed inset-x-0 bottom-0 z-10 flex border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+    <!-- 快捷投喂面板（与 /ingest 共享 IngestPanel，IA 中仍算单一入口） -->
+    <KSheet v-model:open="ingestOpen" title="投喂" center>
+      <IngestPanel @navigate-confirm="ingestOpen = false" />
+    </KSheet>
+
+    <!-- 手机底部 5 tab 导航 -->
+    <nav
+      aria-label="主导航"
+      class="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-bg/85 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-xl @[900px]/app:hidden"
+    >
       <RouterLink
         v-for="item in navItems"
         :key="item.name"
         :to="{ name: item.name }"
-        class="flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] text-ink-soft"
-        :class="active === item.name ? 'text-accent' : ''"
+        :aria-current="activeNav === item.name ? 'page' : undefined"
+        class="relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors"
+        :class="activeNav === item.name ? 'text-ink' : 'text-ink-3'"
       >
-        <span class="text-base leading-none">{{ item.icon }}</span>
+        <KIcon
+          :name="item.icon as IconName"
+          :size="22"
+          :stroke-width="activeNav === item.name ? 2 : 1.6"
+        />
         <span>{{ item.label }}</span>
+        <span
+          v-if="item.name === 'today' && todayBadge.hasDueToday"
+          class="absolute top-1 left-[calc(50%+9px)] h-1.5 w-1.5 rounded-full bg-seal ring-2 ring-bg"
+        />
       </RouterLink>
     </nav>
   </div>

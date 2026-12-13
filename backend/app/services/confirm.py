@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
+from app.models.relationship import Relationship
 from app.services import ledger as ledger_service
 from app.services import preference_inference as pref_service
 from app.services import profile as profile_service
@@ -81,6 +82,10 @@ class ConfirmationGroup:
     person_id: int | None
     nickname: str
     items: list[ConfirmationItem]
+    # confirmed / pending / None（归属待定）；pending 人的档案页会 404，前端据此隐藏「看档案」
+    person_status: str | None = None
+    # core / pool / None（Batch M1：核心圈分组优先于泛客池）
+    person_circle: str | None = None
 
 
 def _tag_value(content: str) -> str | None:
@@ -369,8 +374,12 @@ async def reject_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
     return ConfirmResult(fact_id=ledger_id, status="rejected", cascaded={"kind": "ledger"})
 
 
-async def confirm_person(session: AsyncSession, person_id: int) -> ConfirmResult:
+async def confirm_person(
+    session: AsyncSession, person_id: int, *, circle: str | None = None
+) -> ConfirmResult:
     """确认一个 AI 抽出来的新人（D-11）：pending → confirmed，从此进档案。"""
+    if circle is not None and circle not in ("core", "pool"):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "圈层只能是 core 或 pool", status_code=400)
     person = await session.get(Person, person_id)
     if person is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认的人", status_code=404)
@@ -384,8 +393,19 @@ async def confirm_person(session: AsyncSession, person_id: int) -> ConfirmResult
 
     person.status = "confirmed"
     session.add(person)
+    final_circle = circle
+    if circle is not None:
+        rel = (
+            await session.execute(select(Relationship).where(Relationship.person_id == person_id))
+        ).scalar_one_or_none()
+        if rel is not None:
+            rel.circle = circle
+            session.add(rel)
     await session.commit()
-    return ConfirmResult(fact_id=person_id, status="confirmed", cascaded={"kind": "new_person"})
+    cascaded: dict[str, Any] = {"kind": "new_person"}
+    if final_circle is not None:
+        cascaded["circle"] = final_circle
+    return ConfirmResult(fact_id=person_id, status="confirmed", cascaded=cascaded)
 
 
 async def reject_person(session: AsyncSession, person_id: int) -> ConfirmResult:
@@ -424,18 +444,23 @@ async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int
 
 
 async def list_confirmations(
-    session: AsyncSession, *, raw_input_id: int | None = None
+    session: AsyncSession,
+    *,
+    raw_input_id: int | None = None,
+    circle: str | None = None,
 ) -> list[ConfirmationGroup]:
-    """待确认条目，按人分组。归属待定的材料单独一组。
+    """待确认条目，按人分组。归属待定的材料单独一组；核心圈排泛客池前（Batch M1）。
 
     组顺序必须**稳定**：用户点掉一条时，剩下的组不能换位置。
     所以不能先按 confidence 全局排序再分组（那样组的先后取决于谁有最低分条目，
     点掉最低分那条，这一组就跑到后面去了）。正确做法是先分组，
-    再按「组内最新一条的时间」给组排序，组内按置信度从低到高（先看不靠谱的）。
+    再按「归属待定 → 核心圈 → 泛客池」及「组内最新一条的时间」给组排序，
+    组内按置信度从低到高（先看不靠谱的）。
     """
     stmt = (
-        select(Fact, Person.nickname)
+        select(Fact, Person.nickname, Person.status, Relationship.circle)
         .join(Person, Person.id == Fact.person_id)
+        .outerjoin(Relationship, Relationship.person_id == Person.id)
         .where(Fact.status == "pending")
         .order_by(Fact.created_at.desc())
     )
@@ -446,11 +471,17 @@ async def list_confirmations(
         )
     rows = (await session.execute(stmt)).all()
 
-    grouped: dict[int, ConfirmationGroup] = {}
-    for fact, nickname in rows:
+    grouped: dict[int | None, ConfirmationGroup] = {}
+    for fact, nickname, person_status, person_circle in rows:
         group = grouped.setdefault(
             fact.person_id,
-            ConfirmationGroup(person_id=fact.person_id, nickname=nickname, items=[]),
+            ConfirmationGroup(
+                person_id=fact.person_id,
+                nickname=nickname,
+                items=[],
+                person_status=person_status,
+                person_circle=person_circle or "core",
+            ),
         )
         group.items.append(
             ConfirmationItem(
@@ -464,49 +495,12 @@ async def list_confirmations(
             )
         )
 
-    # D-11：AI 抽出来的新人。它和这个人名下的事实共用同一个分组（同一个 person_id）。
-    pending_persons = (
-        []
-        if raw_input_id is not None
-        else (
-            (
-                await session.execute(
-                    select(Person)
-                    .where(Person.status == "pending")
-                    .order_by(Person.created_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-    )
-    for person in pending_persons:
-        group = grouped.setdefault(
-            person.id,
-            ConfirmationGroup(person_id=person.id, nickname=person.nickname, items=[]),
-        )
-        group.items.append(
-            ConfirmationItem(
-                id=person.id or 0,
-                content=f"新联系人：{person.nickname}",
-                category="new_person",
-                confidence=person.detected_name_confidence or 0.0,
-                evidence=None,
-                raw_input_id=None,
-                created_at=person.created_at,
-                kind="new_person",
-                extra={
-                    "detected_name": person.nickname,
-                    "confidence": person.detected_name_confidence,
-                },
-            )
-        )
-
     # D-16：待确认的事件与往来也进队列。生日 / 金额抽错代价最高，
     # 所以 confidence 记 0.0 —— 组内排序是「置信度低的在前」，它们会被顶到最上面。
     event_stmt = (
-        select(Event, Person.nickname)
+        select(Event, Person.nickname, Person.status, Relationship.circle)
         .outerjoin(Person, Person.id == Event.person_id)
+        .outerjoin(Relationship, Relationship.person_id == Person.id)
         .where(Event.status == "pending")
         .order_by(Event.created_at.desc())
     )
@@ -515,13 +509,15 @@ async def list_confirmations(
             Event.source_type.in_(("screenshot", "text")), Event.source_id == raw_input_id
         )
     event_rows = (await session.execute(event_stmt)).all()
-    for event, nickname in event_rows:
+    for event, nickname, person_status, person_circle in event_rows:
         group = grouped.setdefault(
             event.person_id,
             ConfirmationGroup(
                 person_id=event.person_id,
                 nickname=nickname or "未挂人",
                 items=[],
+                person_status=person_status,
+                person_circle=person_circle if event.person_id is not None else None,
             ),
         )
         group.items.append(
@@ -544,8 +540,9 @@ async def list_confirmations(
         )
 
     ledger_stmt = (
-        select(Ledger, Person.nickname)
+        select(Ledger, Person.nickname, Person.status, Relationship.circle)
         .join(Person, Person.id == Ledger.person_id)
+        .outerjoin(Relationship, Relationship.person_id == Person.id)
         .where(Ledger.status == "pending")
         .order_by(Ledger.created_at.desc())
     )
@@ -554,10 +551,16 @@ async def list_confirmations(
             Ledger.source_type.in_(("screenshot", "text")), Ledger.source_id == raw_input_id
         )
     ledger_rows = (await session.execute(ledger_stmt)).all()
-    for entry, nickname in ledger_rows:
+    for entry, nickname, person_status, person_circle in ledger_rows:
         group = grouped.setdefault(
             entry.person_id,
-            ConfirmationGroup(person_id=entry.person_id, nickname=nickname, items=[]),
+            ConfirmationGroup(
+                person_id=entry.person_id,
+                nickname=nickname,
+                items=[],
+                person_status=person_status,
+                person_circle=person_circle or "core",
+            ),
         )
         direction = "他给我" if entry.direction == "in" else "我给他"
         occurred = entry.occurred_at.isoformat()
@@ -577,6 +580,58 @@ async def list_confirmations(
                     "amount": str(entry.amount),
                     "occurred_at": entry.occurred_at.isoformat(),
                     "due_date": entry.due_date.isoformat() if entry.due_date else None,
+                },
+            )
+        )
+
+    # D-11：AI 抽出来的新人。它和这个人名下的事实共用同一个分组（同一个 person_id）。
+    # 按 raw_input_id 过滤时也要带出该材料关联的 pending 新人（raw_input.person_id 或本批条目）。
+    pending_person_stmt = (
+        select(Person, Relationship.circle)
+        .outerjoin(Relationship, Relationship.person_id == Person.id)
+        .where(Person.status == "pending")
+        .order_by(Person.created_at.desc())
+    )
+    if raw_input_id is not None:
+        linked_person_ids = {pid for pid in grouped if isinstance(pid, int) and pid > 0}
+        raw_person_subq = select(RawInput.person_id).where(
+            RawInput.id == raw_input_id,
+            RawInput.person_id.is_not(None),
+        )
+        match_cond = Person.id.in_(raw_person_subq)
+        if linked_person_ids:
+            match_cond = or_(match_cond, Person.id.in_(linked_person_ids))
+        pending_person_stmt = pending_person_stmt.where(match_cond)
+
+    pending_persons = (await session.execute(pending_person_stmt)).all()
+    for person, person_circle in pending_persons:
+        resolved_circle = person_circle or "pool"
+        group = grouped.setdefault(
+            person.id,
+            ConfirmationGroup(
+                person_id=person.id,
+                nickname=person.nickname,
+                items=[],
+                person_status=person.status,
+                person_circle=resolved_circle,
+            ),
+        )
+        group.person_status = person.status
+        group.person_circle = resolved_circle
+        group.items.append(
+            ConfirmationItem(
+                id=person.id or 0,
+                content=f"新联系人：{person.nickname}",
+                category="new_person",
+                confidence=person.detected_name_confidence or 0.0,
+                evidence=None,
+                raw_input_id=None,
+                created_at=person.created_at,
+                kind="new_person",
+                extra={
+                    "detected_name": person.nickname,
+                    "confidence": person.detected_name_confidence,
+                    "suggested_circle": resolved_circle,
                 },
             )
         )
@@ -628,15 +683,23 @@ async def list_confirmations(
         grouped[0] = ConfirmationGroup(person_id=None, nickname="归属待定", items=items)
 
     groups = list(grouped.values())
+    if circle in ("core", "pool"):
+        groups = [group for group in groups if group.person_circle == circle]
+
     for group in groups:
         # 组内：置信度低的在前，同分时新的在前
         group.items.sort(key=lambda item: (item.confidence, -item.created_at.timestamp()))
 
-    # 组间：待定组永远第一（不处理就会一直堆着），其余按组内最新一条倒序。
-    # 这个键只依赖「组里还剩什么」，点掉一条只要不是最后一条，组的位置就不动。
+    # 组间：待定组永远第一 → 核心圈第二 → 泛客池第三，组内按最新一条倒序。
     def _group_key(group: ConfirmationGroup) -> tuple[int, float]:
         latest = max(item.created_at for item in group.items)
-        return (0 if group.person_id is None else 1, -latest.timestamp())
+        if group.person_id is None:
+            rank = 0
+        elif group.person_circle == "pool":
+            rank = 2
+        else:
+            rank = 1
+        return (rank, -latest.timestamp())
 
     groups.sort(key=_group_key)
     return groups

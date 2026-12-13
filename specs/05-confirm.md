@@ -58,7 +58,8 @@ GET /api/confirmations
 
 | 函数 | 一句话 | 被谁调用 |
 |---|---|---|
-| `list_confirmations` | 待确认条目按人分组 | `GET /api/confirmations` |
+| `list_confirmations` | 待确认条目按人分组（支持 `raw_input_id` / `circle` 筛选，核心圈排泛客池前） | `GET /api/confirmations` |
+| `confirm_person` | 确认 AI 新人（`pending → confirmed`，可选指定落入 `core`/`pool`） | `POST .../persons/{id}/confirm` |
 | `confirm_fact` | 确认一条事实并级联 | `POST .../confirm` |
 | `reject_fact` | 驳回一条 | `POST .../reject` |
 | `reassign_fact` | 改归属后确认 | `PATCH .../{id}` |

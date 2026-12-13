@@ -39,8 +39,9 @@
 | `preference_inference.cluster_embeddings` | 纯 Python Average Linkage 层次凝聚聚类 | `refresh_inferred_preferences` |
 | `preference_inference.compute_weighted_centroid` | 计算衰减加权归一化簇质心 | `refresh_inferred_preferences` |
 | `preference_inference.search_catalog` | 用簇质心在 `catalog_chunks` 召回 Top-K 礼赠知识卡 | `refresh_inferred_preferences` |
-| `preference_inference.refresh_inferred_preferences` | 执行四步抗干扰偏好推断并写入软建议表 | `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh` |
-| `preference_inference.list_active_preferences` | 列出某人当前活跃（`status='active'`）偏好软建议 | `GET /api/persons/{person_id}/inferred-preferences` |
+| `preference_inference.search_active_products` | 用簇质心（或关键词降级）在自有在售/限定 `products` 召回 Top-K 候选并过状态/预算/禁忌/近一年往来四闸门 | `refresh_inferred_preferences` |
+| `preference_inference.refresh_inferred_preferences` | 执行抗干扰单客推品（自有产品优先、无匹配回落礼赠灵感）并写入软建议表（支持 `temporary=True` 泛客临时匹配） | `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh`、`api/assistant.py` |
+| `preference_inference.list_active_preferences` | 列出某人当前活跃（`status='active'`）软建议，自动过滤已下架或无在售产品的 `product` 项 | `GET /api/persons/{person_id}/inferred-preferences`、`reminder.py`、`api/assistant.py` |
 | `preference_inference.dismiss_preference` | 将一条软建议标为已忽略并记 `dismissed_at` | `POST /api/inferred-preferences/{pref_id}/dismiss` |
 | `preference_inference.schedule_preference_refresh` | 确认新偏好事实后按阈值增量异步触发推断 | `confirm.confirm_fact`、`confirm.reassign_fact`、`facts.create_manual_fact` |
 
@@ -133,22 +134,36 @@
 
 ---
 
-#### `refresh_inferred_preferences(session, user_id: int, person_id: int, *, respect_cooldown: bool = True) -> list[InferredPreference]`
+#### `search_active_products(session, centroid: Sequence[float] | None, *, cluster_texts: Sequence[str], taboos: Sequence[str], confirmed_contents: Sequence[str], budget_max: Decimal | None, recent_ledger_notes: Sequence[str], dismissed_labels: Sequence[str], limit: int = 5) -> list[dict[str, Any]]`
 
-1) **WHAT** —— 执行四步确定性偏好推断，将带真实依据且通过禁忌/防重拦截的软建议写入 `inferred_preferences`。
-2) **WHO** —— `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh`。
-3) **INPUT** —— `user_id`、`person_id`、是否启用 5 分钟手动冷却节流 `respect_cooldown`。
-4) **OUTPUT** —— 该人当前活跃的 `InferredPreference` 列表（最多 5 条）。
+1) **WHAT** —— 在当前用户的 `products` 表中仅检索 `status IN ('active','seasonal')` 商品，按向量余弦（无向量降级文本相关性）召回并依次执行 4 道硬拦截闸门。
+2) **WHO** —— `refresh_inferred_preferences`。
+3) **INPUT** —— 簇质心向量、簇事实文本、个人全量禁忌与已确认事实、预算上限、近 1 年已确认往来备注与已忽略标签。
+4) **OUTPUT** —— 通过四道硬闸门的自有商品候选列表（含 `id / name / category / price_label / is_seasonal / selling_points / scene_tags / avoid_taboos / score`）。
+5) **HAPPY** ——
+   - 闸门 1（状态）：只查 `status IN ('active', 'seasonal')`（`pending`/`archived` 绝不进入候选）
+   - 闸门 2（禁忌硬碰撞）：逐项检查 `product.avoid_taboos` 与商品名/卖点，命中 `relationships.taboo` / `facts(taboo)` / 全量隐性禁忌事实（坚果过敏/控糖/乳糖不耐/养猫等）直接剔除
+   - 闸门 3（预算）：若 `budget_max > 0` 且 `price_min > budget_max * 1.5` 直接剔除
+   - 闸门 4（防重与负反馈）：命中近 1 年 `ledger` 同款消费/赠礼或已 `dismissed` 精确匹配直接剔除
+6) **EDGE** —— 自有在售产品为 0 或全部被闸门剔除时返回 `[]`，由上层自然回落至 `catalog_chunks`。
+
+---
+
+#### `refresh_inferred_preferences(session, user_id: int, person_id: int, *, respect_cooldown: bool = True, temporary: bool = False) -> list[InferredPreference]`
+
+1) **WHAT** —— 执行抗干扰偏好/产品软建议推断（自有在售产品优先，无命中则回落公共礼赠灵感），将带真实依据且通过 4 道硬闸门的 1–3 条软建议写入 `inferred_preferences`（`temporary=True` 时支持泛客池单次按需匹配且不写入自动刷新循环）。
+2) **WHO** —— `POST /api/persons/{person_id}/inferred-preferences/refresh`、`schedule_preference_refresh`、`api/assistant.py`。
+3) **INPUT** —— `user_id`、`person_id`、`respect_cooldown`、`temporary`。
+4) **OUTPUT** —— 该人当前活跃的 `InferredPreference` 列表（产品模式上限 3 条，礼赠模式上限 5 条）。
 5) **HAPPY** ——
    - 校验人物存在（404）；手动刷新命中 5 分钟冷却抛 `RATE_LIMITED` (429)
-   - 拉取该人已确认 `preference` 事实关联非空向量，算 `eff_weight = fact.weight * exp(-age_days / (fact.half_life_days or 180))`，过滤 `< 0.15`；有效数 `< 3` 时清理旧活跃项并返回 `[]`
-   - 并行拉取行为轨事实、全量禁忌（`relationships.taboo` + `facts(taboo)`）、全部已确认事实（核对 `avoid_taboos`）、历史 `dismissed` 项
-   - Average Linkage 聚类，仅保留 `len(cluster) >= 2` 子簇算质心；逐簇查 `catalog_chunks` Top-5 + `rag.search(..., person_id=person_id, source_types=['raw_input'], query_vector=centroid, limit=3)`
-   - 调 `prompts/v1_infer_preference.md` 精排，后置硬校验：① `evidence_fact_ids` 必须非空且全属本簇真实 `fact.id`；② 规则拦截禁忌与 `avoid_taboos`；③ 忽略词精确 + 语义防重（`cos >= 0.85`）
-   - 幂等写入 `inferred_preferences(status='active')`（总活跃上限 5 条），绝不覆盖 `dismissed` 行，绝不写 `facts` / `vector_chunks`
+   - 冷启动门控：有效已确认 `preference` 事实 `< 3` 时清理旧活跃项并返回 `[]`（支持无向量时的降级单簇匹配，以便未配 Embedding 时自有产品库仍可被测试与基础匹配）
+   - 自有在售/限定产品 `>= 1` 时优先走 `search_active_products` + `v2_infer_preference.md`；若自有品无命中或全被禁忌/预算拦截，自动回落 `search_catalog`
+   - 后置硬校验：① `evidence_fact_ids` 非空且全属本簇真实 `fact.id`；② 再次核验禁忌与预算闸门；③ 已忽略精确与语义（`cos >= 0.85`）防重；④ 自有产品必须存在于在售/限定集合
+   - 幂等替换 `status='active'` 行（`temporary=True` 且为泛客池时也可返回即时结果而不触发自动刷新），绝不写 `facts` / `vector_chunks`
 6) **EDGE** ——
-   - 无向量或模型失败 → 安全返回现有活跃列表或空列表，不编造
-   - 跨用户 `person_id` → RLS 下 `session.get(Person, person_id)` 为 None，返回 404
+   - 上游模型失败 → 保留当前活跃列表不清空
+   - 跨用户 `person_id` → RLS 下 404
 
 ---
 

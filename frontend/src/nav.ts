@@ -21,11 +21,11 @@ export interface NavItem {
 /** 业务区一级菜单。桌面侧栏与手机底部 tab 共用这一份。 */
 export const BUSINESS_NAV: NavItem[] = [
   // D-31 + 批次 4：一级菜单收成 5 项；待办已并入「今日」（/todos 保留为二级引导页），腾出独立「往来」。
-  { name: 'assistant', label: '对话', icon: '✦' },
-  { name: 'today', label: '今日', icon: '◎' },
-  { name: 'persons', label: '人', icon: '☺' },
-  { name: 'calendar', label: '日历', icon: '▦' },
-  { name: 'ledger', label: '往来', icon: '¥' },
+  { name: 'assistant', label: '对话', icon: 'chat' },
+  { name: 'today', label: '今日', icon: 'today' },
+  { name: 'persons', label: '人', icon: 'persons' },
+  { name: 'calendar', label: '日历', icon: 'calendar' },
+  { name: 'ledger', label: '往来', icon: 'ledger' },
 ]
 
 /**
@@ -35,9 +35,10 @@ export const BUSINESS_NAV: NavItem[] = [
 export const SECONDARY_ROUTES: Record<string, string> = {
   settings: '左下角账号区「设置」',
   person: '「人」列表 / 「往来」列表点进详情',
+  products: '「人」列表页「产品库 / 导入产品」入口或档案页推荐区',
   admin: '左下角账号区「管理后台」（仅 owner）',
-  // 投喂不再占 tab：手机底部中间的「＋」，桌面右上角的「＋ 投喂」
-  ingest: '手机底部「＋」/ 桌面右上角「＋ 投喂」',
+  // 投喂不再占 tab：手机右下悬浮按钮，桌面侧栏顶部主按钮（快捷键 N）
+  ingest: '手机右下「投喂」悬浮按钮 / 桌面侧栏顶部「投喂」（快捷键 N）',
   // 「确认」是流程态，不是常驻导航：收进今日页的待确认区块
   confirm: '今日页「待确认」区块 / 对话里的待确认卡',
   // 待办主入口已合并到今日页，/todos 保留作深链接引导页（ARCHITECTURE §23.10）

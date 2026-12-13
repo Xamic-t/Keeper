@@ -20,8 +20,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        theme_color: '#FAF7F2',
-        background_color: '#FAF7F2',
+        theme_color: '#F6F4EF',
+        background_color: '#F6F4EF',
         icons: [
           { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -57,6 +57,9 @@ export default defineConfig({
     // 验收时要和日常开发并存：e2e 起一份指向新后端的实例，不抢 5173
     port: Number(process.env.VITE_PORT ?? 5173),
     host: true,
+    // 手机在外网演示时走临时隧道，Vite 6 默认拦未知 Host（403）。
+    // 只放行隧道域名后缀，本地与 e2e 的 127.0.0.1 访问不受影响。
+    allowedHosts: ['.loca.lt', '.pinggy-free.link', '.pinggy.net'],
     // 端口被占时直接报错，别自己往上跳。
     // 验收脚本按固定端口写地址，偷偷跳到 5174/5175 会让 e2e 连到旧进程上，查半天。
     strictPort: true,

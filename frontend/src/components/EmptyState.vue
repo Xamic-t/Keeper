@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NCard, NEmpty } from 'naive-ui'
+import KEmpty from '@/ui/KEmpty.vue'
 
 withDefaults(
   defineProps<{
@@ -11,15 +11,7 @@ withDefaults(
 </script>
 
 <template>
-  <NCard
-    class="flex flex-col items-center gap-2 px-6 py-12 text-center"
-    :content-style="{ padding: 0 }"
-  >
-    <NEmpty :description="title">
-      <template #extra>
-        <div v-if="hint" class="text-sm text-ink-soft">{{ hint }}</div>
-        <slot />
-      </template>
-    </NEmpty>
-  </NCard>
+  <KEmpty :title="title" :description="hint">
+    <slot />
+  </KEmpty>
 </template>

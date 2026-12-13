@@ -18,7 +18,7 @@ ARCHITECTURE §16.2 与 `docs/07`。
 """
 
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, status
 from pydantic import BaseModel, Field
@@ -34,6 +34,8 @@ from app.services import auth as auth_service
 from app.services import embedding as embedding_service
 from app.services import ledger as ledger_service
 from app.services import person as person_service
+from app.services import preference_inference as pref_service
+from app.services import product as product_service
 from app.services import profile as profile_service
 from app.services import rag as rag_service
 from app.services import today as today_service
@@ -96,6 +98,7 @@ class TodayOut(BaseModel):
 class PersonBrief(BaseModel):
     id: int
     nickname: str
+    circle: str = "core"
     stage: str
     tags: list[str] = []
     last_interaction_at: str | None = None
@@ -116,9 +119,12 @@ class PersonDateOut(BaseModel):
 class PersonDetailOut(BaseModel):
     id: int
     nickname: str
+    circle: str = "core"
     aliases: list[str] = []
     stage: str
     roles: list[str] = []
+    gift_budget_min: str | None = None
+    gift_budget_max: str | None = None
     birthday: str | None = None
     taboo: list[str] = []
     tags: list[str] = []
@@ -190,11 +196,14 @@ async def assistant_today(session: Session) -> dict[str, Any]:
 async def assistant_persons(
     session: Session,
     keyword: Annotated[str | None, Query(description="昵称或别名的一部分")] = None,
+    circle: Annotated[Literal["core", "pool"] | None, Query(description="圈层筛选")] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> dict[str, Any]:
-    """按关键词找人。不传关键词就是最近更新的人。"""
+    """按关键词跨圈全库找人；不传关键词且不指定圈层时默认聚焦核心圈（Batch M1）。"""
+    default_circle = None if (keyword or "").strip() else "core"
+    effective_circle = circle if circle is not None else default_circle
     items, total = await person_service.list_persons(
-        session, offset=0, limit=limit, keyword=keyword
+        session, offset=0, limit=limit, keyword=keyword, circle=effective_circle
     )
     return ok(
         PersonListOut(
@@ -203,6 +212,7 @@ async def assistant_persons(
                 PersonBrief(
                     id=item.person.id or 0,
                     nickname=item.person.nickname,
+                    circle=item.relationship.circle,
                     stage=item.relationship.stage,
                     tags=item.tags,
                     last_interaction_at=item.relationship.last_interaction_at.isoformat()
@@ -215,32 +225,43 @@ async def assistant_persons(
     )
 
 
-@router.get("/persons/{person_id}", response_model=DataResponse[PersonDetailOut], summary="档案")
-async def assistant_person(session: Session, person_id: int) -> dict[str, Any]:
-    """一个人的身份、关系、标签、四类计数。**不含事实列表**（那是另一个接口）。"""
-    detail = await person_service.get_person_detail(session, person_id)
+def _person_detail_out(detail: PersonDetailData, dates: list[dict[str, Any]]) -> PersonDetailOut:
     relationship = detail.relationship
     birthday = relationship.birthday_solar.isoformat() if relationship.birthday_solar else None
-    return ok(
-        PersonDetailOut(
-            id=detail.person.id or 0,
-            nickname=detail.person.nickname,
-            aliases=[str(item) for item in (detail.person.aliases or [])],
-            stage=relationship.stage,
-            roles=[str(item) for item in (relationship.roles or [])],
-            birthday=birthday,
-            taboo=[str(item) for item in (relationship.taboo or [])],
-            tags=detail.tags,
-            note=detail.person.note,
-            total_in=str(relationship.total_in),
-            total_out=str(relationship.total_out),
-            counts=detail.counts,
-            dates=[
-                PersonDateOut(**item)
-                for item in await assistant_service.person_dates(session, person_id)
-            ],
-        )
+    return PersonDetailOut(
+        id=detail.person.id or 0,
+        nickname=detail.person.nickname,
+        circle=relationship.circle,
+        aliases=[str(item) for item in (detail.person.aliases or [])],
+        stage=relationship.stage,
+        roles=[str(item) for item in (relationship.roles or [])],
+        gift_budget_min=(
+            str(relationship.gift_budget_min)
+            if relationship.gift_budget_min is not None
+            else None
+        ),
+        gift_budget_max=(
+            str(relationship.gift_budget_max)
+            if relationship.gift_budget_max is not None
+            else None
+        ),
+        birthday=birthday,
+        taboo=[str(item) for item in (relationship.taboo or [])],
+        tags=detail.tags,
+        note=detail.person.note,
+        total_in=str(relationship.total_in),
+        total_out=str(relationship.total_out),
+        counts=detail.counts,
+        dates=[PersonDateOut(**item) for item in dates],
     )
+
+
+@router.get("/persons/{person_id}", response_model=DataResponse[PersonDetailOut], summary="档案")
+async def assistant_person(session: Session, person_id: int) -> dict[str, Any]:
+    """一个人的身份、关系、预算、标签、四类计数。**不含事实列表**（那是另一个接口）。"""
+    detail = await person_service.get_person_detail(session, person_id)
+    dates = await assistant_service.person_dates(session, person_id)
+    return ok(_person_detail_out(detail, dates))
 
 
 @router.get(
@@ -335,18 +356,142 @@ async def assistant_search(
     session: Session,
     q: Annotated[str, Query(min_length=1, max_length=200)],
     limit: Annotated[int, Query(ge=1, le=20)] = 5,
+    person_id: Annotated[int | None, Query(ge=1)] = None,
+    source_types: Annotated[list[str] | None, Query()] = None,
+    layers: Annotated[list[str] | None, Query()] = None,
+    categories: Annotated[list[str] | None, Query()] = None,
+    exclude_categories: Annotated[list[str] | None, Query()] = None,
 ) -> dict[str, Any]:
-    """按语义（或关键词）找"哪份材料提过这件事"。
-
-    `semantic=false` 表示没配向量模型、这次走的是关键词匹配：
-    模型看到这个字段就该知道"没搜到不代表没记过"，而不是断言"你没提过"。
-    """
-    items = await rag_service.search(session, q, limit=limit)
+    """按语义（或关键词）分层检索历史资料与事实。"""
+    items = await rag_service.search(
+        session,
+        q,
+        limit=limit,
+        person_id=person_id,
+        source_types=source_types,
+        layers=layers,
+        categories=categories,
+        exclude_categories=exclude_categories,
+    )
     return ok(
         SearchOut(
             query=q,
             semantic=embedding_service.available(),
             items=[SearchItemOut(**item) for item in items],
+        )
+    )
+
+
+class AssistantProductItemOut(BaseModel):
+    id: int
+    name: str
+    category: str
+    price_label: str | None = None
+    status: str
+    selling_points: str | None = None
+    scene_tags: list[str] = []
+    target_audience: str | None = None
+    avoid_taboos: list[str] = []
+
+
+class AssistantProductListOut(BaseModel):
+    active_count: int
+    items: list[AssistantProductItemOut]
+
+
+class AssistantRecommendationItemOut(BaseModel):
+    id: int
+    kind: str
+    product_id: int | None = None
+    label: str
+    price_label: str | None = None
+    is_seasonal: bool = False
+    reason: str
+    evidence_fact_ids: list[int] = []
+    confidence: float
+
+
+class AssistantRecommendationListOut(BaseModel):
+    person_id: int
+    active_product_count: int
+    items: list[AssistantRecommendationItemOut]
+
+
+def _assistant_product_out(prod: Any) -> AssistantProductItemOut:
+    return AssistantProductItemOut(
+        id=prod.id or 0,
+        name=prod.name,
+        category=prod.category,
+        price_label=pref_service.format_price_label(prod.price_min, prod.price_max),
+        status=prod.status,
+        selling_points=prod.selling_points,
+        scene_tags=[str(t) for t in (prod.scene_tags or [])],
+        target_audience=prod.target_audience,
+        avoid_taboos=[str(t) for t in (prod.avoid_taboos or [])],
+    )
+
+
+def _assistant_rec_out(row: Any) -> AssistantRecommendationItemOut:
+    return AssistantRecommendationItemOut(
+        id=row.id or 0,
+        kind=row.kind,
+        product_id=row.product_id,
+        label=row.label,
+        price_label=row.price_label,
+        is_seasonal=row.is_seasonal,
+        reason=row.reason,
+        evidence_fact_ids=[int(x) for x in (row.evidence_fact_ids or [])],
+        confidence=row.confidence,
+    )
+
+
+@router.get(
+    "/products",
+    response_model=DataResponse[AssistantProductListOut],
+    summary="检索自有在售产品库",
+)
+async def assistant_products(
+    session: Session,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    category: Annotated[str | None, Query(max_length=50)] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> dict[str, Any]:
+    """返回当前用户自有在售/季节限定产品（已下架与待确认绝不返回）。"""
+    all_items = await product_service.list_products(session, category=category, q=q)
+    sellable = [p for p in all_items if p.status in ("active", "seasonal")][:limit]
+    active_count = await product_service.count_active_products(session)
+    return ok(
+        AssistantProductListOut(
+            active_count=active_count,
+            items=[_assistant_product_out(p) for p in sellable],
+        )
+    )
+
+
+@router.get(
+    "/persons/{person_id}/recommendations",
+    response_model=DataResponse[AssistantRecommendationListOut],
+    summary="查某人的推品与礼赠软建议",
+)
+async def assistant_person_recommendations(
+    session: Session,
+    person_id: int,
+    refresh: Annotated[bool, Query(description="为 true 时按需即时重算一次")] = False,
+) -> dict[str, Any]:
+    """读取或按需临时计算某人的产品/礼赠软建议（仅读/落软建议表，绝不写 facts）。"""
+    user_id = int(session.info.get("rls_user_id") or 0)
+    if refresh:
+        rows = await pref_service.refresh_inferred_preferences(
+            session, user_id, person_id, respect_cooldown=False, temporary=True
+        )
+    else:
+        rows = await pref_service.list_active_preferences(session, person_id)
+    active_product_count = await product_service.count_active_products(session)
+    return ok(
+        AssistantRecommendationListOut(
+            person_id=person_id,
+            active_product_count=active_product_count,
+            items=[_assistant_rec_out(r) for r in rows],
         )
     )
 

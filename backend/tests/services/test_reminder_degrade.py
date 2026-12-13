@@ -447,7 +447,7 @@ async def test_v2_reminder_dual_track_isolates_habits_and_taboos(
             session, event, person_id, "d3", days_left=3
         )
 
-    assert reminder_service.PROMPT_VERSION == "v2"
+    assert reminder_service.PROMPT_VERSION == "v3"
     assert payload["degraded"] is False
     assert '"track_a_preferences"' in captured_prompt
     assert '"track_b_constraints"' in captured_prompt

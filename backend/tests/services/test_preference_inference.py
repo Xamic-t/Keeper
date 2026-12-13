@@ -19,6 +19,7 @@ from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
 from app.services import embedding, rag
 from app.services import preference_inference as pref_service
+from app.services import profile as profile_service
 from app.services.vision import ModelReply, vision
 from scripts.seed_catalog import seed_catalog_session
 from tests.conftest import Account, rls_session
@@ -235,12 +236,13 @@ async def test_anti_interference_pipeline_and_hard_guards(
             content="很久以前喜欢白茶",
             category="preference",
             layer="attitude",
-            weight=0.2,
+            weight=1.0,
             half_life_days=180,
             confidence=0.8,
             source_type="manual",
             status="confirmed",
-            last_confirmed_at=datetime.now(UTC) - timedelta(days=365),
+            # 540 天 = 3 个半衰期 → 0.5^3 = 0.125 < MIN_EFF_WEIGHT(0.15)
+            last_confirmed_at=datetime.now(UTC) - timedelta(days=540),
         )
         f_sleep = Fact(
             user_id=single_user.id,
@@ -408,3 +410,79 @@ async def test_anti_interference_pipeline_and_hard_guards(
             )
         ).scalars().all()
         assert len(all_rows) == 1 and all_rows[0].status == "dismissed"
+
+
+async def test_effective_weight_single_decay_matches_profile_after_refresh_weights(
+    single_user: Account,
+) -> None:
+    """_effective_weight 与 profile.compute_weight 同源，refresh_weights 后不二次衰减。"""
+    now = datetime.now(UTC)
+    half_life_ago = now - timedelta(days=180)
+    three_half_lives_ago = now - timedelta(days=540)
+
+    async with rls_session(single_user.id) as session:
+        person = Person(user_id=single_user.id, nickname="权重校验")
+        session.add(person)
+        await session.flush()
+        assert person.id is not None
+
+        f_half = Fact(
+            user_id=single_user.id,
+            person_id=person.id,
+            content="喜欢单丛",
+            category="preference",
+            half_life_days=180,
+            weight=1.0,
+            confidence=0.9,
+            source_type="manual",
+            status="confirmed",
+            last_confirmed_at=half_life_ago,
+        )
+        f_stale = Fact(
+            user_id=single_user.id,
+            person_id=person.id,
+            content="三年前喜欢喝可乐",
+            category="preference",
+            half_life_days=180,
+            weight=1.0,
+            confidence=0.9,
+            source_type="manual",
+            status="confirmed",
+            last_confirmed_at=three_half_lives_ago,
+        )
+        f_manual_low = Fact(
+            user_id=single_user.id,
+            person_id=person.id,
+            content="手工调低权重",
+            category="preference",
+            half_life_days=180,
+            weight=0.1,
+            confidence=0.9,
+            source_type="manual",
+            status="confirmed",
+            last_confirmed_at=now,
+        )
+        session.add_all([f_half, f_stale, f_manual_low])
+        await session.commit()
+
+        expected_half = profile_service.compute_weight(180, half_life_ago, today=now.date())
+        expected_stale = profile_service.compute_weight(
+            180, three_half_lives_ago, today=now.date()
+        )
+        assert expected_half == pytest.approx(0.5)
+        assert expected_stale == pytest.approx(0.125)
+
+        # 每日任务跑之前：fact.weight=1.0，但有效权重已做单次衰减
+        assert pref_service._effective_weight(f_half, now) == pytest.approx(expected_half)
+        assert pref_service._effective_weight(f_stale, now) == pytest.approx(expected_stale)
+        assert pref_service._effective_weight(f_stale, now) < pref_service.MIN_EFF_WEIGHT
+        assert pref_service._effective_weight(f_manual_low, now) == pytest.approx(0.1)
+
+        # 每日任务把衰减结果写回 fact.weight 之后：不得再叠乘第二次衰减
+        updated = await profile_service.refresh_weights(session)
+        assert updated >= 2
+        await session.refresh(f_half)
+        await session.refresh(f_stale)
+        assert f_half.weight == pytest.approx(expected_half)
+        assert pref_service._effective_weight(f_half, now) == pytest.approx(expected_half)
+        assert pref_service._effective_weight(f_stale, now) == pytest.approx(expected_stale)

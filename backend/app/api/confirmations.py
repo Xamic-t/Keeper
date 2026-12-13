@@ -6,7 +6,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +39,13 @@ class ConfirmationItemOut(BaseModel):
 class ConfirmationGroupOut(BaseModel):
     person_id: int | None = None
     nickname: str
+    person_status: str | None = None
+    person_circle: str | None = None
     items: list[ConfirmationItemOut]
+
+
+class ConfirmPersonIn(BaseModel):
+    circle: Literal["core", "pool"] | None = None
 
 
 class ConfirmResultOut(BaseModel):
@@ -73,6 +79,8 @@ def _group_out(group: Any) -> ConfirmationGroupOut:
     return ConfirmationGroupOut(
         person_id=group.person_id,
         nickname=group.nickname,
+        person_status=group.person_status,
+        person_circle=group.person_circle,
         items=[
             ConfirmationItemOut(
                 id=item.id,
@@ -102,9 +110,15 @@ async def list_confirmations(
         int | None,
         Query(ge=1, description="只看某条材料抽出来的东西（v3.8 · docs/50 F2）"),
     ] = None,
+    circle: Annotated[
+        Literal["core", "pool"] | None,
+        Query(description="按圈层筛选（Batch M1：core / pool）"),
+    ] = None,
 ) -> dict[str, Any]:
     """按人分组返回待确认条目，每条带出处（evidence + 原图地址）。"""
-    groups = await confirm_service.list_confirmations(session, raw_input_id=raw_input_id)
+    groups = await confirm_service.list_confirmations(
+        session, raw_input_id=raw_input_id, circle=circle
+    )
     return ok([_group_out(group) for group in groups])
 
 
@@ -118,9 +132,12 @@ async def list_confirmations(
 async def confirm_person(
     person_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
+    payload: Annotated[ConfirmPersonIn | None, Body()] = None,
 ) -> dict[str, Any]:
-    """D-11：确认前这个人不进人列表 / 档案 / 助理找人结果。"""
-    result = await confirm_service.confirm_person(session, person_id)
+    """D-11：确认前这个人不进人列表 / 档案 / 助理找人结果；可一键选落入核心圈/泛客池。"""
+    result = await confirm_service.confirm_person(
+        session, person_id, circle=payload.circle if payload else None
+    )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
     )

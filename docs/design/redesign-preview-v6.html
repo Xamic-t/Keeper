@@ -1,0 +1,1381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keeper · 重设计预览 v6 · 「档案」</title>
+<!--
+  Keeper 前端重设计 · 第一阶段交互样张（v6）
+  - 纯静态单文件，零外部依赖，直接双击打开
+  - 顶栏可切：手机 390 / 桌面 1440、纸（日间）/ 夜（暗光）、屏幕、重播对话、设计规范
+  - 所有数据为虚构演示；字段严格对齐 frontend/src/api/types.ts，不预设后端没有的数据
+-->
+<style>
+:root{
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","Source Han Serif CN","STSong",serif;
+  --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%}
+body{background:#E7E3DC;color:#1D1915;font-family:var(--sans);-webkit-font-smoothing:antialiased;transition:background .3s}
+body.pv-night{background:#0B0A09;color:#ECE6DB}
+button{font:inherit;color:inherit;cursor:pointer}
+input,textarea,select{font:inherit;color:inherit}
+
+/* ========== 预览外壳（不属于产品） ========== */
+.pv-bar{position:sticky;top:0;z-index:100;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px 24px;background:rgba(231,227,220,.82);backdrop-filter:blur(14px);border-bottom:1px solid rgba(0,0,0,.06)}
+body.pv-night .pv-bar{background:rgba(11,10,9,.82);border-color:rgba(255,255,255,.06)}
+.pv-brand{display:flex;align-items:baseline;gap:10px;margin-right:auto}
+.pv-brand b{font-family:var(--serif);font-size:18px;letter-spacing:.02em}
+.pv-brand span{font-size:12px;opacity:.6}
+.pv-seg{display:inline-flex;background:rgba(0,0,0,.055);border-radius:9px;padding:2px}
+body.pv-night .pv-seg{background:rgba(255,255,255,.07)}
+.pv-seg button{border:0;background:none;padding:6px 11px;font-size:12.5px;border-radius:7px;opacity:.65;white-space:nowrap}
+.pv-seg button.on{background:#fff;opacity:1;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+body.pv-night .pv-seg button.on{background:#2A2724}
+.pv-btn{border:1px solid rgba(0,0,0,.12);background:none;border-radius:8px;padding:6px 12px;font-size:12.5px}
+body.pv-night .pv-btn{border-color:rgba(255,255,255,.14)}
+.pv-stage{display:flex;justify-content:center;align-items:flex-start;gap:44px;padding:36px 24px 80px;flex-wrap:wrap}
+.pv-stage.desk{flex-direction:column;align-items:center}
+.pv-notes{width:320px;font-size:13px;line-height:1.75;padding-top:24px}
+.pv-stage.desk .pv-notes{width:min(1100px,100%);padding-top:0;columns:2;column-gap:40px}
+.pv-notes h3{font-family:var(--serif);font-size:20px;margin-bottom:4px}
+.pv-notes .route{font-family:var(--mono);font-size:11.5px;opacity:.55;margin-bottom:14px}
+.pv-notes ul{list-style:none}
+.pv-notes li{padding:8px 0;border-top:1px solid rgba(0,0,0,.08);break-inside:avoid}
+body.pv-night .pv-notes li{border-color:rgba(255,255,255,.08)}
+.pv-notes li b{font-weight:600}
+.pv-notes .hint{margin-top:16px;font-size:12px;opacity:.55}
+
+.phone{width:414px;height:868px;padding:12px;border-radius:60px;background:#0D0D0D;box-shadow:0 0 0 1px #2c2c2c inset,0 30px 80px rgba(0,0,0,.28),0 4px 12px rgba(0,0,0,.15);position:relative;flex:none}
+.phone-screen{width:390px;height:844px;border-radius:48px;overflow:hidden;position:relative;transform:translateZ(0)}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:122px;height:35px;border-radius:20px;background:#000;z-index:60;pointer-events:none}
+.home-ind{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:134px;height:5px;border-radius:3px;background:currentColor;opacity:.85;z-index:60;pointer-events:none}
+.win-wrap{position:relative;flex:none}
+.win{width:1440px;height:900px;border-radius:12px;overflow:hidden;transform-origin:0 0;box-shadow:0 0 0 1px rgba(0,0,0,.12),0 40px 100px rgba(0,0,0,.25);display:flex;flex-direction:column}
+.win-chrome{height:38px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;background:#E2DED6;border-bottom:1px solid rgba(0,0,0,.08)}
+body.pv-night .win-chrome{background:#1E1C1A;border-color:rgba(255,255,255,.06)}
+.win-chrome i{width:12px;height:12px;border-radius:50%;background:#CFC8BC;display:inline-block;margin-right:6px}
+body.pv-night .win-chrome i{background:#3A3632}
+.win-url{flex:0 1 420px;margin:0 auto;height:24px;border-radius:6px;background:rgba(255,255,255,.6);font:12px/24px var(--mono);text-align:center;opacity:.8}
+body.pv-night .win-url{background:rgba(255,255,255,.06)}
+.win-body{flex:1;min-height:0}
+
+/* ========== 产品：设计令牌 ========== */
+.app,.tok{
+  --bg:#F6F4EF;--bg-2:#EEEBE4;--surface:#FFFFFF;--ink:#1D1915;--ink-2:#5B544C;--ink-3:#958C81;
+  --line:rgba(29,25,21,.085);--line-2:rgba(29,25,21,.17);
+  --seal:#B3322A;--seal-soft:rgba(179,50,42,.075);
+  --moss:#4D7457;--ochre:#94701F;--ochre-soft:rgba(148,112,31,.1);
+  --shadow:0 1px 2px rgba(29,25,21,.04),0 10px 32px rgba(29,25,21,.1);--scrim:rgba(24,20,16,.3);
+}
+.app[data-theme=night],.tok[data-theme=night]{
+  --bg:#131210;--bg-2:#1B1916;--surface:#1E1C19;--ink:#ECE6DB;--ink-2:#A39A8E;--ink-3:#6E675E;
+  --line:rgba(236,230,219,.075);--line-2:rgba(236,230,219,.15);
+  --seal:#E0604F;--seal-soft:rgba(224,96,79,.13);
+  --moss:#86AD90;--ochre:#C9A257;--ochre-soft:rgba(201,162,87,.12);
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 16px 40px rgba(0,0,0,.5);--scrim:rgba(0,0,0,.55);
+}
+.app{position:relative;width:100%;height:100%;display:flex;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.6 var(--sans);letter-spacing:.005em;container:app/inline-size;transition:background .3s,color .3s}
+.app *{-webkit-tap-highlight-color:transparent}
+:where(.app button){background:none;border:0;text-align:inherit}
+.app :focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:6px}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.serif{font-family:var(--serif)}
+.ic{display:block;flex:none}
+.muted{color:var(--ink-3)}
+
+/* ---------- 外壳：手机 ---------- */
+.side{display:none}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.sb{height:54px;flex:none;display:flex;align-items:flex-end;justify-content:space-between;padding:0 32px 10px 40px;font:600 15px/1 var(--sans)}
+.sb .sig{display:flex;gap:6px;align-items:center}
+.scroll{flex:1;overflow-y:auto;overflow-x:hidden;padding:0 20px 150px;scrollbar-width:none;scroll-behavior:auto}
+.scroll::-webkit-scrollbar{display:none}
+.tabbar{position:absolute;left:0;right:0;bottom:0;height:86px;padding:6px 6px 32px;display:flex;background:color-mix(in srgb,var(--bg) 84%,transparent);backdrop-filter:saturate(1.5) blur(20px);-webkit-backdrop-filter:saturate(1.5) blur(20px);border-top:1px solid var(--line);z-index:20}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--ink-3);font-size:10.5px;font-weight:500;position:relative;transition:color .2s}
+.tab.on{color:var(--ink)}
+.tab.on .ic{stroke-width:2}
+.tab .dot{position:absolute;top:2px;left:calc(50% + 9px);width:6px;height:6px;border-radius:50%;background:var(--seal);box-shadow:0 0 0 2px var(--bg)}
+.fab{position:absolute;right:18px;bottom:104px;height:52px;padding:0 22px 0 16px;border-radius:26px;background:var(--ink);color:var(--bg)!important;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.2),0 1px 3px rgba(0,0,0,.12);z-index:21;transition:transform .25s var(--ease),opacity .2s}
+.fab:active{transform:scale(.95)}
+.dock{position:absolute;left:0;right:0;bottom:86px;z-index:19;padding:8px 14px 10px;background:linear-gradient(to top,var(--bg) 70%,transparent)}
+.dock:empty{display:none}
+
+/* ---------- 外壳：桌面（容器查询，Phase 2 对应 Tailwind 4 的 @container） ---------- */
+@container app (min-width: 900px){
+  .side{display:flex;flex-direction:column;width:248px;flex:none;border-right:1px solid var(--line);background:var(--bg-2);padding:22px 14px 16px}
+  .sb,.tabbar,.fab{display:none!important}
+  .scroll{padding:0 56px 80px}
+  .dock{bottom:0;padding:10px 56px 22px}
+  .dock>*{max-width:720px;margin:0 auto}
+}
+.brand{display:flex;align-items:baseline;justify-content:space-between;padding:0 10px 18px}
+.wm{font-family:var(--serif);font-weight:700;font-size:21px;letter-spacing:.02em}
+.side .date{font-size:12px;color:var(--ink-3)}
+.side-ingest{width:100%;justify-content:space-between!important;margin-bottom:18px}
+.side-ingest kbd{font:11px var(--mono);opacity:.55;border:1px solid currentColor;border-radius:4px;padding:0 5px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{display:flex;align-items:center;gap:12px;height:38px;padding:0 10px;border-radius:8px;color:var(--ink-2);font-size:14.5px;transition:background .15s,color .15s;position:relative}
+.nav button:hover{background:var(--line)}
+.nav button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 0 0 1px var(--line)}
+.nav .dot{width:6px;height:6px;border-radius:50%;background:var(--seal);margin-left:auto}
+.side-foot{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
+.acct{display:flex;align-items:center;gap:10px;padding:6px 10px}
+.acct .av{width:30px;height:30px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font:600 13px var(--sans)}
+.acct b{font-size:13.5px;font-weight:600;display:block;line-height:1.2}
+.acct span{font-size:11.5px;color:var(--ink-3)}
+.foot-links{display:flex;gap:2px;padding:6px 4px 0;flex-wrap:wrap}
+.foot-links button{font-size:12.5px;color:var(--ink-3);padding:4px 6px;border-radius:6px}
+.foot-links button:hover{color:var(--ink);background:var(--line)}
+
+/* ---------- 基础组件 ---------- */
+.btn{height:42px;padding:0 16px;border-radius:10px;border:1px solid transparent!important;font-size:14.5px;font-weight:550;display:inline-flex!important;align-items:center;justify-content:center;gap:6px;color:var(--ink);transition:background .15s,transform .12s,opacity .15s;white-space:nowrap}
+.btn:active{transform:scale(.97)}
+.btn-pri{background:var(--ink)!important;color:var(--bg)!important}
+.btn-seal{background:var(--seal)!important;color:#fff!important}
+.btn-line{border-color:var(--line-2)!important}
+.btn-line:hover,.btn-text:hover{background:var(--line)!important}
+.btn-text{color:var(--ink-2)}
+.btn-sm{height:32px;padding:0 12px;font-size:13px;border-radius:8px}
+.icon-btn{width:38px;height:38px;border-radius:10px;display:grid!important;place-items:center;color:var(--ink-2)}
+.icon-btn:hover{background:var(--line)!important}
+.link{color:var(--ink-2);font-size:13px;display:inline-flex!important;align-items:center;gap:2px}
+.link:hover{color:var(--ink)}
+.chip{height:32px;padding:0 13px;border-radius:16px;border:1px solid var(--line-2)!important;font-size:13px;white-space:nowrap;color:var(--ink-2);display:inline-flex!important;align-items:center;gap:4px;flex:none;transition:all .15s}
+.chip.on{background:var(--ink)!important;color:var(--bg);border-color:var(--ink)!important}
+.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 0}
+.chips::-webkit-scrollbar{display:none}
+.seg{display:inline-flex;background:var(--bg-2);border-radius:10px;padding:3px;gap:2px}
+.app[data-theme=night] .seg{background:#0E0D0B}
+.seg button{height:30px;padding:0 12px;border-radius:7px;font-size:13px;color:var(--ink-2);white-space:nowrap}
+.seg button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px var(--line)}
+.ptag{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border-radius:6px;background:var(--bg-2);font-size:12.5px;color:var(--ink-2)}
+.app[data-theme=night] .ptag{background:#23201C}
+.ptag.pin{color:var(--ink);font-weight:550}
+.badge{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:5px;font-size:12px;font-weight:600;white-space:nowrap}
+.b-seal{background:var(--seal-soft);color:var(--seal)}
+.b-ochre{background:var(--ochre-soft);color:var(--ochre)}
+.b-mute{background:var(--bg-2);color:var(--ink-2)}
+.app[data-theme=night] .b-mute{background:#23201C}
+.seal-mk{width:26px;height:26px;border:1.5px solid var(--seal);color:var(--seal);border-radius:4px;display:grid;place-items:center;font:700 14px/1 var(--serif);transform:rotate(-4deg);flex:none}
+.field{display:block;margin-bottom:16px}
+.field>span{display:block;font-size:12.5px;color:var(--ink-3);margin-bottom:6px;font-weight:500}
+.input{width:100%;height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line-2);background:var(--surface);outline:none;transition:border .15s,box-shadow .15s;font-size:15px}
+textarea.input{height:auto;padding:11px 14px;resize:none;line-height:1.6}
+.input:focus{border-color:var(--ink);box-shadow:0 0 0 3px var(--line)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.chk{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line-2)!important;flex:none;margin-top:1px;display:grid!important;place-items:center;position:relative;transition:all .22s var(--ease)}
+.chk::after{content:"";position:absolute;inset:-11px}
+.chk svg{opacity:0;transform:scale(.4);transition:all .22s var(--ease)}
+.chk.on{background:var(--ink)!important;border-color:var(--ink)!important;color:var(--bg)}
+.chk.on svg{opacity:1;transform:none}
+
+/* ---------- 页面通用 ---------- */
+.page{max-width:1040px;margin:0 auto}
+.page.narrow{max-width:720px}
+.ph{padding:10px 0 22px}
+.ph-row{display:flex;align-items:flex-end;justify-content:space-between;gap:16px}
+.ov{font-size:12px;color:var(--ink-3);letter-spacing:.08em}
+.t1{font-family:var(--serif);font-weight:700;font-size:32px;line-height:1.15;letter-spacing:.01em;margin-top:4px}
+.ph-sub{color:var(--ink-2);font-size:14px;margin-top:8px}
+@container app (min-width: 900px){
+  .ph{padding:52px 0 30px}
+  .t1{font-size:38px}
+}
+.sec{margin-top:30px}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.sec-h h2{font-size:13px;font-weight:600;color:var(--ink-2);letter-spacing:.06em}
+.sec-h .cnt{color:var(--ink-3);font-weight:500;margin-left:6px;letter-spacing:0}
+.empty{padding:28px 0;text-align:center;color:var(--ink-3);font-size:13.5px}
+.fade-in{animation:fadeIn .35s var(--ease) both}
+@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* ---------- 今日 ---------- */
+.today{display:flex;flex-direction:column}
+.today .col-main,.today .rail{display:contents}
+.o-pend{order:0;margin-top:0!important}.o-rem{order:1}.o-todo{order:2}.o-week{order:3}.o-rec{order:4}
+@container app (min-width: 900px){
+  .today{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:56px;align-items:start}
+  .today .col-main,.today .rail{display:block}
+  .today .rail{position:sticky;top:24px}
+  .today .rail .sec:first-child{margin-top:0}
+  .today .col-main>.sec:first-child{margin-top:0}
+}
+.pend{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:14px;background:var(--seal-soft);width:100%;transition:transform .15s}
+.pend:active{transform:scale(.99)}
+.pend .seal-n{width:42px;height:42px;border:1.5px solid var(--seal);border-radius:6px;display:grid;place-items:center;color:var(--seal);font:700 19px/1 var(--sans);transform:rotate(-4deg);flex:none}
+.pend b{display:block;font-size:15px;font-weight:600}
+.pend .s{font-size:12.5px;color:var(--ink-2)}
+.pend .ic{margin-left:auto;color:var(--seal)}
+.rem{padding:18px 0;border-bottom:1px solid var(--line)}
+.kick{font-size:12px;font-weight:600;letter-spacing:.05em;color:var(--ink-3);display:flex;align-items:center;gap:8px}
+.kick.seal{color:var(--seal)}
+.kick .bar{width:3px;height:12px;background:currentColor;border-radius:2px}
+.rem-t{font-family:var(--serif);font-size:18.5px;font-weight:700;margin-top:7px;line-height:1.45}
+.rem-s{font-size:14.5px;color:var(--ink-2);margin-top:6px;line-height:1.75}
+.rem-a{display:flex;gap:8px;margin-top:12px;align-items:center}
+.rem-a .badge{margin-left:auto}
+.todo{display:flex;gap:14px;padding:15px 0;border-bottom:1px solid var(--line);align-items:flex-start;transition:opacity .3s}
+.todo .body{flex:1;min-width:0;cursor:pointer}
+.todo .tt{font-size:15.5px;line-height:1.5;transition:color .2s}
+.todo.done .tt{color:var(--ink-3);text-decoration:line-through;text-decoration-color:var(--line-2)}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:12.5px;color:var(--ink-3);margin-top:3px}
+.meta .who{color:var(--ink-2)}
+.meta .d-today{color:var(--seal);font-weight:600}
+.meta .d-late{color:var(--ochre);font-weight:600}
+.meta .bell{display:inline-flex;align-items:center;gap:3px}
+.done-toggle{padding:12px 0;font-size:13px;color:var(--ink-3);display:flex!important;align-items:center;gap:4px}
+.rec{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);width:100%;align-items:baseline}
+.rec .nm{font-family:var(--serif);font-weight:700;font-size:14.5px;min-width:44px}
+.rec .c{flex:1;font-size:14px;color:var(--ink-2);min-width:0}
+.rec .tm{font-size:12px;color:var(--ink-3);white-space:nowrap}
+.week{display:grid;grid-template-columns:repeat(7,1fr);padding:12px 0 4px;text-align:center}
+.week button{display:flex!important;flex-direction:column;align-items:center;gap:4px;padding:6px 0;border-radius:10px}
+.week .wd{font-size:11px;color:var(--ink-3)}
+.week .dn{font-size:15px;font-weight:550;width:32px;height:32px;display:grid;place-items:center;border-radius:50%}
+.week .is-today .dn{background:var(--seal);color:#fff}
+.week .dots{display:flex;gap:3px;height:5px}
+.week .dots i{width:4px;height:4px;border-radius:50%;background:var(--ink-3)}
+.week .dots i.s{background:var(--seal)}
+
+/* ---------- 对话 ---------- */
+.chat-top{display:flex;align-items:center;justify-content:space-between;padding:4px 0 6px;position:sticky;top:0;background:var(--bg);z-index:4}
+.chat-top .wm{font-size:20px}
+@container app (min-width: 900px){.chat-top{display:none}.thread{padding-top:36px}}
+.thread{padding-bottom:170px}
+.day-sep{text-align:center;font-size:11.5px;color:var(--ink-3);padding:18px 0 10px;letter-spacing:.06em}
+.msg-u{display:flex;justify-content:flex-end;margin:10px 0 22px}
+.bubble-u{max-width:82%;background:var(--bg-2);padding:10px 15px;border-radius:18px 18px 5px 18px;font-size:15px;line-height:1.6}
+.app[data-theme=night] .bubble-u{background:#25221E}
+.msg-a{margin:0 0 30px}
+.a-head{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-3);margin-bottom:8px;font-weight:500}
+.a-mark{width:20px;height:20px;border-radius:5px;border:1px solid var(--line-2);display:grid;place-items:center;font:700 11px/1 var(--serif);color:var(--ink)}
+.steps-pill{display:inline-flex!important;align-items:center;gap:6px;height:28px;padding:0 12px 0 9px;border-radius:14px;border:1px solid var(--line)!important;color:var(--ink-3);font-size:12.5px;margin-bottom:10px;transition:all .15s}
+.steps-pill:hover{color:var(--ink-2);border-color:var(--line-2)!important}
+.steps{margin:2px 0 12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);font-size:13px}
+.steps-h{display:flex;justify-content:space-between;color:var(--ink-3);font-size:12px;margin-bottom:6px}
+.step{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;padding:4px 0;animation:fadeIn .3s var(--ease) both}
+.step .st{color:var(--ink-3)}
+.step .tx{color:var(--ink-2);min-width:0}
+.step .tx b{color:var(--ink);font-weight:550}
+.step.run .tx b{color:var(--ink)}
+.step .ms{font-size:11.5px;color:var(--ink-3)}
+.spin{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--line-2);border-top-color:var(--ink);animation:spin .7s linear infinite;margin:0 auto}
+@keyframes spin{to{transform:rotate(360deg)}}
+.md{font-size:15.5px;line-height:1.8}
+.md p{margin:0 0 10px}
+.md strong{font-weight:650}
+.md ol{padding-left:0;list-style:none;counter-reset:o;margin:4px 0 12px}
+.md ol li{counter-increment:o;position:relative;padding-left:26px;margin:6px 0}
+.md ol li::before{content:counter(o);position:absolute;left:0;top:4px;width:18px;height:18px;border-radius:50%;background:var(--bg-2);font-size:11px;font-weight:600;display:grid;place-items:center;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.app[data-theme=night] .md ol li::before{background:#25221E}
+.md blockquote{margin:6px 0 12px;padding:12px 16px;border-left:2px solid var(--ink);background:var(--surface);border-radius:0 10px 10px 0;font-family:var(--serif);font-size:15.5px;line-height:1.85;position:relative;box-shadow:0 0 0 1px var(--line)}
+.caret{display:inline-block;width:2px;height:1.05em;background:var(--ink);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.acard{display:flex;gap:12px;align-items:flex-start;padding:13px 14px;border-radius:12px;border:1px solid var(--line-2);margin-top:10px;background:var(--surface);animation:fadeIn .35s var(--ease) both}
+.acard .ai{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;background:var(--bg-2);color:var(--ink)}
+.app[data-theme=night] .acard .ai{background:#2A2622}
+.acard .ak{font-size:11.5px;color:var(--ink-3);letter-spacing:.04em;font-weight:600}
+.acard .at{font-size:15px;font-weight:600;margin-top:1px}
+.acard .am{font-size:12.5px;color:var(--ink-3);margin-top:2px}
+.acard .aa{display:flex;gap:4px;margin-top:8px;margin-left:-8px}
+.acard.fail{border-style:dashed;background:none}
+.acard.fail .ai{color:var(--ochre);background:var(--ochre-soft)}
+.acard.undone{opacity:.55}
+.acard.undone .at{text-decoration:line-through}
+.composer .sugg{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:0 2px 10px}
+.composer .sugg::-webkit-scrollbar{display:none}
+.cbox{display:flex;align-items:flex-end;gap:4px;padding:6px;border-radius:24px;background:var(--surface);box-shadow:0 0 0 1px var(--line-2),var(--shadow)}
+.cbox textarea{flex:1;border:0;outline:0;background:none;resize:none;padding:9px 6px;font-size:15.5px;line-height:1.5;max-height:120px;color:var(--ink)}
+.cbox textarea::placeholder{color:var(--ink-3)}
+.send{width:38px;height:38px;border-radius:50%;background:var(--ink)!important;color:var(--bg)!important;display:grid!important;place-items:center;flex:none;transition:opacity .15s}
+.send:disabled{opacity:.25}
+.c-hint{font-size:11.5px;color:var(--ink-3);text-align:center;padding-top:8px}
+.copy-btn{position:absolute;right:8px;top:8px;font:500 11.5px var(--sans);color:var(--ink-3);padding:3px 8px;border-radius:6px;display:flex!important;align-items:center;gap:3px}
+.copy-btn:hover{background:var(--line)!important;color:var(--ink)}
+
+/* ---------- 人 ---------- */
+.md2{display:block}
+.md2-list,.md2-detail{min-width:0}
+.md2.show-detail .md2-list{display:none}
+.md2:not(.show-detail) .md2-detail{display:none}
+@container app (min-width: 900px){
+  .md2{display:grid!important;grid-template-columns:300px minmax(0,1fr);gap:0;margin:0 -56px;height:100%}
+  .md2 .md2-list,.md2 .md2-detail{display:block!important}
+  .md2-list{border-right:1px solid var(--line);padding:0 20px 40px;position:sticky;top:0;align-self:start;height:calc(900px - 38px);overflow-y:auto;scrollbar-width:none}
+  .md2-detail{padding:0 56px 80px}
+  .md2-list .ph{padding:40px 0 18px}
+  .md2-list .t1{font-size:28px}
+}
+.search{display:flex;align-items:center;gap:8px;height:42px;padding:0 14px;border-radius:12px;background:var(--bg-2);color:var(--ink-3);margin-bottom:10px}
+.app[data-theme=night] .search{background:#1E1C19}
+.search input{border:0;outline:0;background:none;flex:1;font-size:15px;color:var(--ink)}
+.prow{display:flex!important;align-items:center;gap:12px;padding:15px 0;border-bottom:1px solid var(--line)!important;width:100%;transition:background .15s}
+.prow .pn{font-family:var(--serif);font-weight:700;font-size:17px;line-height:1.3}
+.prow .pm{font-size:12.5px;color:var(--ink-3);margin-top:2px}
+.prow .pr{margin-left:auto;font-size:12px;color:var(--ink-3);text-align:right;white-space:nowrap}
+@container app (min-width: 900px){
+  .prow{padding:12px 12px;border-radius:10px;border-bottom:0!important;margin-bottom:2px}
+  .prow:hover{background:var(--line)}
+  .prow.sel{background:var(--surface);box-shadow:0 0 0 1px var(--line)}
+}
+.pd-top{display:flex;align-items:center;justify-content:space-between;height:46px;position:sticky;top:0;background:var(--bg);z-index:6;margin:0 -8px}
+.pd-top .back{display:flex!important;align-items:center;gap:2px;font-size:15px;color:var(--ink-2);padding:6px 8px}
+.crumb{display:none}
+@container app (min-width: 900px){
+  .pd-top{display:none}
+  .crumb{display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--ink-3);padding:40px 0 0}
+  .crumb button{color:var(--ink-3)}
+  .crumb button:hover{color:var(--ink)}
+}
+.pd{display:flex;flex-direction:column}
+.pd .pd-main,.pd .pd-rail{display:contents}
+.o1{order:1}.o2{order:2}.o3{order:3}.o4{order:4}.o5{order:5}.o6{order:6}
+@container app (min-width: 900px){
+  .pd{display:grid;grid-template-columns:minmax(0,1fr) 296px;gap:52px;align-items:start}
+  .pd .pd-main,.pd .pd-rail{display:block}
+  .pd .pd-rail{position:sticky;top:24px;padding-top:34px}
+  .temp-toggle{display:none!important}
+  .pd .temp.collapsed .temp-body{display:block!important}
+}
+.pd-head{padding:8px 0 18px}
+@container app (min-width: 900px){.pd-head{padding:16px 0 22px}}
+.pd-name{font-family:var(--serif);font-weight:700;font-size:36px;line-height:1.15;display:flex;align-items:center;gap:12px}
+.pd-line{font-size:13.5px;color:var(--ink-2);margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.pd-line .sep{width:3px;height:3px;border-radius:50%;background:var(--ink-3)}
+.ptags{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
+.temp-chip{display:inline-flex!important;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;border:1px solid var(--line-2)!important;font-size:12.5px;color:var(--ink-2)}
+.temp-chip b{font-size:14px;color:var(--ink);font-weight:650}
+.up{color:var(--moss)}.down{color:var(--ochre)}
+.temp{padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--surface);margin-bottom:20px}
+.temp.collapsed .temp-body{display:none}
+.temp-h{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--ink-3);font-weight:600;letter-spacing:.04em}
+.temp-big{display:flex;align-items:baseline;gap:8px;margin-top:6px}
+.temp-big .n{font-size:46px;font-weight:300;letter-spacing:-.03em;line-height:1}
+.temp-big .of{font-size:13px;color:var(--ink-3)}
+.temp-big .badge{margin-left:auto;align-self:center}
+.spark{width:100%;height:44px;margin:12px 0 4px;display:block}
+.factor{display:grid;grid-template-columns:44px 1fr 28px 34px;gap:8px;align-items:center;font-size:12px;padding:3px 0}
+.factor .fl{color:var(--ink-2)}
+.factor .fb{height:4px;border-radius:2px;background:var(--bg-2);overflow:hidden}
+.app[data-theme=night] .factor .fb{background:#2A2622}
+.factor .fb i{display:block;height:100%;background:var(--ink);border-radius:2px;transition:width .6s var(--ease)}
+.factor .fv{text-align:right;color:var(--ink-2)}
+.factor .fw{text-align:right;color:var(--ink-3)}
+.temp-note{font-size:12px;color:var(--ink-3);line-height:1.65;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.temp-alert{font-size:12.5px;color:var(--ochre);margin-top:10px;line-height:1.6}
+.sum-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.sum-h .l{font-size:12.5px;color:var(--ink-3);font-weight:600;letter-spacing:.04em;display:flex;gap:8px;align-items:center}
+.sum{font-family:var(--serif);font-size:17px;line-height:1.95;letter-spacing:.01em;padding-left:16px;border-left:2px solid var(--line-2)}
+@container app (min-width: 900px){.sum{font-size:18px;max-width:640px}}
+.stale{font-size:11.5px;color:var(--ochre);font-weight:500}
+.taboo{display:flex;gap:12px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line)}
+.taboo .tx{font-size:14.5px}
+.taboo .tx span{color:var(--ink-3);font-size:12.5px;display:block}
+.kv{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.kv .k{color:var(--ink-3);font-size:13px;white-space:nowrap}
+.kv .v{text-align:right}
+.kv .v small{display:block;font-size:12px;color:var(--ink-3)}
+.ptabs{display:flex;gap:24px;border-bottom:1px solid var(--line);position:sticky;top:46px;background:var(--bg);z-index:5;margin-top:26px;overflow-x:auto;scrollbar-width:none}
+@container app (min-width: 900px){.ptabs{top:0}}
+.ptabs button{padding:13px 0 12px;font-size:14.5px;color:var(--ink-3);border-bottom:2px solid transparent!important;margin-bottom:-1px;white-space:nowrap;display:flex!important;gap:5px;align-items:baseline}
+.ptabs button small{font-size:12px;color:var(--ink-3);font-weight:400}
+.ptabs button.on{color:var(--ink);border-bottom-color:var(--ink)!important;font-weight:600}
+.layer-h{font-size:12px;color:var(--ink-3);font-weight:600;letter-spacing:.08em;padding:20px 0 4px}
+.fact{padding:13px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.fact .fc{font-size:15px;line-height:1.6}
+.fact .ev{display:none;font-size:12.5px;color:var(--ink-3);margin-top:6px;padding:8px 10px;background:var(--bg-2);border-radius:8px}
+.app[data-theme=night] .fact .ev{background:#1E1C19}
+.fact.open .ev{display:block}
+.tl{position:relative}
+.tl-m{font-size:12px;color:var(--ink-3);font-weight:600;letter-spacing:.06em;padding:20px 0 6px}
+.tl-i{display:grid;grid-template-columns:48px 1fr;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}
+.tl-i .d{font-size:12.5px;color:var(--ink-3);padding-top:2px}
+.tl-i .k{font-size:11.5px;color:var(--ink-3);font-weight:600;letter-spacing:.04em}
+.tl-i .c{font-size:15px;line-height:1.6}
+
+/* ---------- 往来 ---------- */
+.sumstrip{display:grid;grid-template-columns:1fr 1fr 1fr;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.sumstrip>*{padding:14px 0 14px 14px;border-left:1px solid var(--line)!important;display:block;width:100%}
+.sumstrip>*:first-child{border-left:0!important;padding-left:0}
+.sl{font-size:12px;color:var(--ink-3);display:flex;align-items:center;gap:4px}
+.sv{font-size:19px;font-weight:600;margin-top:3px;letter-spacing:-.01em}
+.sv small{font-size:12px;font-weight:500;color:var(--ink-3);margin-left:2px}
+.unsettled-btn .sl,.unsettled-btn .sv{color:var(--seal)}
+.unsettled-btn.on{background:var(--seal-soft)}
+@container app (min-width: 900px){.sv{font-size:24px}.sumstrip>*{padding:18px 0 18px 22px}}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:14px 0 4px;position:relative;z-index:8}
+.filters::-webkit-scrollbar{display:none}
+.dd{position:relative;flex:none}
+.menu{position:absolute;top:38px;left:0;min-width:150px;background:var(--surface);border-radius:12px;box-shadow:0 0 0 1px var(--line),var(--shadow);padding:5px;z-index:30;animation:fadeIn .18s var(--ease) both}
+.menu button{display:flex!important;width:100%;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:7px;font-size:14px}
+.menu button:hover{background:var(--line)!important}
+.month-h{display:flex;justify-content:space-between;align-items:baseline;padding:24px 0 8px;font-size:12.5px;color:var(--ink-3);border-bottom:1px solid var(--line)}
+.month-h b{font-weight:600;color:var(--ink-2);letter-spacing:.04em}
+.lrow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:13px 0;border-bottom:1px solid var(--line)!important;width:100%;transition:background .15s}
+.lrow .d{font-size:12.5px;color:var(--ink-3)}
+.lrow .p{font-family:var(--serif);font-weight:700;font-size:15.5px}
+.lrow .k{font-size:12.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.amt{font-size:16px;font-weight:600;text-align:right;white-space:nowrap}
+.amt.out{color:var(--ink-2);font-weight:500}
+.amtc{display:block;text-align:right}
+.unset{font-size:11.5px;color:var(--seal);font-weight:600;display:block;text-align:right}
+.settled-tx{font-size:11.5px;color:var(--ink-3);display:block;text-align:right}
+.lacts{display:none}
+@container app (min-width: 900px){
+  .lrow{grid-template-columns:64px 140px minmax(0,1fr) 150px 132px;padding:12px 10px;margin:0 -10px;width:calc(100% + 20px);border-radius:8px}
+  .lrow:hover{background:var(--line)}
+  .lrow .k{font-size:13.5px;color:var(--ink-2)}
+  .lacts{display:flex;gap:4px;justify-content:flex-end;opacity:0;transition:opacity .15s}
+  .lrow:hover .lacts{opacity:1}
+  .lrow .who-k{display:contents}
+}
+.more{display:flex;justify-content:center;padding:22px 0}
+
+/* ---------- 确认 ---------- */
+.cg-h{display:flex;align-items:baseline;justify-content:space-between;padding:26px 0 8px;border-bottom:1px solid var(--line)}
+.cg-h .n{font-family:var(--serif);font-weight:700;font-size:20px}
+.cg-h .n small{font:500 12.5px var(--sans);color:var(--ink-3);margin-left:8px}
+.cf{padding:16px 0;border-bottom:1px solid var(--line);position:relative;overflow:hidden;transition:max-height .45s var(--ease),opacity .35s,padding .45s var(--ease);max-height:420px}
+.cf.gone{max-height:0;opacity:0;padding:0;border-bottom-width:0}
+.cf .cat{font-size:12px;color:var(--ink-3);display:flex;gap:8px;align-items:center;font-weight:500}
+.cf .ct{font-family:var(--serif);font-size:17px;line-height:1.65;margin-top:5px}
+.cf .evr{display:flex;gap:10px;align-items:center;margin-top:10px;font-size:12.5px;color:var(--ink-3)}
+.thumb{width:38px;height:38px;border-radius:7px;flex:none;background:repeating-linear-gradient(135deg,var(--bg-2) 0 6px,var(--line) 6px 7px);box-shadow:0 0 0 1px var(--line)}
+.cf .acts{display:flex;gap:8px;margin-top:14px}
+.cf .acts .btn{flex:1}
+@container app (min-width: 900px){.cf .acts{justify-content:flex-end}.cf .acts .btn{flex:none;min-width:88px}}
+.stamp{position:absolute;right:18px;top:50%;width:64px;height:64px;margin-top:-32px;border:2.5px solid var(--seal);border-radius:8px;color:var(--seal);display:grid;place-items:center;font:800 17px/1.05 var(--serif);text-align:center;letter-spacing:.1em;animation:stamp .42s var(--ease) both;pointer-events:none;box-shadow:inset 0 0 0 3px var(--bg),inset 0 0 0 4px var(--seal);background:color-mix(in srgb,var(--bg) 70%,transparent)}
+@keyframes stamp{0%{transform:scale(1.9) rotate(-14deg);opacity:0}55%{transform:scale(.92) rotate(-7deg);opacity:1}100%{transform:scale(1) rotate(-7deg);opacity:1}}
+
+/* ---------- 日历 ---------- */
+.cal-h{display:flex;align-items:center;justify-content:space-between;padding-bottom:12px}
+.cal-h b{font-family:var(--serif);font-size:20px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.cal-grid .wd{font-size:11.5px;color:var(--ink-3);text-align:center;padding:8px 0;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.cal-grid .cd{min-height:58px;border-right:1px solid var(--line)!important;border-bottom:1px solid var(--line)!important;padding:6px;text-align:left;display:flex!important;flex-direction:column;gap:3px;transition:background .15s;width:100%;align-items:stretch}
+.cal-grid .cd:hover{background:var(--line)}
+.cal-grid .cd.out{color:var(--ink-3);opacity:.45}
+.cal-grid .cd .n{font-size:13px;font-weight:550;width:24px;height:24px;display:grid;place-items:center;border-radius:50%}
+.cal-grid .cd.today .n{background:var(--seal);color:#fff}
+.cal-grid .cd.sel{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink)}
+.cal-grid .ev{font-size:10.5px;line-height:1.35;padding:1px 5px;border-radius:4px;background:var(--bg-2);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app[data-theme=night] .cal-grid .ev{background:#25221E}
+.cal-grid .ev.s{background:var(--seal-soft);color:var(--seal);font-weight:600}
+.cal-grid .evdots{display:flex;gap:3px}
+.cal-grid .evdots i{width:5px;height:5px;border-radius:50%;background:var(--ink-3)}
+.cal-grid .evdots i.s{background:var(--seal)}
+.cal-grid .ev{display:none}
+@container app (min-width: 900px){
+  .cal-grid .cd{min-height:104px;padding:8px}
+  .cal-grid .ev{display:block}
+  .cal-grid .evdots{display:none}
+  .calwrap{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:40px;align-items:start}
+}
+.agenda .ag{display:flex;gap:12px;padding:13px 0;border-bottom:1px solid var(--line);align-items:center}
+.agenda .ag .tb{width:4px;align-self:stretch;border-radius:2px;background:var(--line-2)}
+.agenda .ag .tb.s{background:var(--seal)}
+
+/* ---------- 抽屉 / 底部面板 / 提示 ---------- */
+.layer{position:absolute;inset:0;z-index:50;pointer-events:none}
+.scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .28s}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:88%;background:var(--surface);border-radius:20px 20px 0 0;transform:translateY(100%);transition:transform .38s var(--ease);display:flex;flex-direction:column;box-shadow:var(--shadow)}
+.layer.open{pointer-events:auto}
+.layer.open .scrim{opacity:1}
+.layer.open .sheet{transform:none}
+.grab{width:38px;height:5px;border-radius:3px;background:var(--line-2);margin:8px auto 2px;flex:none}
+.sheet-h{display:flex;align-items:center;justify-content:space-between;padding:8px 20px 12px;flex:none}
+.sheet-h b{font-family:var(--serif);font-size:19px}
+.sheet-b{padding:4px 20px 20px;overflow-y:auto;flex:1}
+.sheet-f{padding:12px 20px 38px;display:flex;gap:10px;border-top:1px solid var(--line);flex:none}
+.sheet-f .btn{flex:1}
+@container app (min-width: 900px){
+  .sheet{left:auto;top:0;width:440px;max-height:none;border-radius:0;transform:translateX(100%);border-left:1px solid var(--line)}
+  .grab{display:none}
+  .sheet-h{padding:22px 24px 14px}
+  .sheet-b{padding:4px 24px 24px}
+  .sheet-f{padding:14px 24px 20px}
+  .sheet.center{top:50%;left:50%;right:auto;bottom:auto;width:560px;border-radius:18px;transform:translate(-50%,-46%) scale(.98);opacity:0;transition:all .28s var(--ease);border:0}
+  .layer.open .sheet.center{transform:translate(-50%,-50%);opacity:1}
+}
+.drop{border:1.5px dashed var(--line-2);border-radius:16px;padding:26px 16px;text-align:center;display:flex!important;flex-direction:column;align-items:center;gap:8px;width:100%;transition:all .15s}
+.drop:hover{border-color:var(--ink);background:var(--line)}
+.drop b{font-size:16px}
+.drop span{font-size:12.5px;color:var(--ink-3)}
+.or{display:flex;align-items:center;gap:12px;color:var(--ink-3);font-size:12px;margin:18px 0}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+.ing{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ing .s{margin-left:auto;font-size:12.5px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+.actsheet button{display:flex!important;width:100%;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid var(--line)!important;font-size:16px}
+.actsheet button.danger{color:var(--seal)}
+.toast{position:absolute;left:50%;bottom:118px;transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:22px;font-size:13.5px;font-weight:500;opacity:0;transition:all .3s var(--ease);z-index:70;pointer-events:none;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@container app (min-width: 900px){.toast{bottom:32px}}
+
+/* ========== 规范页 ========== */
+.spec{max-width:1180px;margin:0 auto;padding:36px 24px 100px}
+.spec h2{font-family:var(--serif);font-size:28px;margin:8px 0 6px}
+.spec h3{font-size:13px;letter-spacing:.08em;opacity:.6;margin:36px 0 12px;font-weight:600}
+.spec p.lead{max-width:760px;line-height:1.8;font-size:14px;opacity:.8}
+.tok-row{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.tok{border-radius:16px;padding:20px;background:var(--bg);color:var(--ink);box-shadow:0 0 0 1px rgba(0,0,0,.08)}
+.sw{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.sw div{border-radius:10px;height:62px;padding:8px;font:11px/1.3 var(--mono);display:flex;flex-direction:column;justify-content:flex-end;box-shadow:0 0 0 1px var(--line)}
+.type-row{display:flex;align-items:baseline;gap:18px;padding:10px 0;border-bottom:1px solid var(--line)}
+.type-row code{font:11.5px var(--mono);color:var(--ink-3);width:170px;flex:none}
+.comp-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0}
+</style>
+</head>
+<body>
+<div class="pv-bar">
+  <div class="pv-brand"><b>Keeper</b><span>重设计预览 v6 ·「档案」· 第一阶段样张</span></div>
+  <div class="pv-seg" id="vpSeg"><button data-vp="mobile" class="on">手机 390</button><button data-vp="desktop">桌面 1440</button></div>
+  <div class="pv-seg" id="themeSeg"><button data-th="paper" class="on">纸 · 日间</button><button data-th="night">夜 · 暗光</button></div>
+  <div class="pv-seg" id="screenSeg"></div>
+  <button class="pv-btn" id="replayBtn">↻ 重播对话</button>
+  <button class="pv-btn" id="specBtn">设计规范</button>
+</div>
+<div class="pv-stage" id="stage"></div>
+<div class="spec" id="spec" hidden></div>
+
+<script>
+/* =====================================================================
+   图标：1.6px 线性、圆端点，自绘一套，替换现在的 emoji / 字符图标
+   ===================================================================== */
+const ICONS = {
+  chat:'<path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v8.5A1.5 1.5 0 0 1 19 17h-8.5L6 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/>',
+  today:'<circle cx="12" cy="12" r="8.25"/><path d="M12 7.5V12l3 2"/>',
+  persons:'<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5"/>',
+  calendar:'<rect x="4" y="5.5" width="16" height="14.5" rx="2.2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
+  ledger:'<path d="M6.5 3.75h11v16.5l-2.75-1.6-2.75 1.6-2.75-1.6-2.75 1.6z"/><path d="M9.25 8.5h5.5M9.25 12h5.5"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  up:'<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>',
+  image:'<rect x="3.75" y="5" width="16.5" height="14" rx="2.2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17 4.5-4 3.5 3 3-2.5 4 3.5"/>',
+  back:'<path d="M14.5 5.5 8 12l6.5 6.5"/>',
+  chev:'<path d="m9.5 6 6 6-6 6"/>',
+  down:'<path d="m6 9.5 6 6 6-6"/>',
+  more:'<circle cx="6" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  check:'<path d="m5.5 12.5 4 4 9-9.5"/>',
+  x:'<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  edit:'<path d="M14.5 5.5 18.5 9.5 9 19H5v-4z"/><path d="m12.5 7.5 4 4"/>',
+  copy:'<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+  bell:'<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5h-14z"/><path d="M10 20h4"/>',
+  search:'<circle cx="11" cy="11" r="6.25"/><path d="m16 16 4 4"/>',
+  refresh:'<path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4.5v3.5h-3.5"/>',
+  pin:'<path d="M9 4.5h6l-1 5 3 3H7l3-3z"/><path d="M12 12.5v7"/>',
+  todo:'<rect x="4.5" y="4.5" width="15" height="15" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+  person:'<circle cx="12" cy="9" r="3.25"/><path d="M6.5 18.5c1-2.6 3-4 5.5-4s4.5 1.4 5.5 4"/>',
+  warn:'<path d="M12 4.5 20.5 19h-17z"/><path d="M12 10v4M12 16.6v.4"/>',
+  new:'<path d="M12 20h8"/><path d="M15.5 4.5l4 4L9 19H5v-4z"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.55 1.55M16.45 16.45 18 18M6 18l1.55-1.55M16.45 7.55 18 6"/>',
+  photos:'<rect x="7" y="7" width="13" height="13" rx="2.2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/><path d="m8 17.5 3.5-3 2.5 2 2-1.5 3 2.5"/>',
+}
+const ic = (n, s = 20, sw = 1.6) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const money = (n) => '¥' + Number(n).toLocaleString('en-US')
+
+/* =====================================================================
+   演示数据（字段对齐 api/types.ts；温度只在档案页出现，列表接口不带温度）
+   ===================================================================== */
+const PERSONS = [
+  { id: 1, nickname: '王姐', subject: '个人', roles: ['客户', '哥姐'], stage: '核心', stageManual: true, last: '2 天前',
+    tags: [{ l: '建材老板', pin: true }, { l: '40+', pin: true }, { l: '高消费', pin: false }, { l: '两家门店', pin: false }],
+    temp: { score: 78, trend: 6, quadrant: 'act', label: '该出手', alert: false, declining: 0,
+      factors: [['近度', .92, .30], ['频率', .72, .25], ['质量', .80, .20], ['价值', .85, .15], ['主动', .55, .10]],
+      hist: [61, 62, 60, 63, 65, 64, 66, 68, 67, 69, 70, 69, 71, 72, 70, 72, 74, 73, 72, 74, 75, 74, 76, 77, 75, 76, 78] },
+    summary: '王姐，四十出头，做建材生意，两家门店，先生管账。女儿上高二，最近为成绩发愁。爱喝白茶，口味偏淡，不吃甜。家里正在装修，聊天里常提工期。忌讳聊年龄和体重。去年生日送过香水。上次聊天 12-08，主动问起直播间的新品。',
+    summaryAt: '12-08', stale: false,
+    taboo: ['年龄', '体重'], birthday: '12-13', lunar: '农历十一月初三', bdIn: 3, budget: '¥300 – 500', totalIn: 12400, totalOut: 3200 },
+  { id: 2, nickname: '张总', subject: '企业客户', roles: ['客户', '决策人'], stage: '重要', last: '5 天前',
+    tags: [{ l: '建材批发', pin: true }, { l: '太太管账', pin: false }],
+    temp: { score: 64, trend: 0, quadrant: 'maintain', label: '正常维护', alert: false, declining: 1,
+      factors: [['近度', .7, .3], ['频率', .6, .25], ['质量', .66, .2], ['价值', .72, .15], ['主动', .4, .1]],
+      hist: [60, 61, 63, 62, 64, 63, 65, 64, 64, 63, 64, 65, 64, 64] },
+    summary: '张总，45 岁，建材批发，两个门店，太太管账。喝浓茶，戒烟戒了三次。去年底提过想扩店但缺资金。忌讳聊他儿子复读的事。订单尾款习惯拖到最后一天。',
+    summaryAt: '12-05', stale: true, taboo: ['儿子复读'], birthday: '03-22', lunar: null, bdIn: null, budget: '¥500 – 800', totalIn: 9800, totalOut: 600 },
+  { id: 3, nickname: '陈姐', subject: '个人', roles: ['哥姐'], stage: '核心', last: '今天',
+    tags: [{ l: '服装店', pin: true }, { l: '养猫', pin: false }],
+    temp: { score: 71, trend: 3, quadrant: 'act', label: '该出手', alert: false, declining: 0,
+      factors: [['近度', .95, .3], ['频率', .66, .25], ['质量', .7, .2], ['价值', .5, .15], ['主动', .7, .1]],
+      hist: [64, 66, 65, 67, 68, 67, 69, 70, 68, 71] },
+    summary: '陈姐，开服装店，养了一只叫「团子」的英短。这周猫生病在输液，情绪不太好。平时周末晚上常来直播间，爱聊穿搭。',
+    summaryAt: '今天', stale: false, taboo: [], birthday: '06-02', lunar: null, bdIn: null, budget: '¥200 – 300', totalIn: 4600, totalOut: 868 },
+  { id: 4, nickname: '李哥', subject: '个人', roles: ['哥姐'], stage: '一般', last: '26 天前',
+    tags: [{ l: '物流', pin: true }],
+    temp: { score: 42, trend: -18, quadrant: 'care', label: '去关心一句', alert: true, declining: 3,
+      factors: [['近度', .2, .3], ['频率', .3, .25], ['质量', .55, .2], ['价值', .6, .15], ['主动', .35, .1]],
+      hist: [66, 64, 63, 62, 60, 58, 57, 55, 52, 50, 48, 46, 44, 42] },
+    summary: '李哥，做物流，以前每周来两三次，打赏稳定。上次互动在 11 月中，之后消息明显变少。可能只是忙，也可能在疏远。',
+    summaryAt: '11-30', stale: false, taboo: ['上次退款'], birthday: '08-17', lunar: null, bdIn: null, budget: null, totalIn: 3700, totalOut: 0 },
+  { id: 5, nickname: '小赵', subject: '个人', roles: ['客户'], stage: '新认识', last: '昨天',
+    tags: [], temp: { score: null, insufficient: true }, summary: null, summaryAt: null, stale: false,
+    taboo: [], birthday: null, lunar: null, bdIn: null, budget: null, totalIn: 0, totalOut: 500 },
+]
+const FACTS = {
+  1: [
+    { layer: '元数据', items: [
+      { c: '做建材生意，两家门店', cat: '工作', conf: .95, ev: '11-20 聊天 · 第 1 屏「我两个店都忙不过来」' },
+      { c: '女儿上高二', cat: '家庭', conf: .9, ev: '11-24 聊天 · 第 2 屏' } ] },
+    { layer: '行为', items: [
+      { c: '最近在喝白茶，口味偏淡', cat: '偏好', conf: .92, ev: '12-03 聊天 · 第 3 屏「最近在喝白茶」' },
+      { c: '每周三、周六晚常来直播间', cat: '习惯', conf: .81, ev: '近 30 天 8 次进入直播间截图' },
+      { c: '家里在装修（约两个月）', cat: '近况', conf: .88, ev: '12-08 聊天 · 第 1 屏' } ] },
+    { layer: '态度', items: [
+      { c: '看重心意，对价格不敏感', cat: '态度', conf: .77, ev: '11-24 聊天 · 第 4 屏' },
+      { c: '不喜欢被催单', cat: '态度', conf: .64, ev: '10-30 聊天 · 第 2 屏（语气推断，置信偏低）' } ] },
+  ],
+}
+const TIMELINE = {
+  1: [
+    { m: '2026 年 12 月', items: [
+      { d: '12-08', k: '聊天', c: '「新品什么时候上？给我留一套。」' },
+      { d: '12-05', k: '往来 · 打赏', c: '他给我 ¥520' },
+      { d: '12-03', k: '事实', c: '最近在喝白茶，口味偏淡' },
+      { d: '12-01', k: '往来 · 订单', c: '他给我 ¥3,200 · 12-15 结款' } ] },
+    { m: '2026 年 11 月', items: [
+      { d: '11-24', k: '事实', c: '女儿上高二，最近在为成绩发愁' },
+      { d: '11-20', k: '投喂', c: '3 张聊天截图 → 抽出 4 条事实' } ] },
+  ],
+}
+const LEDGER = [
+  { id: 1, d: '12-08', m: 12, pid: 3, dir: 'out', kind: '礼物', amt: 268, note: '猫粮礼包', settled: true },
+  { id: 2, d: '12-06', m: 12, pid: 2, dir: 'in', kind: '订单', amt: 1800, note: '白茶礼盒尾款', due: '12-10', settled: false },
+  { id: 3, d: '12-05', m: 12, pid: 1, dir: 'in', kind: '打赏', amt: 520, note: '', settled: true },
+  { id: 4, d: '12-03', m: 12, pid: 4, dir: 'in', kind: '打赏', amt: 188, note: '', settled: true },
+  { id: 5, d: '12-01', m: 12, pid: 1, dir: 'in', kind: '订单', amt: 3200, note: '冬季新款 6 件', due: '12-15', settled: false },
+  { id: 6, d: '11-28', m: 11, pid: 5, dir: 'out', kind: '收付款', amt: 500, note: '样品押金', due: '12-20', settled: false },
+  { id: 7, d: '11-24', m: 11, pid: 3, dir: 'in', kind: '订单', amt: 1260, note: '羊绒围巾 3 条', settled: true },
+  { id: 8, d: '11-18', m: 11, pid: 2, dir: 'in', kind: '订单', amt: 8000, note: '门店展示样品', settled: true },
+  { id: 9, d: '11-12', m: 11, pid: 1, dir: 'out', kind: '礼物', amt: 420, note: '女儿生日的文具礼盒', settled: true },
+  { id: 10, d: '11-06', m: 11, pid: 4, dir: 'in', kind: '打赏', amt: 1314, note: '', settled: true },
+]
+const CONFIRM = [
+  { pid: 1, name: '王姐', items: [
+    { id: 11, cat: '偏好', conf: .92, c: '最近在喝白茶，口味偏淡', ev: '12-08 聊天 · 第 3 屏' },
+    { id: 12, cat: '往来 · 打赏', conf: .88, c: '他给我 ¥520 · 12-05', ev: '转账截图' },
+    { id: 13, cat: '禁忌', conf: .66, c: '不喜欢别人提她的年龄', ev: '12-08 聊天 · 第 5 屏' } ] },
+  { pid: 3, name: '陈姐', items: [
+    { id: 21, cat: '近况', conf: .9, c: '家里的猫生病了，这周在输液', ev: '朋友圈截图' },
+    { id: 22, cat: '事件', conf: .71, c: '12-20 带猫去复查', ev: '12-10 聊天 · 第 1 屏' } ] },
+  { pid: null, name: '没认出是谁', items: [
+    { id: 31, cat: '截图', conf: null, c: '一张群聊截图，里面有 3 个人在说话，没法确定是谁的', ev: '23:02 上传', assign: true } ] },
+]
+
+/* =====================================================================
+   状态
+   ===================================================================== */
+const S = {
+  vp: 'mobile', theme: 'paper', route: 'chat', personId: 1, ptab: 'timeline', tempOpen: false,
+  todos: [
+    { id: 1, t: '周五前下单白茶礼盒', who: '王姐', pid: 1, due: '12-11 周五', dueCls: '', bell: '提前 1 天', done: false },
+    { id: 2, t: '给张总发对账单', who: '张总', pid: 2, due: '今天', dueCls: 'd-today', bell: '当天', done: false },
+    { id: 3, t: '下播 SOP：整理今天的截图', who: null, due: '每天', dueCls: '', bell: null, done: false },
+    { id: 4, t: '问问陈姐家猫好点没', who: '陈姐', pid: 3, due: '逾期 1 天', dueCls: 'd-late', bell: null, done: false },
+    { id: 5, t: '给小赵发产品清单', who: '小赵', pid: 5, due: '昨天', dueCls: '', bell: null, done: true },
+  ],
+  showDone: false,
+  lf: { dir: 'all', kind: 'all', status: 'all', range: 'all' }, menu: null, ledger: LEDGER.map((x) => ({ ...x })),
+  confirmGone: new Set(),
+  calSel: 10,
+  chat: null, extra: [],
+}
+
+/* =====================================================================
+   对话脚本（SSE 步骤 + Markdown 流式 + 动作卡片）
+   ===================================================================== */
+const PRIOR = {
+  u: '今天该联系谁？',
+  a: '今天有 3 个人值得出手：\n\n1. **张总**——订单尾款 ¥1,800 今天到期，先发对账单\n2. **王姐**——13 号生日，该准备礼物了\n3. **李哥**——26 天没动静，可能只是忙，轻轻问候一句就好，**别提打赏**',
+}
+const TURN = {
+  u: '王姐生日快到了，帮我想想送什么，顺便记一下周五前要下单',
+  steps: [
+    { t: '在找人', d: '王姐 · 找到 1 位', ms: 118 },
+    { t: '翻她的档案', d: '12 条事实 · 3 条往来', ms: 86 },
+    { t: '查往年送过什么', d: '2025 年送过香水', ms: 64 },
+    { t: '建待办', d: '周五前下单白茶礼盒', ms: 142 },
+  ],
+  a: '王姐 **12 月 13 日**生日，还有 3 天。我的建议：\n\n1. **白茶礼盒**，预算 ¥300–500——她 12-03 说过「最近在喝白茶」\n2. 去年送的是香水，这次换一类，别重复\n3. 档案写着**别提年龄**，祝福里避开「又长一岁」\n\n可以这样开口：\n\n> 姐，这几天降温记得添衣。上次你说爱喝白茶，我托人带了点，不贵重，你尝尝。\n\n待办已经建好了，周四会提醒你一次。',
+}
+function freshChat () { return { phase: 'idle', shown: 0, done: 0, streamed: 0, open: true, undone: false, t0: 0, timers: [] } }
+S.chat = freshChat()
+S.chat.phase = 'done'; S.chat.shown = 4; S.chat.done = 4; S.chat.streamed = TURN.a.length; S.chat.open = false
+
+function md (src, streaming) {
+  // 预览用迷你渲染器；生产仍走 lib/markdown.ts（markdown-it，html:false）
+  let s = src
+  if (streaming) { const n = (s.match(/\*\*/g) || []).length; if (n % 2) s = s.replace(/\*\*(?!.*\*\*)/, '') }
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  const blocks = s.split(/\n\n+/)
+  return blocks.map((b, bi) => {
+    const lines = b.split('\n')
+    if (lines.every((l) => /^\d+\.\s/.test(l))) return '<ol>' + lines.map((l) => `<li>${inline(l.replace(/^\d+\.\s/, ''))}</li>`).join('') + '</ol>'
+    if (b.startsWith('> ')) return `<blockquote>${inline(b.slice(2))}<button class="copy-btn" data-act="copy">${ic('copy', 13)}复制</button></blockquote>`
+    return `<p>${inline(b)}</p>`
+  }).join('')
+}
+
+function stepsBlock (steps, c, live) {
+  const total = (steps.reduce((a, s) => a + s.ms, 0) / 1000 + 1.2).toFixed(1)
+  if (!c.open && c.phase === 'done') {
+    return `<button class="steps-pill" data-act="steps-toggle" aria-expanded="false" data-testid="assistant-steps-toggle">${ic('chev', 13)}查了 ${steps.length} 步 · ${total} 秒</button>`
+  }
+  const rows = steps.slice(0, c.shown).map((s, i) => {
+    const done = i < c.done
+    return `<div class="step ${done ? '' : 'run'}"><span class="st">${done ? ic('check', 15, 2) : '<span class="spin"></span>'}</span><span class="tx"><b>${s.t}</b> · ${s.d}</span><span class="ms num">${done ? s.ms + 'ms' : ''}</span></div>`
+  }).join('')
+  return `<div class="steps" data-testid="assistant-steps"><div class="steps-h"><span>${c.phase === 'done' ? `查了 ${steps.length} 步 · ${total} 秒` : '正在做…'}</span>${c.phase === 'done' ? '<button class="link" data-act="steps-toggle">收起</button>' : ''}</div>${rows}</div>`
+}
+
+function threadHTML () {
+  const c = S.chat
+  const priorSteps = `<button class="steps-pill">${ic('chev', 13)}查了 2 步 · 1.1 秒</button>`
+  let h = `<div class="day-sep">今天 22:51</div>
+  <div class="msg-u"><div class="bubble-u">${PRIOR.u}</div></div>
+  <div class="msg-a"><div class="a-head"><span class="a-mark">K</span>Keeper</div>${priorSteps}<div class="md" data-testid="assistant-content">${md(PRIOR.a)}</div></div>
+  <div class="day-sep">23:08</div>
+  <div class="msg-u"><div class="bubble-u">${TURN.u}</div></div>
+  <div class="msg-a"><div class="a-head"><span class="a-mark">K</span>Keeper</div>`
+  if (c.shown > 0) h += stepsBlock(TURN.steps, c)
+  if (c.streamed > 0) h += `<div class="md" data-testid="assistant-content">${md(TURN.a.slice(0, c.streamed), c.phase === 'stream')}${c.phase === 'stream' ? '<span class="caret"></span>' : ''}</div>`
+  else if (c.phase !== 'idle' && c.phase !== 'done') h += ''
+  if (c.phase === 'done') {
+    h += `<div class="acard ${c.undone ? 'undone' : ''}"><span class="ai">${ic('todo', 17)}</span><div style="flex:1;min-width:0">
+      <div class="ak">${c.undone ? '已撤销' : '已建待办'}</div><div class="at">周五前下单白茶礼盒</div>
+      <div class="am num">王姐 · 截止 12-11 周五 · 提前 1 天提醒</div>
+      <div class="aa">${c.undone ? '<span class="btn btn-sm btn-text" style="cursor:default">已撤销，不会再提醒</span>' : `<button class="btn btn-sm btn-text" data-go="today">看待办 ${ic('chev', 13)}</button><button class="btn btn-sm btn-text" data-act="undo">撤销</button>`}</div></div></div>
+    <div class="acard"><span class="ai">${ic('person', 17)}</span><div style="flex:1;min-width:0">
+      <div class="ak">查过的档案</div><div class="at serif">王姐</div>
+      <div class="am">建材 · 核心 · 最近联系 2 天前</div>
+      <div class="aa"><button class="btn btn-sm btn-text" data-person="1">打开档案 ${ic('chev', 13)}</button></div></div></div>
+    <div class="acard fail"><span class="ai">${ic('warn', 17)}</span><div style="flex:1;min-width:0">
+      <div class="ak">没做成</div><div class="at">记一条事实「爱喝白茶」</div>
+      <div class="am">已经在待确认里了，不重复记——去「确认」里点一下就行</div>
+      <div class="aa"><button class="btn btn-sm btn-text" data-go="confirm">去确认 ${ic('chev', 13)}</button></div></div></div>`
+  }
+  h += '</div>'
+  S.extra.forEach((m) => {
+    h += m.role === 'u' ? `<div class="msg-u"><div class="bubble-u">${esc(m.text)}</div></div>`
+      : `<div class="msg-a fade-in"><div class="a-head"><span class="a-mark">K</span>Keeper</div><div class="md">${md(m.text)}</div></div>`
+  })
+  return h
+}
+
+function viewChat () {
+  return `<div class="page narrow">
+    <div class="chat-top"><span class="wm">Keeper</span><button class="icon-btn" aria-label="新对话" data-act="toast" data-msg="新对话（预览）">${ic('new', 20)}</button></div>
+    <div class="thread" id="thread">${threadHTML()}</div></div>`
+}
+function dockChat () {
+  const sugg = ['今天该联系谁', '李哥最近怎么样', '这周要结的款', '陈姐家猫的事']
+  return `<div class="composer">
+    <div class="sugg">${sugg.map((s) => `<button class="chip" data-act="ask" data-q="${s}">${s}</button>`).join('')}</div>
+    <div class="cbox"><button class="icon-btn" aria-label="发一张截图" data-act="toast" data-msg="选一张截图随对话发出">${ic('image', 21)}</button>
+      <textarea id="chatInput" rows="1" placeholder="问点什么，或发一张截图…" aria-label="对话输入"></textarea>
+      <button class="send" data-act="send" aria-label="发送" data-testid="assistant-send">${ic('up', 19, 2)}</button></div>
+    <div class="c-hint">对话里发图只看这一张；整批截图请用「投喂」</div></div>`
+}
+
+function runChat () {
+  const c = S.chat
+  c.timers.forEach(clearTimeout)
+  Object.assign(c, freshChat())
+  S.extra = []
+  c.phase = 'steps'
+  const T = (fn, ms) => c.timers.push(setTimeout(() => { fn(); patchThread() }, ms))
+  let t = 350
+  TURN.steps.forEach((s, i) => {
+    T(() => { c.shown = i + 1 }, t); t += 520 + s.ms * 2
+    T(() => { c.done = i + 1 }, t); t += 120
+  })
+  T(() => { c.phase = 'stream' }, t)
+  const total = TURN.a.length
+  for (let k = 0; k <= total; k += 3) T(() => { c.streamed = Math.min(k + 3, total) }, t += 26)
+  T(() => { c.phase = 'done'; c.open = false; c.streamed = total }, t + 250)
+  patchThread()
+}
+function patchThread () {
+  const el = document.getElementById('thread')
+  if (!el) return
+  const sc = el.closest('.scroll')
+  const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140
+  el.innerHTML = threadHTML()
+  if (atBottom || S.chat.phase !== 'done') sc.scrollTop = sc.scrollHeight
+}
+
+/* =====================================================================
+   今日
+   ===================================================================== */
+function todoRow (t) {
+  return `<div class="todo ${t.done ? 'done' : ''}">
+    <button class="chk ${t.done ? 'on' : ''}" data-act="todo" data-id="${t.id}" aria-label="${t.done ? '取消完成' : '完成'}：${t.t}">${ic('check', 13, 2.4)}</button>
+    <div class="body" data-act="edit-todo" data-id="${t.id}" data-testid="today-todo-${t.id}">
+      <div class="tt">${t.t}</div>
+      <div class="meta num">${t.who ? `<span class="who">${t.who}</span>` : ''}<span class="${t.done ? '' : t.dueCls}">${t.due}</span>${t.bell && !t.done ? `<span class="bell">${ic('bell', 12)}${t.bell}</span>` : ''}</div>
+    </div></div>`
+}
+function viewToday () {
+  const open = S.todos.filter((t) => !t.done), done = S.todos.filter((t) => t.done)
+  const pendN = CONFIRM.reduce((a, g) => a + g.items.filter((i) => !S.confirmGone.has(i.id)).length, 0)
+  const wk = [['一', 7, []], ['二', 8, []], ['三', 9, ['']], ['四', 10, ['s', '']], ['五', 11, ['']], ['六', 12, []], ['日', 13, ['s']]]
+  return `<div class="page">
+  <header class="ph"><div class="ov num">12 月 10 日 · 星期四</div><h1 class="t1">今日</h1>
+    <p class="ph-sub">3 个人需要你，${open.length} 件待办。大约 5 分钟。</p></header>
+  <div class="today">
+   <div class="col-main">
+    <section class="sec o-rem"><div class="sec-h"><h2>该联系的<span class="cnt num">3</span></h2></div>
+      <article class="rem">
+        <div class="kick seal"><span class="bar"></span>结款 · 今天到期</div>
+        <div class="rem-t">张总的订单尾款 <span class="num">¥1,800</span> 今天到期</div>
+        <p class="rem-s">他习惯拖到最后一天。先把对账单发过去，语气按平常来，不用催。</p>
+        <div class="rem-a"><button class="btn btn-sm btn-line" data-act="to-todo">转待办</button><button class="btn btn-sm btn-text" data-person="2">看档案</button></div>
+      </article>
+      <article class="rem">
+        <div class="kick"><span class="bar"></span>生日 · 还有 3 天</div>
+        <div class="rem-t">王姐 13 号生日，该准备礼物了</div>
+        <p class="rem-s">建议白茶礼盒，¥300–500。她 12-03 说过最近在喝白茶；去年送过香水，别重复；祝福里别提年龄。</p>
+        <div class="rem-a"><button class="btn btn-sm btn-line" data-act="to-todo">转待办</button><button class="btn btn-sm btn-text" data-person="1">看档案</button></div>
+      </article>
+      <article class="rem">
+        <div class="kick"><span class="bar"></span>关系 · 可能在降温</div>
+        <div class="rem-t">李哥 26 天没动静</div>
+        <p class="rem-s">可能只是忙。轻轻问候一句就好，别提打赏。</p>
+        <div class="rem-a"><button class="btn btn-sm btn-line" data-act="to-todo">转待办</button><button class="btn btn-sm btn-text" data-person="4">看档案</button><span class="badge b-ochre" title="没有配置推送通道">未推送</span></div>
+      </article>
+    </section>
+    <section class="sec o-todo"><div class="sec-h"><h2>待办<span class="cnt num">${open.length}</span></h2><button class="link" data-act="new-todo">${ic('plus', 14)}新建</button></div>
+      ${open.map(todoRow).join('') || '<div class="empty">今天的事都做完了。</div>'}
+      ${done.length ? `<button class="done-toggle" data-act="show-done">${ic(S.showDone ? 'down' : 'chev', 14)}已完成 ${done.length}</button>${S.showDone ? done.map(todoRow).join('') : ''}` : ''}
+    </section>
+   </div>
+   <div class="rail">
+    <section class="sec o-pend">${pendN ? `<button class="pend" data-go="confirm"><span class="seal-n num">${pendN}</span><span><b>条新记录等你确认</b><span class="s">王姐 3 · 陈姐 2 · 1 张没认出是谁</span></span>${ic('chev', 18)}</button>` : ''}</section>
+    <section class="sec o-week"><div class="sec-h"><h2>本周</h2><button class="link" data-go="calendar">看日历${ic('chev', 13)}</button></div>
+      <div class="week">${wk.map(([w, n, d]) => `<button class="${n === 10 ? 'is-today' : ''}" data-go="calendar"><span class="wd">${w}</span><span class="dn num">${n}</span><span class="dots">${d.map((x) => `<i class="${x}"></i>`).join('')}</span></button>`).join('')}</div></section>
+    <section class="sec o-rec"><div class="sec-h"><h2>最近记下的</h2><button class="link" data-go="persons">全部${ic('chev', 13)}</button></div>
+      <button class="rec" data-person="3"><span class="nm">陈姐</span><span class="c">家里的猫在输液</span><span class="tm num">14:20</span></button>
+      <button class="rec" data-person="1"><span class="nm">王姐</span><span class="c">打赏 ¥520</span><span class="tm num">12-05</span></button>
+      <button class="rec" data-person="5"><span class="nm">小赵</span><span class="c">新建档案</span><span class="tm">昨天</span></button>
+    </section>
+   </div>
+  </div></div>`
+}
+
+/* =====================================================================
+   人 + 档案
+   ===================================================================== */
+function personList () {
+  return `<header class="ph"><div class="ph-row"><div><h1 class="t1">人</h1><p class="ph-sub num">共 ${PERSONS.length} 位 · 推送只服务最近活跃的 20 位</p></div>
+    <button class="btn btn-sm btn-line" data-act="toast" data-msg="新建联系人（抽屉）">${ic('plus', 15)}新建</button></div></header>
+  <label class="search">${ic('search', 17)}<input placeholder="搜昵称或别名" aria-label="搜昵称或别名"></label>
+  <div class="chips" data-testid="tag-filter"><button class="chip on">全部</button><button class="chip">核心</button><button class="chip">客户</button><button class="chip">哥姐</button><button class="chip">建材</button></div>
+  <div style="margin-top:8px">${PERSONS.map((p) => `<button class="prow ${S.personId === p.id && S.route !== 'persons-m' ? 'sel' : ''}" data-person="${p.id}" data-testid="person-card">
+    <span style="min-width:0"><span class="pn" style="display:block">${p.nickname}</span><span class="pm">${p.stage} · ${p.roles.join(' / ')}${p.tags[0] ? ' · ' + p.tags[0].l : ''}</span></span>
+    <span class="pr">${p.last}</span></button>`).join('')}</div>`
+}
+function spark (h) {
+  const w = 260, ht = 44, mn = Math.min(...h) - 4, mx = Math.max(...h) + 4
+  const pts = h.map((v, i) => [i / (h.length - 1) * w, ht - (v - mn) / (mx - mn) * ht])
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ')
+  const last = pts[pts.length - 1]
+  return `<svg class="spark" viewBox="0 0 ${w} ${ht}" preserveAspectRatio="none" aria-label="近 30 天温度"><path d="${d} L${w} ${ht} L0 ${ht}Z" fill="var(--line)" opacity=".7"/><path d="${d}" fill="none" stroke="var(--ink)" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${last[0]}" cy="${last[1]}" r="3" fill="var(--ink)"/></svg>`
+}
+function tempCard (p) {
+  const t = p.temp
+  if (t.insufficient) return `<div class="temp"><div class="temp-h"><span>关系温度</span><span>数据不足</span></div><p class="temp-note" style="border:0;margin:6px 0 0;padding:0">互动还不到 2 次，先不评分——编一个分数不如不给。</p></div>`
+  const qcls = t.quadrant === 'act' ? 'b-seal' : t.quadrant === 'care' ? 'b-ochre' : 'b-mute'
+  const tr = t.trend > 0 ? `<span class="up">↑ ${t.trend}</span>` : t.trend < 0 ? `<span class="down">↓ ${-t.trend}</span>` : '持平'
+  return `<div class="temp ${S.tempOpen ? '' : 'collapsed'}">
+    <div class="temp-h"><span>关系温度</span><span class="num">${tr}</span></div>
+    <div class="temp-big"><span class="n num">${t.score}</span><span class="of">/ 100</span><span class="badge ${qcls}" data-testid="temperature-quadrant">${t.label}</span></div>
+    <div class="temp-body">${spark(t.hist)}
+      ${t.factors.map(([l, v, w]) => `<div class="factor"><span class="fl">${l}</span><span class="fb"><i style="width:${Math.round(v * 100)}%"></i></span><span class="fv num">${Math.round(v * 100)}</span><span class="fw num">×${Math.round(w * 100)}%</span></div>`).join('')}
+      ${t.alert ? `<p class="temp-alert">可能只是忙——最近有 ${t.declining} 个维度同时在降，降幅超过 20 分。</p>` : ''}
+      <p class="temp-note">温度是算出来的，不是 AI 说的。只用于排序和提示，不会自动发消息。</p></div>
+    <button class="link temp-toggle" style="margin-top:8px" data-act="temp">${S.tempOpen ? '收起' : '怎么算的'}${ic(S.tempOpen ? 'down' : 'chev', 13)}</button>
+  </div>`
+}
+function personDetail () {
+  const p = PERSONS.find((x) => x.id === S.personId)
+  const t = p.temp
+  const facts = FACTS[p.id] || [{ layer: '行为', items: [{ c: p.summary ? p.summary.split('。')[1] || '暂无' : '还没有确认过的事实', cat: '近况', conf: .8, ev: '演示数据' }] }]
+  const tl = TIMELINE[p.id] || [{ m: '最近', items: [{ d: '12-0' + p.id, k: '投喂', c: '1 张聊天截图 → 抽出 1 条事实' }] }]
+  const led = S.ledger.filter((l) => l.pid === p.id)
+  const tabs = [['timeline', '时间线', tl.reduce((a, m) => a + m.items.length, 0)], ['facts', '事实', facts.reduce((a, g) => a + g.items.length, 0)], ['ledger', '往来', led.length], ['events', '事件', p.birthday ? 2 : 0]]
+  let body = ''
+  if (S.ptab === 'facts') body = facts.map((g) => `<div class="layer-h">${g.layer}</div>${g.items.map((f) => `<div class="fact" data-act="fact">
+      <div class="fc">${f.c}</div><div class="meta num"><span>${f.cat}</span><span class="${f.conf < .7 ? 'd-late' : ''}">置信 ${f.conf.toFixed(2)}${f.conf < .7 ? ' · 存疑' : ''}</span></div>
+      <div class="ev">出处：${f.ev}</div></div>`).join('')}`).join('') + `<div style="padding:14px 0"><button class="link" data-act="toast" data-msg="手动补录（表单，不经过 AI）">${ic('plus', 14)}手动补一条</button></div>`
+  if (S.ptab === 'timeline') body = `<div class="tl">${tl.map((m) => `<div class="tl-m">${m.m}</div>${m.items.map((i) => `<div class="tl-i"><span class="d num">${i.d}</span><span><span class="k">${i.k}</span><div class="c">${i.c}</div></span></div>`).join('')}`).join('')}</div>`
+  if (S.ptab === 'ledger') body = `<div class="kv" style="margin-top:8px"><span class="k">他给我</span><span class="v num" style="font-weight:600">${money(p.totalIn)}</span></div><div class="kv"><span class="k">我给他</span><span class="v num">${money(p.totalOut)}</span></div>
+    ${led.map(lrow).join('') || '<div class="empty">还没有往来记录</div>'}<div style="padding:14px 0"><button class="link" data-act="ledger-form">${ic('plus', 14)}记一笔</button></div>`
+  if (S.ptab === 'events') body = p.birthday ? `<div class="agenda" style="margin-top:6px"><div class="ag"><span class="tb ${p.bdIn ? 's' : ''}"></span><span style="flex:1"><b style="font-weight:600">生日</b><div class="meta num">${p.birthday}${p.lunar ? ' · ' + p.lunar : ''}</div></span>${p.bdIn ? `<span class="badge b-seal num">还有 ${p.bdIn} 天</span>` : ''}</div><div class="ag" data-testid="event-row"><span class="tb"></span><span style="flex:1"><b style="font-weight:600">结款</b><div class="meta num">12-15 · ¥3,200</div></span></div></div>` : '<div class="empty">还没有事件</div>'
+  return `
+  <div class="pd-top"><button class="back" data-go="persons">${ic('back', 20)}人</button><span style="display:flex"><button class="icon-btn" aria-label="编辑" data-act="edit-person">${ic('edit', 19)}</button><button class="icon-btn" aria-label="更多" data-act="person-more">${ic('more', 19)}</button></span></div>
+  <div class="crumb"><button data-go="persons">人</button>${ic('chev', 12)}<span style="color:var(--ink-2)">${p.nickname}</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn btn-sm btn-line" data-act="edit-person">${ic('edit', 14)}编辑</button><button class="icon-btn" style="width:32px;height:32px" aria-label="更多" data-act="person-more">${ic('more', 17)}</button></span></div>
+  <div class="pd">
+   <div class="pd-main">
+    <div class="pd-head o1">
+      <h1 class="pd-name">${p.nickname}</h1>
+      <div class="pd-line"><span>${p.subject}</span><span class="sep"></span><span>${p.roles.join(' / ')}</span><span class="sep"></span><span>${p.stage}${p.stageManual ? ' <span class="muted" style="font-size:12px">· 手动</span>' : ''}</span><span class="sep"></span><span>最近联系 ${p.last}</span></div>
+      ${p.tags.length ? `<div class="ptags">${p.tags.map((g) => `<span class="ptag ${g.pin ? 'pin' : ''}">${g.pin ? ic('pin', 12) : ''}${g.l}</span>`).join('')}<button class="ptag" data-act="toast" data-msg="加一个人设标签" style="background:none;box-shadow:inset 0 0 0 1px var(--line-2)" data-testid="tag-add">${ic('plus', 12)}标签</button></div>` : ''}
+    </div>
+    <section class="o3" style="margin-top:6px">
+      <div class="sum-h"><span class="l">综述 <span style="font-weight:400;letter-spacing:0">${p.summaryAt ? 'AI 整理 · ' + p.summaryAt + ' 更新' : ''}</span>${p.stale ? '<span class="stale">· 有新事实，更新中</span>' : ''}</span>
+        <button class="icon-btn" style="width:32px;height:32px" aria-label="重写综述" data-act="toast" data-msg="已排队重写，旧综述先留着">${ic('refresh', 16)}</button></div>
+      ${p.summary ? `<p class="sum">${p.summary}</p>` : '<p class="muted" style="font-size:14px">还没有综述。确认几条事实后会自动生成。</p>'}
+    </section>
+    <section class="o5">
+      <nav class="ptabs" role="tablist">${tabs.map(([k, l, n]) => `<button role="tab" class="${S.ptab === k ? 'on' : ''}" aria-selected="${S.ptab === k}" data-ptab="${k}">${l}<small class="num">${n}</small></button>`).join('')}</nav>
+      <div class="fade-in" key="${S.ptab}">${body}</div>
+    </section>
+   </div>
+   <div class="pd-rail">
+    <div class="o2" style="margin-top:4px">${tempCard(p)}</div>
+    <section class="o4" style="margin-top:4px">
+      ${p.taboo.length ? `<div class="taboo"><span class="seal-mk">忌</span><span class="tx">${p.taboo.join(' · ')}<span>聊天时避开</span></span></div>` : ''}
+      ${p.birthday ? `<div class="kv"><span class="k">生日</span><span class="v num">${p.birthday}${p.bdIn ? ` · <span style="color:var(--seal);font-weight:600">还有 ${p.bdIn} 天</span>` : ''}${p.lunar ? `<small>${p.lunar}</small>` : ''}</span></div>` : ''}
+      ${p.budget ? `<div class="kv"><span class="k">送礼预算</span><span class="v num">${p.budget}</span></div>` : ''}
+      <div class="kv"><span class="k">往来</span><span class="v num">他给我 ${money(p.totalIn)}<small>我给他 ${money(p.totalOut)}</small></span></div>
+    </section>
+   </div>
+  </div>`
+}
+function viewPersons () {
+  const detail = S.route === 'person'
+  return `<div class="md2 ${detail ? 'show-detail' : ''}"><div class="md2-list">${personList()}</div><div class="md2-detail">${personDetail()}</div></div>`
+}
+
+/* =====================================================================
+   往来
+   ===================================================================== */
+const pname = (id) => PERSONS.find((p) => p.id === id).nickname
+function lrow (l) {
+  const st = l.settled ? (l.due ? `<span class="settled-tx">已结清</span>` : '') : `<span class="unset num" data-testid="ledger-unsettled-badge">未结 · ${l.due} 到期</span>`
+  return `<button class="lrow" data-act="lrow" data-id="${l.id}" data-testid="ledger-row">
+    <span class="d num">${l.d}</span>
+    <span class="who-k" style="min-width:0"><span class="p" data-testid="ledger-person-link">${pname(l.pid)}</span><span class="k" style="display:block">${l.dir === 'in' ? '他给我' : '我给他'} · ${l.kind}${l.note ? ' · ' + l.note : ''}</span></span>
+    <span class="amtc"><span class="amt num ${l.dir}">${l.dir === 'in' ? '+' : '−'}${money(l.amt)}</span>${st}</span>
+    <span class="lacts">${l.settled ? '' : `<span class="btn btn-sm btn-line" data-act="settle" data-id="${l.id}" data-testid="ledger-settle">结清</span>`}<span class="btn btn-sm btn-text" data-act="toast" data-msg="二次确认后删除" data-testid="ledger-delete">删除</span></span>
+  </button>`
+}
+const LF = {
+  kind: ['all', '打赏', '订单', '礼物', '收付款'], status: ['all', 'unsettled', 'settled'], range: ['all', 'month', '3m', 'year'],
+  label: { all: '全部', unsettled: '未结清', settled: '已结清', month: '本月', '3m': '近 3 个月', year: '今年' },
+  name: { kind: '类型', status: '状态', range: '时间' },
+}
+function viewLedger () {
+  const f = S.lf
+  const all = S.ledger
+  const tin = all.filter((l) => l.dir === 'in').reduce((a, l) => a + l.amt, 0)
+  const tout = all.filter((l) => l.dir === 'out').reduce((a, l) => a + l.amt, 0)
+  const un = all.filter((l) => !l.settled)
+  const rows = all.filter((l) => (f.dir === 'all' || l.dir === f.dir) && (f.kind === 'all' || l.kind === f.kind) &&
+    (f.status === 'all' || (f.status === 'unsettled' ? !l.settled : l.settled)) && (f.range !== 'month' || l.m === 12))
+  const months = [12, 11].map((m) => ({ m, items: rows.filter((r) => r.m === m) })).filter((g) => g.items.length)
+  const dd = (k) => `<div class="dd"><button class="chip ${f[k] !== 'all' ? 'on' : ''}" data-act="menu" data-k="${k}" data-testid="ledger-filter-${k === 'status' ? 'settled' : k}">${f[k] === 'all' ? LF.name[k] : (LF.label[f[k]] || f[k])}${ic('down', 13)}</button>
+    ${S.menu === k ? `<div class="menu">${LF[k].map((v) => `<button data-act="pick" data-k="${k}" data-v="${v}">${v === 'all' ? '全部' + LF.name[k] : (LF.label[v] || v)}${f[k] === v ? ic('check', 15, 2) : ''}</button>`).join('')}</div>` : ''}</div>`
+  return `<div class="page">
+  <header class="ph"><div class="ph-row"><div><h1 class="t1">往来</h1><p class="ph-sub">打赏、订单、礼物、收付款，一本账。</p></div>
+    <button class="btn btn-pri" data-act="ledger-form">${ic('plus', 16, 2)}记一笔</button></div></header>
+  <div class="sumstrip" data-testid="ledger-summary">
+    <div><div class="sl">他给我</div><div class="sv num" data-testid="ledger-total-in">${money(tin)}</div></div>
+    <div><div class="sl">我给他</div><div class="sv num" data-testid="ledger-total-out">${money(tout)}</div></div>
+    <button class="unsettled-btn ${f.status === 'unsettled' ? 'on' : ''}" data-act="unsettled" data-testid="ledger-unsettled-toggle"><div class="sl">待结清 <span class="num">${un.length}</span> 笔</div><div class="sv num" data-testid="ledger-unsettled-amount">${money(un.reduce((a, l) => a + l.amt, 0))}</div></button>
+  </div>
+  <div class="filters">
+    <div class="seg" data-testid="ledger-filter-direction">${[['all', '全部'], ['in', '他给我'], ['out', '我给他']].map(([v, l]) => `<button class="${f.dir === v ? 'on' : ''}" data-act="dir" data-v="${v}">${l}</button>`).join('')}</div>
+    ${dd('kind')}${dd('status')}${dd('range')}
+  </div>
+  ${months.map((g) => {
+    const i = g.items.filter((x) => x.dir === 'in').reduce((a, x) => a + x.amt, 0), o = g.items.filter((x) => x.dir === 'out').reduce((a, x) => a + x.amt, 0)
+    return `<div class="month-h"><b>2026 年 ${g.m} 月</b><span class="num">收 ${money(i)} · 付 ${money(o)}</span></div>${g.items.map(lrow).join('')}`
+  }).join('') || '<div class="empty">没有符合条件的往来</div>'}
+  ${months.length ? '<div class="more"><button class="btn btn-sm btn-text">加载更多</button></div>' : ''}
+  </div>`
+}
+
+/* =====================================================================
+   确认（盖章）
+   ===================================================================== */
+function viewConfirm () {
+  const groups = CONFIRM.map((g) => ({ ...g, items: g.items.filter((i) => !S.confirmGone.has(i.id) || i._anim) }))
+  const left = CONFIRM.reduce((a, g) => a + g.items.filter((i) => !S.confirmGone.has(i.id)).length, 0)
+  return `<div class="page narrow">
+    <div class="pd-top" style="display:flex"><button class="back" data-go="today">${ic('back', 20)}今日</button><span></span></div>
+    <header class="ph" style="padding-top:4px"><div class="ph-row"><div><h1 class="t1">确认</h1><p class="ph-sub num">${left ? `还有 ${left} 条。看一眼出处，对就记下。` : '都处理完了。'}</p></div>
+      ${left ? '<button class="btn btn-line btn-sm" data-act="confirm-all">全部记下</button>' : ''}</div></header>
+    ${groups.filter((g) => g.items.some((i) => !S.confirmGone.has(i.id))).map((g) => `
+      <div class="cg-h"><span class="n">${g.name}<small class="num">${g.items.filter((i) => !S.confirmGone.has(i.id)).length} 条</small></span>${g.pid ? `<button class="link" data-person="${g.pid}">看档案${ic('chev', 13)}</button>` : ''}</div>
+      ${g.items.filter((i) => !S.confirmGone.has(i.id)).map((i) => `<div class="cf" id="cf-${i.id}">
+        <div class="cat num"><span>${i.cat}</span>${i.conf !== null ? `<span class="${i.conf < .7 ? 'd-late' : ''}" style="${i.conf < .7 ? 'color:var(--ochre);font-weight:600' : ''}">置信 ${i.conf.toFixed(2)}${i.conf < .7 ? ' · 请留意' : ''}</span>` : ''}</div>
+        <div class="ct">${i.c}</div>
+        <div class="evr"><span class="thumb"></span><span>出处：${i.ev}</span><button class="link" data-act="toast" data-msg="原图大图（灯箱）">看原图</button></div>
+        <div class="acts">${i.assign ? `<button class="btn btn-line btn-sm" data-act="toast" data-msg="从最近 20 人里选（带搜索）">归给谁…</button>` :
+          `<button class="btn btn-text btn-sm" data-act="reject" data-id="${i.id}">${ic('x', 15)}不记</button><button class="btn btn-line btn-sm" data-act="toast" data-msg="就地改内容后记下">${ic('edit', 14)}改</button><button class="btn btn-seal btn-sm" data-act="stamp" data-id="${i.id}">${ic('check', 15, 2.2)}记下</button>`}</div>
+      </div>`).join('')}`).join('') || `<div class="empty" style="padding:80px 0"><span class="seal-mk" style="width:54px;height:54px;font-size:22px;margin:0 auto 16px;border-width:2px">毕</span>今天的新记录都盖过章了。</div>`}
+  </div>`
+}
+
+/* =====================================================================
+   日历
+   ===================================================================== */
+const CAL = { 3: [['王姐 · 事实', '']], 6: [['张总订单', '']], 10: [['张总尾款到期', 's'], ['给张总发对账单', '']], 11: [['下单白茶礼盒', '']], 13: [['王姐生日', 's']], 15: [['王姐结款 ¥3,200', '']], 20: [['陈姐带猫复查', ''], ['小赵押金到期', '']], 21: [['冬至', '']], 25: [['圣诞', '']] }
+function viewCalendar () {
+  const cells = []
+  cells.push({ n: 30, out: true }) // 2026-12-01 是星期二
+  for (let d = 1; d <= 31; d++) cells.push({ n: d })
+  while (cells.length % 7) cells.push({ n: cells.length - 31, out: true })
+  const sel = CAL[S.calSel] || []
+  return `<div class="page"><header class="ph"><div class="ph-row"><div><h1 class="t1">日历</h1><p class="ph-sub">生日、结款、待办截止、节日节气。农历自动换算。</p></div>
+    <button class="btn btn-sm btn-line" data-act="toast" data-msg="新建日程（抽屉）">${ic('plus', 15)}日程</button></div></header>
+  <div class="calwrap"><div>
+    <div class="cal-h"><b class="num">2026 年 12 月</b><span style="display:flex;gap:2px"><button class="icon-btn" aria-label="上个月">${ic('back', 18)}</button><button class="btn btn-sm btn-text">今天</button><button class="icon-btn" aria-label="下个月">${ic('chev', 18)}</button></span></div>
+    <div class="cal-grid">${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<div class="wd">${w}</div>`).join('')}
+      ${cells.map((c) => { const ev = c.out ? [] : (CAL[c.n] || []); return `<button class="cd ${c.out ? 'out' : ''} ${!c.out && c.n === 10 ? 'today' : ''} ${!c.out && c.n === S.calSel ? 'sel' : ''}" ${c.out ? '' : `data-act="cal" data-d="${c.n}"`} ${c.out ? '' : `data-date="2026-12-${String(c.n).padStart(2, '0')}"`}><span class="n num">${c.n}</span>${ev.map(([t, s]) => `<span class="ev ${s}">${t}</span>`).join('')}<span class="evdots">${ev.map(([, s]) => `<i class="${s}"></i>`).join('')}</span></button>` }).join('')}</div>
+  </div>
+  <section class="agenda sec"><div class="sec-h"><h2 class="num">12 月 ${S.calSel} 日${S.calSel === 10 ? ' · 今天' : ''}</h2></div>
+    ${sel.map(([t, s]) => `<div class="ag"><span class="tb ${s}"></span><span style="flex:1">${t}</span>${s ? '<span class="badge b-seal">今天</span>' : ''}</div>`).join('') || '<div class="empty">这天没有安排</div>'}
+    <p class="muted" style="font-size:12px;margin-top:12px">桌面可把待办拖到另一天（生产沿用 FullCalendar，只换皮）。</p></section>
+  </div></div>`
+}
+
+/* =====================================================================
+   抽屉 / 面板
+   ===================================================================== */
+function sheet (title, body, foot, center) {
+  return `<div class="layer" id="layer"><div class="scrim" data-act="close"></div><div class="sheet ${center ? 'center' : ''}" role="dialog" aria-label="${title}"><div class="grab"></div>
+    <div class="sheet-h"><b>${title}</b><button class="icon-btn" data-act="close" aria-label="关闭">${ic('x', 18)}</button></div>
+    <div class="sheet-b">${body}</div>${foot ? `<div class="sheet-f">${foot}</div>` : ''}</div></div>`
+}
+const SHEETS = {
+  ingest: () => sheet('投喂', `
+    <button class="drop" data-act="toast" data-msg="打开相册，可多选">${ic('photos', 30, 1.4)}<b>选截图</b><span>可以一次多选。上传后就能离开，处理完会通知你。</span></button>
+    <div class="or">或者记一句</div>
+    <textarea class="input" rows="3" placeholder="比如：陈姐家猫生病了"></textarea>
+    <div class="sec-h" style="margin-top:24px"><h2>刚投喂的</h2></div>
+    <div class="ing"><span>${ic('photos', 18)}</span><span>3 张截图</span><span class="s"><span class="spin" style="margin:0"></span>正在看…</span></div>
+    <div class="ing"><span>${ic('chat', 18)}</span><span>「王姐说最近在喝白茶」</span><span class="s">抽出 2 条 · <button class="link" data-go="confirm" style="color:var(--seal);font-weight:600">去确认</button></span></div>`,
+    `<button class="btn btn-line" data-act="close">取消</button><button class="btn btn-pri" data-act="toast-close" data-msg="收到，正在处理">记下</button>`, true),
+  todo: (t) => sheet(t ? '编辑待办' : '新建待办', `
+    <label class="field"><span>要做什么</span><input class="input" value="${t ? t.t : ''}" placeholder="比如：周五前下单白茶礼盒"></label>
+    <label class="field"><span>备注</span><textarea class="input" rows="2" placeholder="可空">${t && t.id === 1 ? '白茶礼盒 ¥300–500，别买香水' : ''}</textarea></label>
+    <div class="row2"><label class="field"><span>截止日</span><input class="input num" value="${t && t.id === 1 ? '2026-12-11' : ''}" placeholder="可空"></label>
+    <label class="field"><span>关联的人</span><input class="input" value="${t && t.who ? t.who : ''}" placeholder="可空"></label></div>
+    <div class="field"><span>提醒</span><div class="seg" style="display:flex;width:100%">${['不提醒', '一次', '每天', '每周', '自定义'].map((x, i) => `<button style="flex:1" class="${i === (t && t.id === 1 ? 4 : 0) ? 'on' : ''}" data-act="seg">${x}</button>`).join('')}</div></div>
+    <div class="field"><span>提前几天（最多 5 个）</span><div class="chips">${['当天', '1 天', '3 天', '7 天'].map((x, i) => `<button class="chip ${t && t.id === 1 && i === 1 ? 'on' : ''}" data-act="chip">${x}</button>`).join('')}</div></div>`,
+    `${t ? '<button class="btn btn-text" data-act="toast-close" data-msg="已删除" style="color:var(--seal)">删除</button>' : ''}<button class="btn btn-line" data-act="close">取消</button><button class="btn btn-pri" data-act="toast-close" data-msg="已保存">保存</button>`),
+  ledger: () => sheet('记一笔', `
+    <div class="field"><span>方向</span><div class="seg" style="display:flex;width:100%"><button class="on" style="flex:1" data-act="seg">他给我</button><button style="flex:1" data-act="seg">我给他</button></div></div>
+    <div class="field"><span>类型</span><div class="chips">${['打赏', '订单', '礼物', '收付款'].map((x, i) => `<button class="chip ${i === 1 ? 'on' : ''}" data-act="chip">${x}</button>`).join('')}</div></div>
+    <label class="field"><span>和谁</span><input class="input" placeholder="选联系人" value="${S.route === 'person' ? pname(S.personId) : ''}"></label>
+    <label class="field"><span>金额</span><input class="input num" inputmode="decimal" placeholder="¥ 0" style="font-size:22px;height:54px;font-weight:600"></label>
+    <div class="row2"><label class="field"><span>发生日期</span><input class="input num" value="2026-12-10"></label><label class="field"><span>结款日（可空，自动进日历）</span><input class="input num" placeholder="可空"></label></div>
+    <label class="field"><span>备注</span><input class="input" placeholder="比如：白茶礼盒尾款"></label>`,
+    `<button class="btn btn-line" data-act="close">取消</button><button class="btn btn-pri" data-act="toast-close" data-msg="记下了" data-testid="ledger-form-submit">记下</button>`),
+  person: () => { const p = PERSONS.find((x) => x.id === S.personId); return sheet('编辑档案', `
+    <label class="field"><span>称呼</span><input class="input" value="${p.nickname}"></label>
+    <div class="field"><span>主体</span><div class="seg" style="display:flex;width:100%">${['个人', '企业客户', '终端用户', '决策团队'].map((x) => `<button style="flex:1" class="${p.subject === x ? 'on' : ''}" data-act="seg">${x}</button>`).join('')}</div></div>
+    <div class="field"><span>角色（可多选，可自定义）</span><div class="chips" style="flex-wrap:wrap">${['客户', '哥姐', '经销商', '供应商', '决策人', '终端用户'].map((x) => `<button class="chip ${p.roles.includes(x) ? 'on' : ''}" data-act="chip">${x}</button>`).join('')}<button class="chip">${ic('plus', 12)}自定义</button></div></div>
+    <div class="field"><span>阶段</span><div class="seg" style="display:flex;width:100%">${['新认识', '一般', '重要', '核心'].map((x) => `<button style="flex:1" class="${p.stage === x ? 'on' : ''}" data-act="seg">${x}</button>`).join('')}</div></div>
+    <div class="row2"><label class="field"><span>送礼预算 · 下限</span><input class="input num" value="300"></label><label class="field"><span>上限</span><input class="input num" value="500"></label></div>
+    <label class="field"><span>禁忌（聊天时避开）</span><input class="input" value="${p.taboo.join('，')}"></label>
+    <label class="field"><span>备注</span><textarea class="input" rows="2" placeholder="怎么认识的、该注意什么"></textarea></label>
+    <div class="sec-h" style="margin-top:8px"><h2>自定义字段</h2><button class="link">${ic('plus', 13)}加字段</button></div>
+    <div class="kv"><span class="k">决策链角色</span><span class="v">拍板人</span></div>`,
+    `<button class="btn btn-line" data-act="close">取消</button><button class="btn btn-pri" data-act="toast-close" data-msg="已保存" data-testid="info-save">保存</button>`) },
+  lrow: (l) => sheet(`${pname(l.pid)} · ${money(l.amt)}`, `<div class="actsheet">
+    ${l.settled ? '' : `<button data-act="settle" data-id="${l.id}">${ic('check', 20)}标记结清</button>`}
+    <button data-person="${l.pid}">${ic('person', 20)}看 ${pname(l.pid)} 的档案</button>
+    <button class="danger" data-act="toast-close" data-msg="二次确认后删除">${ic('x', 20)}删除这笔</button></div>`, ''),
+  pmore: () => sheet('更多', `<div class="actsheet">
+    <button data-act="toast-close" data-msg="合并到另一个人">${ic('persons', 20)}和另一个人合并</button>
+    <button data-act="toast-close" data-msg="导出 JSON + 原图">${ic('copy', 20)}导出这个人的档案</button>
+    <button class="danger" data-act="toast-close" data-msg="会删掉档案、截图、往来与日志（二次确认）">${ic('x', 20)}删除这个人</button></div>`, ''),
+}
+function openSheet (name, arg) {
+  closeSheet(true)
+  const app = document.getElementById('app')
+  app.insertAdjacentHTML('beforeend', SHEETS[name](arg))
+  requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('layer')?.classList.add('open')))
+}
+function closeSheet (now) {
+  const l = document.getElementById('layer')
+  if (!l) return
+  if (now) return l.remove()
+  l.classList.remove('open'); l.id = ''
+  setTimeout(() => l.remove(), 380)
+}
+let toastT
+function toast (msg) {
+  const t = document.querySelector('.toast')
+  if (!t) return
+  t.innerHTML = `${ic('check', 15, 2)}${esc(msg)}`
+  t.classList.add('show'); clearTimeout(toastT)
+  toastT = setTimeout(() => t.classList.remove('show'), 1800)
+}
+
+/* =====================================================================
+   外壳与渲染
+   ===================================================================== */
+const NAV = [['chat', '对话', 'chat'], ['today', '今日', 'today'], ['persons', '人', 'persons'], ['calendar', '日历', 'calendar'], ['ledger', '往来', 'ledger']]
+const navOf = (r) => ({ person: 'persons', confirm: 'today' })[r] || r
+const URL_OF = { chat: '/', today: '/today', persons: '/persons', person: '/persons/1', ledger: '/ledger', confirm: '/confirm', calendar: '/calendar' }
+function shellHTML () {
+  const act = navOf(S.route)
+  return `
+  <aside class="side">
+    <div class="brand"><span class="wm">Keeper</span><span class="date num">12·10 周四</span></div>
+    <button class="btn btn-pri side-ingest" data-act="ingest"><span style="display:flex;align-items:center;gap:8px">${ic('plus', 16, 2)}投喂</span><kbd>N</kbd></button>
+    <nav class="nav" aria-label="主导航">${NAV.map(([r, l, i]) => `<button class="${act === r ? 'on' : ''}" data-go="${r}" ${act === r ? 'aria-current="page"' : ''}>${ic(i, 19)}${l}${r === 'today' ? '<span class="dot" title="今天有到期"></span>' : ''}</button>`).join('')}</nav>
+    <div class="side-foot"><div class="acct"><span class="av">X</span><span><b>xamic</b><span>所有者</span></span></div>
+      <div class="foot-links"><button data-act="toast" data-msg="设置：账号与安全 / 通知 / 数据 / 关于">设置</button><button data-act="toast" data-msg="管理后台（独立裸布局，仅所有者）">管理后台</button><button data-act="toast" data-msg="已退出（预览）">退出</button></div></div>
+  </aside>
+  <div class="main">
+    <div class="sb num"><span>23:12</span><span class="sig"><svg width="18" height="11" viewBox="0 0 18 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="6" rx="1"/><rect x="10" y="2.5" width="3" height="8.5" rx="1"/><rect x="15" y="0" width="3" height="11" rx="1"/></svg><svg width="26" height="12" viewBox="0 0 26 12" fill="none" stroke="currentColor"><rect x=".5" y=".5" width="22" height="11" rx="3.5" opacity=".4"/><rect x="2.5" y="2.5" width="14" height="7" rx="2" fill="currentColor" stroke="none"/><path d="M24.5 4v4" stroke-linecap="round" opacity=".4"/></svg></span></div>
+    <div class="scroll" id="scroll"></div>
+    <div class="dock" id="dock"></div>
+  </div>
+  <nav class="tabbar" aria-label="主导航">${NAV.map(([r, l, i]) => `<button class="tab ${act === r ? 'on' : ''}" data-go="${r}" ${act === r ? 'aria-current="page"' : ''}>${ic(i, 24, act === r ? 1.9 : 1.6)}<span>${l}</span>${r === 'today' ? '<span class="dot"></span>' : ''}</button>`).join('')}</nav>
+  <button class="fab" data-act="ingest" aria-label="投喂" id="fab">${ic('plus', 20, 2.2)}投喂</button>
+  <div class="toast"></div>`
+}
+function renderScreen (keepScroll) {
+  const sc = document.getElementById('scroll'), dock = document.getElementById('dock')
+  if (!sc) return
+  const top = sc.scrollTop
+  const v = { chat: viewChat, today: viewToday, persons: viewPersons, person: viewPersons, ledger: viewLedger, confirm: viewConfirm, calendar: viewCalendar }[S.route]
+  sc.innerHTML = v()
+  dock.innerHTML = S.route === 'chat' ? dockChat() : ''
+  const fab = document.getElementById('fab')
+  if (fab) fab.style.display = (S.route === 'chat' || S.route === 'confirm') ? 'none' : ''
+  sc.scrollTop = keepScroll ? top : (S.route === 'chat' ? sc.scrollHeight : 0)
+  document.querySelectorAll('.win-url').forEach((u) => { u.textContent = 'keeper.app' + URL_OF[S.route].replace('/persons/1', '/persons/' + S.personId) })
+  renderNotes()
+}
+function renderShell () {
+  const app = document.getElementById('app')
+  app.dataset.theme = S.theme
+  app.innerHTML = shellHTML()
+  renderScreen()
+}
+function go (r) {
+  S.menu = null
+  if (r === 'persons' && S.vp === 'desktop') r = 'person'
+  S.route = r
+  const act = navOf(r)
+  document.querySelectorAll('[data-go]').forEach((b) => {
+    if (!b.closest('.nav') && !b.closest('.tabbar')) return
+    b.classList.toggle('on', b.dataset.go === act)
+  })
+  document.querySelectorAll('.tabbar .tab').forEach((b) => { const on = b.dataset.go === act; b.querySelector('svg').setAttribute('stroke-width', on ? 1.9 : 1.6) })
+  closeSheet(true)
+  renderScreen()
+  syncScreenSeg()
+}
+
+/* ---------- 设备 ---------- */
+function mount () {
+  const st = document.getElementById('stage')
+  st.className = 'pv-stage' + (S.vp === 'desktop' ? ' desk' : '')
+  if (S.vp === 'mobile') {
+    st.innerHTML = `<div class="phone"><div class="phone-screen"><div class="island"></div><div class="app" id="app"></div><div class="home-ind" id="homeInd"></div></div></div><aside class="pv-notes" id="notes"></aside>`
+  } else {
+    st.innerHTML = `<div class="win-wrap" id="winWrap"><div class="win" id="win"><div class="win-chrome"><span><i></i><i></i><i></i></span><div class="win-url">keeper.app/</div><span style="width:62px"></span></div><div class="win-body"><div class="app" id="app"></div></div></div></div><aside class="pv-notes" id="notes"></aside>`
+    fit()
+  }
+  renderShell()
+  const hi = document.getElementById('homeInd'); if (hi) hi.style.color = S.theme === 'night' ? '#ECE6DB' : '#1D1915'
+}
+function fit () {
+  const w = document.getElementById('win'), wrap = document.getElementById('winWrap')
+  if (!w) return
+  const s = Math.min(1, (window.innerWidth - 48) / 1440)
+  w.style.transform = `scale(${s})`
+  wrap.style.width = 1440 * s + 'px'; wrap.style.height = 900 * s + 'px'
+}
+window.addEventListener('resize', fit)
+
+/* ---------- 说明 ---------- */
+const NOTES = {
+  chat: ['对话 · 首页', '/', [
+    '<b>步骤条实时展开</b>：每一步一句人话＋耗时，跑完自动折叠成「查了 N 步 · X 秒」，点开看明细。SSE 契约与 callId 配对不变。',
+    '<b>Markdown 排版</b>：有序列表用小圆序号，话术用衬线体引用块，右上角一键复制，深夜也能直接粘到微信。',
+    '<b>动作卡片</b>：已执行（看待办 / 撤销）、查过的档案（打开）、失败（虚线 + 原因 + 下一步），对齐现有 actions 字段。',
+    '<b>输入框贴底</b>：拇指可及；建议问题横滑；一句话讲清「对话发图」和「投喂」的区别（docs/36 D5）。',
+    '点顶栏「↻ 重播对话」看流式效果。']],
+  today: ['今日', '/today', [
+    '<b>一屏读完</b>：日期 → 一句话概括（几个人、几件事、几分钟）→ 该联系的 → 待办。',
+    '<b>印章红只用三处</b>：待确认印章、「今天到期」、日历上的今天。其余都是墨色。',
+    '<b>提醒＝标题 + 建议</b>：严格用 TaskItem 的 title / subtitle，不编造后端没有的字段；未推送用琥珀小标。',
+    '<b>待办</b>：圆形勾选（44px 触区），点正文打开编辑抽屉（截止日 / 提醒策略 / 提前天数）。已完成默认收起。',
+    '桌面：左边主栏，右边固定侧栏（待确认 · 本周 · 最近记下的）。']],
+  persons: ['人 · 档案', '/persons/:id', [
+    '<b>手机</b>：列表 → 档案；<b>桌面</b>：左列表右档案的主从布局，带面包屑（修 docs/36 D8）。',
+    '<b>档案顺序照 docs/02 §6.4</b>：名字＋人设标签 → 温度 → 综述 → 忌讳 / 生日 / 预算 → 时间线 · 事实 · 往来 · 事件。',
+    '<b>综述用衬线体</b>，左侧细线，读起来像档案；「有新事实，更新中」标在一边。',
+    '<b>温度</b>：大号细体数字 + 30 天走势 + 五维分解 +「温度是算出来的」说明；手机默认收起，桌面在侧栏展开。',
+    '<b>「忌」字印章</b>：见人前最该先看的一行。事实按三层（元数据 / 行为 / 态度）分组，点开看出处，低置信标「存疑」。']],
+  ledger: ['往来', '/ledger', [
+    '<b>概览条</b>：他给我 / 我给他 / 待结清（印章红，点一下只看未结清）。不画图表、不放 KPI 卡。',
+    '<b>筛选</b>：方向用分段控件，类型 / 状态 / 时间用下拉小标签，都能真点。',
+    '<b>按月分组</b>，每月一行收付小计；金额右对齐等宽，收入墨色、支出灰。',
+    '<b>手机</b>点一行出操作面板（结清 / 看档案 / 删除）；<b>桌面</b>悬停才露出操作。',
+    '「记一笔」是这一页唯一的主按钮：手机从底部弹出，桌面从右侧滑出。']],
+  confirm: ['确认 · 盖章', '/confirm', [
+    '<b>每次确认就是盖一次章</b>：点「记下」会落一个「已记」朱印，这一条随后收起。',
+    '按人分组；出处和原图缩略图一直看得到——这是敢不敢信的关键。',
+    '置信低于 0.7 标琥珀「请留意」，但不挡着你确认。',
+    '没认出是谁的截图单独一组，给「归给谁…」。「全部记下」放在页头。']],
+  calendar: ['日历', '/calendar', [
+    '生产仍用 FullCalendar 6，只通过 --fc-* 变量换皮，DOM 和拖拽结构不动（§23.8 红线）。',
+    '手机：月格只显示小圆点，下面是当天日程；桌面：格子里直接显示条目，右侧是当天日程。',
+    '今天和到期用印章红，其余都是墨色。']],
+}
+function renderNotes () {
+  const el = document.getElementById('notes')
+  if (!el) return
+  const k = S.route === 'person' ? 'persons' : S.route
+  const [t, r, items] = NOTES[k]
+  el.innerHTML = `<h3>${t}</h3><div class="route">${r}</div><ul>${items.map((x) => `<li>${x}</li>`).join('')}</ul><p class="hint">样张里的数据都是编的，字段对齐 frontend/src/api/types.ts。按钮基本都能点；抽屉、筛选、勾选、盖章都是真交互。</p>`
+}
+
+/* ---------- 预览顶栏 ---------- */
+const SCREENS = [['chat', '对话'], ['today', '今日'], ['person', '档案'], ['ledger', '往来'], ['confirm', '确认'], ['calendar', '日历']]
+function syncScreenSeg () {
+  document.getElementById('screenSeg').innerHTML = SCREENS.map(([r, l]) => `<button data-scr="${r}" class="${(S.route === r || (r === 'person' && S.route === 'persons')) ? 'on' : ''}">${l}</button>`).join('')
+}
+document.getElementById('vpSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return
+  S.vp = b.dataset.vp
+  document.querySelectorAll('#vpSeg button').forEach((x) => x.classList.toggle('on', x === b))
+  if (S.vp === 'desktop' && S.route === 'persons') S.route = 'person'
+  mount()
+})
+document.getElementById('themeSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return
+  S.theme = b.dataset.th
+  document.querySelectorAll('#themeSeg button').forEach((x) => x.classList.toggle('on', x === b))
+  document.body.classList.toggle('pv-night', S.theme === 'night')
+  const app = document.getElementById('app'); if (app) app.dataset.theme = S.theme
+  const hi = document.getElementById('homeInd'); if (hi) hi.style.color = S.theme === 'night' ? '#ECE6DB' : '#1D1915'
+  renderSpec()
+})
+document.getElementById('screenSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return
+  showSpec(false)
+  if (b.dataset.scr === 'person') { S.personId = 1; S.ptab = 'timeline' }
+  go(b.dataset.scr)
+  if (b.dataset.scr === 'chat') setTimeout(() => { const sc = document.getElementById('scroll'); sc.scrollTop = sc.scrollHeight }, 30)
+})
+document.getElementById('replayBtn').addEventListener('click', () => { showSpec(false); if (S.route !== 'chat') go('chat'); runChat() })
+document.getElementById('specBtn').addEventListener('click', () => showSpec(document.getElementById('spec').hidden))
+function showSpec (on) {
+  document.getElementById('spec').hidden = !on
+  document.getElementById('stage').style.display = on ? 'none' : ''
+  document.getElementById('specBtn').classList.toggle('on', on)
+  if (on) renderSpec()
+}
+
+/* ---------- 产品内事件（单一委托） ---------- */
+document.addEventListener('click', (e) => {
+  const app = e.target.closest('#app')
+  if (!app) return
+  const el = e.target.closest('[data-go],[data-person],[data-act],[data-ptab]')
+  if (!el) { if (S.menu) { S.menu = null; renderScreen(true) } return }
+  if (el.dataset.go) return go(el.dataset.go)
+  if (el.dataset.person) { S.personId = +el.dataset.person; S.ptab = 'timeline'; S.tempOpen = false; closeSheet(true); return go('person') }
+  if (el.dataset.ptab) { S.ptab = el.dataset.ptab; return renderScreen(true) }
+  const a = el.dataset.act, id = +el.dataset.id
+  switch (a) {
+    case 'ingest': return openSheet('ingest')
+    case 'close': return closeSheet()
+    case 'toast': return toast(el.dataset.msg)
+    case 'toast-close': closeSheet(); return toast(el.dataset.msg)
+    case 'copy': return toast('话术已复制')
+    case 'steps-toggle': S.chat.open = !S.chat.open; return patchThread()
+    case 'undo': S.chat.undone = true; patchThread(); return toast('已撤销')
+    case 'ask': case 'send': {
+      const inp = document.getElementById('chatInput')
+      const q = a === 'ask' ? el.dataset.q : inp.value.trim()
+      if (!q) return
+      inp.value = ''
+      S.extra.push({ role: 'u', text: q }); patchThread()
+      setTimeout(() => { S.extra.push({ role: 'a', text: '这是样张。真实环境里这里会**先实时展开步骤**，再流式写出回答，最后附上动作卡片。' }); patchThread() }, 700)
+      return
+    }
+    case 'todo': { const t = S.todos.find((x) => x.id === id); t.done = !t.done; el.classList.toggle('on', t.done); setTimeout(() => renderScreen(true), 260); if (t.done) toast('做完了'); return }
+    case 'show-done': S.showDone = !S.showDone; return renderScreen(true)
+    case 'edit-todo': return openSheet('todo', S.todos.find((x) => x.id === id))
+    case 'new-todo': return openSheet('todo', null)
+    case 'to-todo': el.outerHTML = `<span class="btn btn-sm btn-text" style="cursor:default">${ic('check', 14, 2)}已转待办</span>`; return toast('已转成待办')
+    case 'temp': S.tempOpen = !S.tempOpen; return renderScreen(true)
+    case 'fact': el.classList.toggle('open'); return
+    case 'edit-person': return openSheet('person')
+    case 'person-more': return openSheet('pmore')
+    case 'ledger-form': return openSheet('ledger')
+    case 'lrow': if (e.target.closest('.lacts')) return; if (S.vp === 'desktop') return; return openSheet('lrow', S.ledger.find((x) => x.id === id))
+    case 'settle': { e.stopPropagation(); S.ledger.find((x) => x.id === id).settled = true; closeSheet(); renderScreen(true); return toast('已结清') }
+    case 'unsettled': S.lf.status = S.lf.status === 'unsettled' ? 'all' : 'unsettled'; return renderScreen(true)
+    case 'dir': S.lf.dir = el.dataset.v; return renderScreen(true)
+    case 'menu': S.menu = S.menu === el.dataset.k ? null : el.dataset.k; return renderScreen(true)
+    case 'pick': S.lf[el.dataset.k] = el.dataset.v; S.menu = null; return renderScreen(true)
+    case 'seg': el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el)); return
+    case 'chip': el.classList.toggle('on'); return
+    case 'cal': S.calSel = +el.dataset.d; return renderScreen(true)
+    case 'stamp': case 'reject': {
+      const card = document.getElementById('cf-' + id)
+      if (a === 'stamp') card.insertAdjacentHTML('beforeend', '<span class="stamp">已记</span>')
+      card.querySelectorAll('button').forEach((b) => (b.disabled = true))
+      setTimeout(() => card.classList.add('gone'), a === 'stamp' ? 650 : 120)
+      setTimeout(() => { S.confirmGone.add(id); renderScreen(true) }, a === 'stamp' ? 1150 : 600)
+      return
+    }
+    case 'confirm-all': {
+      const ids = CONFIRM.flatMap((g) => g.items.filter((i) => !i.assign && !S.confirmGone.has(i.id)).map((i) => i.id))
+      ids.forEach((i, k) => setTimeout(() => { const c = document.getElementById('cf-' + i); if (c) { c.insertAdjacentHTML('beforeend', '<span class="stamp">已记</span>'); setTimeout(() => c.classList.add('gone'), 450) } }, k * 160))
+      setTimeout(() => { ids.forEach((i) => S.confirmGone.add(i)); renderScreen(true); toast(`记下了 ${ids.length} 条`) }, ids.length * 160 + 900)
+      return
+    }
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'chatInput') { e.preventDefault(); document.querySelector('[data-act=send]').click() }
+  if (e.key === 'Escape') closeSheet()
+  if ((e.key === 'n' || e.key === 'N') && S.vp === 'desktop' && !/INPUT|TEXTAREA/.test(e.target.tagName)) openSheet('ingest')
+})
+
+/* ---------- 设计规范页 ---------- */
+function renderSpec () {
+  const el = document.getElementById('spec')
+  if (el.hidden) return
+  const tokPanel = (th, name) => `<div class="tok" data-theme="${th}"><div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:14px"><b class="serif" style="font-size:18px">${name}</b><span style="font:11px var(--mono);color:var(--ink-3)">data-theme="${th}"</span></div>
+    <div class="sw">${[['--bg', '底'], ['--bg-2', '凹面'], ['--surface', '浮层'], ['--ink', '墨'], ['--ink-2', '次墨'], ['--ink-3', '注'], ['--seal', '印章红'], ['--ochre', '琥珀'], ['--moss', '苔绿'], ['--line', '细线'], ['--line-2', '粗线'], ['--seal-soft', '印章底']].map(([v, l]) => `<div style="background:var(${v});color:${['--ink', '--ink-2', '--seal', '--ochre', '--moss'].includes(v) ? 'var(--bg)' : 'var(--ink)'}"><b style="font-family:var(--sans);font-size:12px">${l}</b>${v}</div>`).join('')}</div></div>`
+  el.innerHTML = `<div class="ov" style="opacity:.6;font-size:12px;letter-spacing:.1em">KEEPER DESIGN SYSTEM · v6</div><h2>「档案」设计规范</h2>
+  <p class="lead">克制、可信、有温度但不亲昵。靠细线、留白和字重分层次，不靠卡片和阴影。墨色是主色，印章红是唯一的高饱和色，只给「确认」「到期」「今天」。名字、标题和 AI 综述用衬线体，像一份私人档案；其余用系统无衬线，数字一律等宽。另有一套「夜」主题给凌晨关灯时用：暖黑底，不用纯黑，免得刺眼。</p>
+  <h3>颜色</h3><div class="tok-row">${tokPanel('paper', '纸 · 日间')}${tokPanel('night', '夜 · 暗光')}</div>
+  <h3>字体与字号</h3><div class="tok" data-theme="${S.theme}">
+    ${[['衬线 700 · 38/32', '<span class="serif" style="font-size:36px;font-weight:700">今日 · 王姐</span>'], ['衬线 400 · 18', '<span class="serif" style="font-size:18px">王姐，四十出头，做建材生意，两家门店。</span>'], ['无衬线 600 · 15', '<span style="font-size:15px;font-weight:600">周五前下单白茶礼盒</span>'], ['无衬线 400 · 15（正文）', '<span style="font-size:15px">可能只是忙。轻轻问候一句就好。</span>'], ['无衬线 600 · 13（分组标题）', '<span style="font-size:13px;font-weight:600;letter-spacing:.06em;color:var(--ink-2)">该联系的</span>'], ['无衬线 · 12.5（元信息）', '<span style="font-size:12.5px;color:var(--ink-3)">王姐 · 12-11 周五 · 提前 1 天</span>'], ['等宽数字 300 · 46', '<span class="num" style="font-size:46px;font-weight:300;letter-spacing:-.03em">78</span> <span class="num" style="font-size:20px;font-weight:600">¥12,400.00</span>']].map(([k, v]) => `<div class="type-row"><code>${k}</code>${v}</div>`).join('')}</div>
+  <h3>间距 · 圆角 · 动效</h3><div class="tok" data-theme="${S.theme}" style="font-size:13.5px;line-height:1.9">
+    间距只用 4 · 8 · 12 · 16 · 20 · 24 · 32 · 48 · 56；手机页边距 20，桌面 56。<br>圆角：标签 6 · 按钮 / 输入框 10 · 卡片 12–16 · 底部面板 20 · 胶囊按钮全圆。<br>动效：统一 cubic-bezier(.2,.8,.2,1)，时长 180–400ms；尊重 prefers-reduced-motion。<br>触控：可点的地方至少 44×44；勾选框看起来 22px，实际触区 44px。<br>内容最宽：对话 720 · 列表 / 档案 1040 · 后台 1280（沿用 §23.8）。</div>
+  <h3>组件</h3><div class="tok" data-theme="${S.theme}">
+    <div class="comp-row"><button class="btn btn-pri">主按钮（每页一个）</button><button class="btn btn-seal">${ic('check', 15, 2.2)}记下</button><button class="btn btn-line">次按钮</button><button class="btn btn-text">文字按钮</button><button class="btn btn-sm btn-line">小号</button></div>
+    <div class="comp-row"><span class="seg"><button class="on">全部</button><button>他给我</button><button>我给他</button></span><button class="chip on">核心</button><button class="chip">类型${ic('down', 13)}</button><span class="ptag pin">${ic('pin', 12)}建材老板</span><span class="ptag">40+</span></div>
+    <div class="comp-row"><span class="badge b-seal">今天到期</span><span class="badge b-ochre">未推送</span><span class="badge b-mute">正常维护</span><span class="seal-mk">忌</span><button class="chk on" style="margin:0">${ic('check', 13, 2.4)}</button><button class="chk" style="margin:0">${ic('check', 13, 2.4)}</button><span class="spin" style="margin:0"></span></div>
+    <div class="comp-row" style="max-width:420px;display:block"><label class="field"><span>输入框</span><input class="input" placeholder="比如：陈姐家猫生病了"></label></div>
+  </div>
+  <h3>第二阶段要建的基础组件（替换 Naive UI）</h3><div class="tok" data-theme="${S.theme}" style="font-size:13.5px;line-height:1.9">
+    Button · IconButton · Input / Textarea · Select（基于 listbox）· SegmentedControl · Chip · Tag · Badge · Checkbox · Switch · Sheet（手机底部 / 桌面右侧）· Dialog（确认框）· Toast · Menu / Popover · Tabs · Spinner / Skeleton · EmptyState · PageHeader · SectionHeader · Icon。<br>
+    焦点管理、键盘、ARIA 这些行为交给 <b>reka-ui</b>（无样式、MIT、Vue 3 原生）的 Dialog / Popover / Select / Tabs / Checkbox / Switch 等基础件；样式全部用 Tailwind 4 令牌写。去掉 Naive UI 后首屏体积会明显变小。</div>`
+}
+
+/* ---------- 启动 ---------- */
+syncScreenSeg()
+mount()
+setTimeout(() => runChat(), 600)
+</script>
+</body>
+</html>

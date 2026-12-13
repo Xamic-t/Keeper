@@ -10,16 +10,21 @@
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.clock import BUSINESS_TZ, local_today
 from app.core.errors import AppError, ErrorCode
+from app.models.event import Event
 from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
+from app.models.ledger import Ledger
 from app.models.person import Person
 from app.services import extract, storage
+from app.services import person as person_service
 
 logger = logging.getLogger(__name__)
 
@@ -286,10 +291,71 @@ async def retry_raw_input(session: AsyncSession, raw_input_id: int) -> RawInput:
             status_code=400,
         )
     raw_input.status = "pending"
+    raw_input.denoise_status = "none"
     raw_input.error_msg = None
     session.add(raw_input)
     await session.commit()
     return raw_input
+
+
+async def force_extract_raw_input(session: AsyncSession, raw_input_id: int) -> RawInput:
+    """误判兜底（Batch M2）：重置材料状态，跳过一级降噪规则强制走 VLM 抽取。"""
+    raw_input = await get_raw_input(session, raw_input_id)
+    if raw_input.status == "processing":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "这条材料正在处理中，请稍候",
+            status_code=400,
+        )
+    raw_input.status = "pending"
+    raw_input.denoise_status = "none"
+    raw_input.error_msg = None
+    session.add(raw_input)
+    await session.commit()
+    return raw_input
+
+
+async def today_ingest_summary(session: AsyncSession) -> dict[str, int]:
+    """今日投喂/降噪统计：{scanned, denoised, pending_created}（按业务时区当日）。"""
+    today = local_today()
+    start_utc = datetime.combine(today, time.min, tzinfo=BUSINESS_TZ).astimezone(UTC)
+    end_utc = datetime.combine(
+        today + timedelta(days=1), time.min, tzinfo=BUSINESS_TZ
+    ).astimezone(UTC)
+
+    rows = (
+        await session.execute(
+            select(RawInput.id, RawInput.denoise_status).where(
+                RawInput.created_at >= start_utc,
+                RawInput.created_at < end_utc,
+            )
+        )
+    ).all()
+    raw_ids = [row[0] for row in rows if row[0] is not None]
+    scanned = len(raw_ids)
+    denoised = sum(1 for _, ds in rows if ds in ("skipped_noise", "extracted_empty"))
+
+    pending_created = 0
+    if raw_ids:
+        for model in (Fact, Event, Ledger):
+            pending_created += int(
+                (
+                    await session.execute(
+                        select(func.count())
+                        .select_from(model)
+                        .where(
+                            model.source_type.in_(("screenshot", "text")),
+                            model.source_id.in_(raw_ids),
+                            model.status == "pending",
+                        )
+                    )
+                ).scalar_one()
+            )
+    return {
+        "scanned": scanned,
+        "denoised": denoised,
+        "pending_created": pending_created,
+    }
 
 
 def extraction_targets(results: list[IngestResult]) -> list[int]:
@@ -335,6 +401,14 @@ async def assign_person(
         .where(ChatSegment.raw_input_id == raw_input_id)
         .values(person_id=person_id)
     )
+    max_said_at = (
+        await session.execute(
+            select(func.max(ChatSegment.said_at)).where(ChatSegment.raw_input_id == raw_input_id)
+        )
+    ).scalar_one_or_none()
+    await person_service.advance_last_interaction(
+        session, person_id, max_said_at or raw_input.created_at
+    )
     await session.commit()
     return raw_input
 
@@ -367,11 +441,18 @@ async def dismiss(session: AsyncSession, raw_input_id: int) -> RawInput:
 
 
 async def run_extraction(
-    raw_input_id: int, user_id: int, forced_person_id: int | None = None
+    raw_input_id: int,
+    user_id: int,
+    forced_person_id: int | None = None,
+    *,
+    skip_denoise: bool = False,
 ) -> None:
     """后台任务入口。异常在里面全部吃掉，这里只做转调。
 
     `user_id` 要跟着走：后台任务自己开 session，RLS 变量得有人告诉它是谁的活。
     `forced_person_id`：归属待定被指定人后重抽，强制归属不再让模型猜。
+    `skip_denoise`：强制重抽时绕过一级确定性降噪规则。
     """
-    await extract.extract_from_raw_input(raw_input_id, user_id, forced_person_id)
+    await extract.extract_from_raw_input(
+        raw_input_id, user_id, forced_person_id, skip_denoise=skip_denoise
+    )

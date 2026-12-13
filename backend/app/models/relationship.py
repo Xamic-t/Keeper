@@ -48,8 +48,10 @@ class Relationship(SQLModel, table=True):
             "temp_score IS NULL OR (temp_score >= 0 AND temp_score <= 100)",
             name="ck_rel_temp_score",
         ),
+        CheckConstraint("circle IN ('core', 'pool')", name="ck_rel_circle"),
         Index("ix_rel_user_active", "user_id", "is_active"),
         Index("ix_rel_user_stage", "user_id", "stage"),
+        Index("ix_rel_user_circle", "user_id", "circle", "is_active"),
         Index(
             "ix_rel_birthday",
             "birthday_solar",
@@ -126,6 +128,20 @@ class Relationship(SQLModel, table=True):
     )
     is_active: bool = Field(
         default=True, nullable=False, sa_column_kwargs={"server_default": text("true")}
+    )
+
+    # 双圈层与升格提示冷却（Batch M1，docs/67 §3）
+    circle: str = Field(
+        default="core",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'core'")},
+    )
+    promote_dismissed_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True))
+    )
+    promote_dismissed_max_amount: Decimal | None = Field(
+        default=None, sa_column=Column(Numeric(12, 2))
     )
 
     created_at: datetime = Field(

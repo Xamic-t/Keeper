@@ -196,6 +196,14 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
                 person = await session.get(Person, person_id)
                 if person is None:
                     return
+                # Batch M1（docs/67 §3.2）：泛客池不自动刷新综述，仅核心圈自动触发
+                rel_circle = (
+                    await session.execute(
+                        select(Relationship.circle).where(Relationship.person_id == person_id)
+                    )
+                ).scalar_one_or_none()
+                if rel_circle == "pool":
+                    return
                 # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
                 person.summary_stale = True
                 session.add(person)

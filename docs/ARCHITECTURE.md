@@ -6,7 +6,7 @@
 >
 > **本文的效力**：新增依赖、调整目录、自定义错误码、更换框架——**都必须先改本文，写明原因，再动代码。**
 >
-> 版本：v3.9 · 2026-12-09（新增 **§23.12 关系温度与需求感知**：五维加权口径以 `docs/03` §5.4 为准、新表 `temperature_snapshots`、2×2 落点**第一阶段只读**、误报控制四条；顺带修 `docs/06` / `docs/29` 的口径漂移）
+> 版本：v4.0 · 2026-12-11（前端重设计 v6「档案」落地：移除 Naive UI，改用自建组件层 `src/ui/` + `reka-ui` + Tailwind CSS 4 单一令牌；支持「纸 / 夜」双主题；PWA `theme_color` 同步为 `#F6F4EF`）
 
 ---
 
@@ -277,7 +277,8 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 | 模型 SDK | openai（官方 Python SDK） | DeepSeek 兼容 OpenAI 格式 |
 | 农历 | lunar-python + chinesecalendar | 农历生日、法定节假日 |
 | 重复规则 | python-dateutil | 日历事件的 `rrule` 展开（`rrulestr`） |
-| 向量 | pgvector（SQLAlchemy 扩展） | V2 的 RAG；V1 未建 `vector_chunks`，也未装 pgvector Python 扩展 |
+| 向量 | pgvector（SQLAlchemy 扩展） | V2 的 RAG 与产品/偏好向量检索 |
+| Excel 导入 | openpyxl（只读模式 `read_only=True`） | Batch M3 产品库 `.xlsx` 批量导入与标准模板导出（纯 Python 无 C 扩展；`.csv` 用标准库 `csv`） |
 
 **明确不用**：Redis、Celery、Django、Flask、Nginx、Kubernetes、GraphQL。
 
@@ -293,7 +294,7 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 | 样式 | `tailwindcss` + `@tailwindcss/vite` | 4.x | 全部 | 手写 CSS，且 token 无法集中管理 |
 | 构建 | `vite` | 6.x | dev server / 打包 | — |
 | 类型 | `vue-tsc` | 2.x | 类型检查（统一维护 `frontend/src/api/types.ts`，R-05 移除零引用的 `schema.d.ts` 与 `gen:types` 避免双份漂移） | 前后端字段漂移只能运行时发现 |
-| **UI 组件库** | **`naive-ui`** | **2.45.x** | 全部 view 的按钮 / 表单 / 弹窗 / 表格 / 标签 / 提示 / 空态等**带行为组件** | 12 个 view 约 259–320 处手写 UI 元素各写一遍，且缺焦点管理、键盘导航、ARIA 与一致的禁用 / 加载 / 校验态；详见 §7.6.2 与 `docs/43` |
+| **无样式基础组件** | **`reka-ui`** | **2.x** | 自建组件层 `src/ui/` 的 Dialog / AlertDialog / Popover / DropdownMenu / Select / Tabs / Checkbox / Switch / ToggleGroup 等无样式交互原语（MIT，Vue 3） | Dialog / Popover / Select / Tabs / Checkbox / Switch 的焦点陷阱、键盘导航、ARIA 都要手写，而且容易写错；详见 §7.6.2 |
 | PWA | `vite-plugin-pwa` | 2.x | manifest + service worker；静态资源预缓存，`/api` 网络优先 | 手机不能"添加到主屏幕"，断网只剩白屏 |
 | 前端单测 | `vitest` + `happy-dom` | 5.x / 21.x | `npm test`：client 契约、calendar store、demo fixture | 交互回归只能手工点 |
 | 端到端 | `playwright`（根目录 `e2e/`，不放进前端依赖） | 1.x | 真浏览器 10 条用例 | 只能靠人工验收 |
@@ -326,25 +327,21 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 
 详细交接见 [`archive/18-日历页接入交接.md`](./archive/18-日历页接入交接.md)。
 
-#### 7.6.2 UI 组件库：Naive UI（2026-11-13 拍板，v3.4 生效）
+#### 7.6.2 自建组件层 `src/ui/` + `reka-ui`（2026-12-11，v4.0 生效）
 
-**被撤销的旧禁令**：v3.3 本节原有一行「前端明确不用：任何 UI 组件库（Element Plus / Naive UI / Vuetify）」。项目所有者 2026-11-13 明确撤销该条：「全部改成 Navi UI……Architecture 给它改了，就是用前端用这个库，我允许了」（"Navi UI" 即 Naive UI；此前已交付 `naive-ui-demo` 与 `boardui-demo` 两套隔离验证稿供对比）。`docs/29` 的 D-13 由此关闭。
-
-**写实理由**（不写成"组件库更先进"，也不套用 §7 的三条技术理由）：12 个 view 约 **259–320 处**手写 UI 元素，`styles.css` 另有 6 个手写组件 class（`.card` / `.btn` / `.btn-primary` / `.btn-ghost` / `.input` / `.tag`）——每个页面各写一遍，且没有焦点管理、键盘导航、ARIA 与一致的禁用 / 加载 / 校验态。引入组件库是为了**消除重复实现与无障碍缺口**，不是更换框架；后端、表结构、接口、认证、部署拓扑**一律不动**。
-
-**为什么是 Naive UI**：CSS-in-JS，不注入全局标签样式表，与 Tailwind 4 preflight 零冲突；TS-first；`themeOverrides` 可直接吃 `styles.css` 现有的 `@theme` 暖米 / 陶土橙令牌；MIT、活跃维护。四方案横向核实与 5 类不推荐项见 `docs/archive/43-前端组件库选型调研.md`。
+**设计演进（v3.4 Naive UI → v4.0「档案」自建组件层）**：v3.4 曾引入 Naive UI 解决多页面重复手写与无障碍缺口，但随前端重设计 v6「档案」（`docs/design/redesign-preview-v6.html`）落地——以分隔线替代卡片、墨色为主色、印章红为唯一高饱和色、支持「纸 / 夜」双主题并采用容器查询（`@container/app`）——重型样式组件库的主题覆盖层与首屏体积（283–290 KB）成为主要阻力。v4.0 移除 Naive UI，改为**行为交给无样式原语库 `reka-ui`（MIT，Vue 3），视觉全部落在自建 `frontend/src/ui/` + Tailwind CSS 4 令牌**。后端、表结构、接口、认证、部署拓扑一律不动。
 
 **落地约束（违反会越写越脏）**：
 
-1. **布局仍归 Tailwind**：组件库只接管"带行为的原子组件"，页面排版继续用 Tailwind 工具类。
-2. **主题只在 `src/theme.ts` 一处定义**：`GlobalThemeOverrides` 逐条映射 `@theme`，不许在 view 里写死色值，也不许用 `!important` 压组件样式。
-3. **三块业务骨架不换**：FullCalendar 的 `.fc` / `.cal-pill`（见 7.6.1 落地约束 1）、`AssistantChatView` 的 SSE `ReadableStream` / `AbortController` / `callId` 配对与气泡 DOM、`nav.ts` 信息架构（`router/ia.test.ts` 有归类断言）。Naive UI 没有聊天、流式、日历网格组件，硬套只会把 V2 评审刚修好的链路改坏。
-4. **Provider 在 `App.vue` 统一挂载，且只挂实际有调用者的**：`NConfigProvider` + `NMessageProvider` + `NDialogProvider`；登录页与管理后台两条裸 `RouterView` 分支也必须被包住，否则 `useMessage` / `useDialog` 在那两个界面会失效。**`NNotificationProvider` 不挂**——全项目零 `useNotification` 调用（2026-12-07 实测），挂上去等于把 `notification` 整条实现（约 16 KB 生成字节）塞进首屏；将来真要用通知再加回并同步本条。
-5. **首屏体积纪律（v3.5 起）**：`App.vue` **不许再 `import { lightTheme }`**——`NConfigProvider` 不传 `theme` 时每个组件回退到自带的 light 主题（`useTheme` 的 `defaultTheme`），与显式传 `lightTheme` 视觉完全一致，而显式传会把**全部组件的 light 主题与 cssr** 拖进入口 chunk（实测入口 361 KB → 290 KB）。同理，任何只为「离线演示 / 调试」服务的数据模块必须按需 `import()`，不许被 `api/client.ts` 之类的基础层静态引入。
-6. **E2E 选择器同步迁移**：原用例依赖 `a.card` / `input.input` / `div.flex.items-center` 以及 5 处原生 `confirm()` 的 `page.on('dialog')`；换成组件后统一改 `getByRole` + `data-testid`，见 §8.1 与 `docs/44`。
-7. **PWA 复验**：`vite-plugin-pwa` 的 `workbox.globPatterns` 与 precache 体积要重验；`theme_color` / `background_color` 保持 `#FAF7F2`；`NetworkOnly` 的 `/api/` 规则不动。
+1. **布局仍归 Tailwind**：`src/ui/` 只封装带行为或跨页复用的原子组件（`KButton` / `KInput` / `KSelect` / `KSheet` / `KConfirm` / `KToast` / `KTabs` / `KCheck` / `KSwitch` 等），页面排版继续用 Tailwind 4 工具类与 `@container/app` 容器断点。
+2. **令牌只在 `styles.css` 的 `@theme` 一处定义**：纸（默认）与夜（`[data-theme="night"]` / `prefers-color-scheme: dark`）两套色值只在 `frontend/src/styles.css` 定义；删除 `src/theme.ts` 与 `src/lib/testid.ts`，不许在 view 里写死色值，也不许用 `!important` 压组件样式。
+3. **三块业务骨架不换**：FullCalendar 的 `.fc` / `.cal-pill`（见 7.6.1 落地约束 1，仅通过 `--fc-*` 变量换皮）、`AssistantChatView` 的 SSE `ReadableStream` / `AbortController` / `callId` 配对与 `lib/markdown.ts` 单一 `v-html` 出口、`nav.ts` 信息架构（`router/ia.test.ts` 9 条断言全绿）。
+4. **全局挂载点**：`App.vue` 去掉 Naive Provider，统一挂载 `<KToastHost />` 与 `<KConfirmHost />`，覆盖业务外壳以及登录页、管理后台两条裸布局分支。
+5. **首屏体积纪律（v3.5 延续）**：任何只为「离线演示 / 调试」服务的数据模块必须按需 `import()`，不许被 `api/client.ts` 等基础层静态引入。
+6. **E2E 选择器契约**：所有 `src/ui/` 组件必须透传 `$attrs`（尤其是 `data-testid`、`aria-*`）；E2E 统一用 `getByRole` / `getByLabel` / `getByText` / `data-testid`，不再依赖 `.n-dialog` 等第三方内部类名，见 §8.1。
+7. **PWA 复验**：`vite-plugin-pwa` 的 `workbox.globPatterns` 与 precache 体积要重验；`theme_color` / `background_color` 同步为纸色 `#F6F4EF`（`index.html` 支持浅/深色 `theme-color`，夜色 `#131210`）；`NetworkOnly` 的 `/api/` 规则不动。
 
-**前端明确不用**：第二套 UI 组件库（Element Plus / PrimeVue / Vuetify / Ant Design Vue）、copy-own 源码型方案（shadcn-vue / BoardUI）、`htmx`+服务端渲染、图表库、`axios`（`fetch` 够用）。
+**前端明确不用**：Naive UI、Element Plus、PrimeVue、Vuetify、Ant Design Vue、`htmx`+服务端渲染、图表库、`axios`（`fetch` 够用）。
 
 ---
 
@@ -366,7 +363,7 @@ Flask 和 FastAPI 同属微框架，为什么不选更"经典"的？
 **规则：不允许手工调缩进和对齐。** 格式不一致 = 没跑 ruff。
 **测试规则**：新增 API 至少有一条 HTTP 层用例；新增 store 逻辑至少有一条 Vitest 用例；改核心交互同步 e2e。
 
-**E2E 选择器规则（v3.4 起）**：UI 换成 Naive UI 后，组件内部 DOM 由库生成，**禁止再用 `a.card` / `input.input` / `div.flex.items-center` 这类手写 class 与 Tailwind 布局类定位**；统一用 `getByRole` / `getByLabel` / `getByText`，实在需要锚点时给业务元素加 `data-testid`。仅 FullCalendar 内部 DOM（`.fc-daygrid` / `.fc-event` / `td[data-date]`）与拖拽坐标例外——那是 §7.6.1 明确保留的第三方结构。**原生 `confirm()` 换成 `NPopconfirm` / `useDialog` 后 `page.on('dialog')` 不再触发，对应用例必须改为点击组件内的确认按钮。**
+**E2E 选择器规则（v3.4 起，v4.0 同步）**：前端统一使用 `src/ui/` + `reka-ui`，**禁止用 `a.card` / `input.input` / `div.flex.items-center` / `.n-dialog` 这类样式类或第三方内部类名定位**；统一用 `getByRole` / `getByLabel` / `getByText`，实在需要锚点时给业务元素加 `data-testid`。仅 FullCalendar 内部 DOM（`.fc-daygrid` / `.fc-event` / `td[data-date]`）与拖拽坐标例外——那是 §7.6.1 明确保留的第三方结构。**确认框走 `KConfirm`（暴露 `role="dialog"`）后 `page.on('dialog')` 不再触发，对应用例点击弹窗内的确认按钮。**
 
 ### 8.2 类型注解（强制）
 
@@ -1031,10 +1028,17 @@ async def create_user(..., _: User = Depends(require_owner)):
 > **已登记的豁免（2026-11-06，V2 评审 M14）**：`/api/assistant/*` 这一组是给
 > Harness 侧车调的，**用 `X-Assistant-Token` 认证，不走 cookie 会话**。
 > 因此第 6 条的 `get_session` 由 `api/assistant.py::assistant_session` 等价替代
-> （它同样 `session.info["rls_user_id"] = user_id`，RLS 照常生效）；
+> （它同样走 `db.scoped_session(user_id)`，RLS 照常生效）；
 > 第 7 条的 CSRF 不适用——没有浏览器 cookie 可借，token 在请求头里，
 > 不构成 CSRF 面。**豁免只限这一组，且必须在 `docs/07` 同步登记。**
 > 写接口 `/api/assistant/actions` 另受「一轮最多 3 个动作」预算约束（19.7.12）。
+>
+> **已登记的豁免（2026-12-13，Batch M5）**：`GET /api/sync/whitelist` 与 `POST /api/sync/messages`
+> 是给独立桌面只读同步小助手（`desktop-sync/`）调的**最小权限同步网关**，使用 `X-Sync-Token`
+> 请求头认证（令牌格式 `ks_<user_id>_<32hex>`，仅存 SHA-256 哈希；经 `api/sync.py::sync_context`
+> 调 `db.scoped_session(user_id)` 在 RLS 下校验哈希、未吊销及账号活跃状态）。不走 cookie，
+> 不构成 CSRF 面；且**绝对不能用于访问 `/api/persons`、`/api/facts`、`/api/ledger` 等其他任何接口**（401）。
+> 设备治理路由（`/api/sync/devices*`）照常走登录态 cookie + CSRF。
 
 ### 16.3 例子：加一个"送礼推荐"模块
 
@@ -1703,8 +1707,7 @@ Harness 编排路径不受这两个值约束（它由 `harness_timeout_s` 与 SS
 | 演示模式必须隔离 | `?demo=1` 不得与真实数据混排、不得真的调模型写会话（D-24③） |
 
 **不变的红线**：FullCalendar DOM 结构（`.fc-daygrid` / `.fc-event` / `td[data-date]` / 拖拽坐标）、
-SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive UI 三条坑
-（`v-model:value`、`:input-props` 走 `inputTestId()`、换实现层必须真跑 e2e）。
+SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、`ui/` 组件必须透传 `data-testid` 和 `aria-*`。
 
 ### 23.12 关系温度与需求感知（v3.9，`docs/02` 模块五 / `docs/03` §5.4）
 
@@ -1786,6 +1789,7 @@ SSE 契约（`ReadableStream` / `AbortController` / `callId` 配对）、Naive U
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-11 | v4.0 | **前端重设计 v6「档案」全量重写**：① §7.6.1 移除 `naive-ui`，新增无样式基础组件库 `reka-ui`（MIT，Vue 3）；② §7.6.2 改写为「自建组件层 `src/ui/` + `reka-ui`」，令牌收口到 `frontend/src/styles.css` 的 `@theme`（支持「纸 / 夜」双主题与 `@container/app` 容器查询），删除 `src/theme.ts` 与 `src/lib/testid.ts`，PWA `theme_color` / `background_color` 同步为 `#F6F4EF`（夜 `#131210`）；③ §23.8 红线更新为「`ui/` 组件必须透传 `data-testid` 和 `aria-*`」。**后端、表结构、接口、认证、部署拓扑一律未变**。 |
 | 2026-12-09 | v3.9 | **关系温度与需求感知落地（第一阶段只读）**：① 新增 **§23.12**——五维加权（recency 30 / frequency 25 / quality 20 / value 15 / initiative 10）、「互动」的唯一口径、冷启动不评分、快照幂等（`UNIQUE (person_id, day)`）、趋势阈值 ±5、2×2 落点定义、误报控制四条；② **新表 `temperature_snapshots`**（RLS + FORCE + 授权）；③ `relationships.temp_score/temp_trend/temp_updated_at` 从预留转为**实际写入**；④ 温度与落点**只展示不改提醒行为**，接进提醒等用户看过再定。**接口前缀、认证、部署拓扑未变**。 |
 | 2026-12-09 | v3.8 | **`docs/50` 第 2/3 轮落地**：① 新增 **§23.10**——待办模板表化（`todo_templates`，停用不删除）、提醒策略（`todos.remind_policy` / `remind_offsets`）+ 计划表 `todo_reminders`（`UNIQUE (user_id, todo_id, remind_on)` 保幂等）、`/todos` 降级为引导页；② 新增 **§23.11**——标签分两类（`person_tags` 人设标签 vs `tags` 事实派生）、派生只允许 `structure/preference`、角色两级（`subject_type` × `roles`，允许自定义）+ 抽取 prompt `v5` 判哥姐/客户、综述异步自动更新。**新增表 3 张**（`todo_templates` / `todo_reminders` / `person_tags`），`todos` 加 2 列；**部署拓扑、认证、接口前缀一律未变**。 |
 | 2026-12-09 | v3.7 | **`docs/50` 第 1 轮（对话体验）落地**：① §7.6.1 新增前端依赖 **`markdown-it` 15.x**（只给助理气泡渲染 Markdown）+ 三条安全落地约束（`html:false` / 外链 `noopener noreferrer nofollow` / 唯一出口 `lib/markdown.ts`）；② §23.8「过程默认折叠」改为**流式时步骤条实时展开、结束后折叠成「查了 N 个工具 · X 秒」**（SSE 契约与 `callId` 配对不变）；③ 助理回答上限 `assistant_max_tokens` 默认 **800 → 4096**、整轮预算 **20 → 45 秒**（原值是按"只记事不写长文"设的，实测建议类回答会被截断；两者必须同时调，只调上限会大面积触发超时兜底），`final` 事件新增 `truncated` 口径；④ 助理 prompt 新增 `v2_assistant.md`（方案类回答规范），`PROMPT_VERSION` v1 → **v2**。**表结构、部署拓扑、接口路径、认证一律未变**；新增前端依赖仅 1 个。 |
