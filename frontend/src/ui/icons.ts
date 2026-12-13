@@ -32,6 +32,10 @@ export const ICONS = {
     { tag: 'path', attrs: { d: 'M6.5 3.75h11v16.5l-2.75-1.6-2.75 1.6-2.75-1.6-2.75 1.6z' } },
     { tag: 'path', attrs: { d: 'M9.25 8.5h5.5M9.25 12h5.5' } },
   ],
+  products: [
+    { tag: 'path', attrs: { d: 'M12 3.75 19.25 7.75v8.5L12 20.25 4.75 16.25v-8.5z' } },
+    { tag: 'path', attrs: { d: 'M4.75 7.75 12 11.75l7.25-4M12 11.75v8.5' } },
+  ],
   plus: [{ tag: 'path', attrs: { d: 'M12 5v14M5 12h14' } }],
   up: [{ tag: 'path', attrs: { d: 'M12 19V6M6.5 11.5 12 6l5.5 5.5' } }],
   image: [
