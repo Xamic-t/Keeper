@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field, PlainSerializer, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.response import DataResponse, PageResponse, ok, page_meta
+from app.core.response import DataResponse, PageMeta, ok, page_meta
 from app.deps import (
     CurrentUser,
     Pagination,
@@ -23,6 +23,7 @@ from app.deps import (
 )
 from app.models.person import Person
 from app.models.relationship import Relationship
+from app.services import circle_promotion as promotion_service
 from app.services import person as person_service
 from app.services import person_tag as person_tag_service
 from app.services import temperature as temperature_service
@@ -38,6 +39,7 @@ router = APIRouter(prefix="/persons", tags=["persons"])
 MAX_ROLES = 5
 MAX_ROLE_LENGTH = 20
 Stage = Literal["new", "familiar", "core", "cold"]
+Circle = Literal["core", "pool"]
 BirthdayType = Literal["solar", "lunar"]
 
 # 金额按字符串输出 "12400.00"，前端不做浮点运算（docs/10 第 3.2 节）
@@ -88,6 +90,13 @@ class PersonCreate(BaseModel):
     platform_ids: dict[str, str] | None = None
     note: str | None = Field(default=None, max_length=2000)
     subject_type: Literal["personal", "company", "end_user", "decision_team"] = "personal"
+    circle: Circle = "core"
+
+
+class PersonCircleUpdate(BaseModel):
+    """切换联系人圈层（Batch M1）。"""
+
+    circle: Circle
 
 
 class PersonUpdate(BaseModel):
@@ -138,9 +147,28 @@ class PersonListItem(BaseModel):
     id: int
     nickname: str
     subject_type: str = "personal"
+    circle: Circle = "core"
     stage: str
     stage_source: str
     tags: list[str]
+    last_interaction_at: datetime | None = None
+
+
+class PersonsPageMeta(PageMeta):
+    core_count: int = 0
+    pool_count: int = 0
+
+
+class PersonsPageResponse(BaseModel):
+    data: list[PersonListItem]
+    meta: PersonsPageMeta
+
+
+class PromotionCandidateOut(BaseModel):
+    person_id: int
+    nickname: str
+    reasons: list[str]
+    max_single_amount: Money
     last_interaction_at: datetime | None = None
 
 
@@ -148,6 +176,7 @@ class RelationshipOut(BaseModel):
     """关系状态。前端档案页直接渲染这几块。"""
 
     roles: list[str]
+    circle: Circle = "core"
     stage: str
     stage_source: str
     birthday_type: BirthdayType | None = None
@@ -248,6 +277,7 @@ class TagsOut(BaseModel):
 def _relationship_out(relationship: Relationship) -> RelationshipOut:
     return RelationshipOut(
         roles=relationship.roles,
+        circle=relationship.circle,  # type: ignore[arg-type]
         stage=relationship.stage,
         stage_source=relationship.stage_source,
         birthday_type=relationship.birthday_type,  # type: ignore[arg-type]
@@ -287,6 +317,7 @@ def _list_item(summary: PersonSummary) -> PersonListItem:
         id=summary.person.id,
         nickname=summary.person.nickname,
         subject_type=summary.person.subject_type,
+        circle=summary.relationship.circle,  # type: ignore[arg-type]
         stage=summary.relationship.stage,
         stage_source=summary.relationship.stage_source,
         tags=summary.tags,
@@ -322,21 +353,52 @@ def _detail(data: PersonDetailData) -> PersonDetail:
 # ---------- 路由 ----------
 
 
-@router.get("", response_model=PageResponse[PersonListItem], summary="人列表")
+@router.get("", response_model=PersonsPageResponse, summary="人列表")
 async def list_persons(
     pagination: Annotated[Pagination, Query()],
     session: Annotated[AsyncSession, Depends(get_session)],
     keyword: Annotated[str | None, Query(max_length=50, description="搜昵称或别名")] = None,
+    circle: Annotated[Circle | None, Query(description="圈层筛选：core / pool")] = None,
 ) -> dict[str, Any]:
-    """分页查人。空列表返回 200，不是 404。"""
+    """分页查人（有 keyword 时跨圈全局搜索）。meta 附带两圈人数。"""
     items, total = await person_service.list_persons(
         session,
         offset=pagination.offset,
         limit=pagination.size,
         keyword=keyword,
+        circle=circle,
     )
-    meta = page_meta(total, pagination.page, pagination.size)
+    core_count, pool_count = await person_service.count_circles(session)
+    meta = {
+        **page_meta(total, pagination.page, pagination.size),
+        "core_count": core_count,
+        "pool_count": pool_count,
+    }
     return ok([_list_item(item) for item in items], meta)
+
+
+@router.get(
+    "/promotion-candidates",
+    response_model=DataResponse[list[PromotionCandidateOut]],
+    summary="泛客池升格提示候选",
+)
+async def list_promotion_candidates(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """检测泛客池中触发大额/高频/大单意向信号的联系人（带 30 天冷却）。"""
+    rows = await promotion_service.list_promotion_candidates(session)
+    return ok(
+        [
+            PromotionCandidateOut(
+                person_id=row.person_id,
+                nickname=row.nickname,
+                reasons=row.reasons,
+                max_single_amount=row.max_single_amount,
+                last_interaction_at=row.last_interaction_at,
+            )
+            for row in rows
+        ]
+    )
 
 
 @router.get("/{person_id}", response_model=DataResponse[PersonDetail], summary="档案详情")
@@ -371,6 +433,7 @@ async def create_person(
         platform_ids=payload.platform_ids,
         note=payload.note,
         subject_type=payload.subject_type,
+        circle=payload.circle,
     )
     response.headers["Location"] = f"/api/persons/{summary.person.id}"
     return ok(_person_out(summary.person, summary.relationship))
@@ -413,6 +476,37 @@ async def update_relationship(
         person_id,
         payload.model_dump(exclude_unset=True),
     )
+    return ok(_relationship_out(relationship))
+
+
+@router.patch(
+    "/{person_id}/circle",
+    response_model=DataResponse[RelationshipOut],
+    summary="切换圈层（核心圈 / 泛客池）",
+    dependencies=[Depends(require_csrf)],
+)
+async def update_circle(
+    person_id: int,
+    payload: PersonCircleUpdate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """一键移入核心圈或移回泛客池，立即生效。"""
+    relationship = await person_service.update_circle(session, person_id, payload.circle)
+    return ok(_relationship_out(relationship))
+
+
+@router.post(
+    "/{person_id}/promotion-dismiss",
+    response_model=DataResponse[RelationshipOut],
+    summary="暂不关注升格提示（30 天冷却）",
+    dependencies=[Depends(require_csrf)],
+)
+async def dismiss_promotion(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """记录暂不关注并开启 30 天冷却；仅出现更高额单笔收款才破冷却。"""
+    relationship = await promotion_service.dismiss_promotion(session, person_id)
     return ok(_relationship_out(relationship))
 
 

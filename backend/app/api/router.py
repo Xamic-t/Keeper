@@ -16,9 +16,11 @@ from app.api import (
     ledger,
     persons,
     preferences,
+    products,
     profile_fields,
     reminders,
     settings,
+    sync,
     today,
     todo_templates,
     todos,
@@ -32,6 +34,7 @@ api_router.include_router(health.router)
 # 业务模块（按 07-后端设计 逐个加）
 api_router.include_router(auth.router)
 api_router.include_router(persons.router)
+api_router.include_router(products.router)
 api_router.include_router(preferences.router)
 api_router.include_router(profile_fields.router)
 api_router.include_router(ingest.router)
@@ -47,6 +50,7 @@ api_router.include_router(todo_templates.router)
 api_router.include_router(reminders.router)
 api_router.include_router(today.router)
 api_router.include_router(settings.router)
+api_router.include_router(sync.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin.overview_router)
 api_router.include_router(export.router)

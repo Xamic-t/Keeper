@@ -9,12 +9,13 @@
 
 | prompt | 文件 | 版本常量在哪 | 用途 |
 |---|---|---|---|
-| 抽取 | `v5_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 事实、事件、往来、对话片段 + 归属（`detected_name`）+ 新人角色（`detected_role`） |
+| 抽取 | `v6_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 脱水抽取（剥离日常买卖碎话、小额碎账分层）+ 事实/事件/往来/对话片段 + 归属 + 新人角色（`v5_extract.md` 保留回滚） |
 | 助理（内置 / 降级） | `v2_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作。**Harness 走通时不使用** |
 | 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
-| 提醒 | `v2_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 每条提醒的双轨建议文案与依据（区块 A 偏好/话题 vs 区块 B 行为/禁忌） |
+| 提醒 | `v3_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 双轨建议文案 + 核心圈高匹配自有产品软建议切入点（区块 A 偏好/推品 vs 区块 B 行为/禁忌；`v2_reminder.md` 保留回滚，Batch M4） |
 | 综述 | `v1_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写 |
-| 偏好推断 | `v1_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 偏好分簇质心 + 知识库 RAG 软建议精排（仅落 `inferred_preferences`） |
+| 偏好推断 | `v2_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 「以人找货」自有产品优先 + 公共礼赠回落软建议精排（仅落 `inferred_preferences`；`v1_infer_preference.md` 保留回滚，Batch M4） |
+| 产品补全 | `v1_product_enrich.md` | `services/product_import.py::PROMPT_VERSION` | Excel 批量导入时为待确认商品补全 `scene_tags` / `target_audience` / `avoid_taboos`（失败降级不阻断导入，Batch M3） |
 
 > 历史已取代版本（`v1–v4_extract.md`、`v1_assistant.md`）已于 2026-12-10（R-02）统一 `git mv` 归档至 `backend/prompts/archive/`，保留作回滚与答辩对比素材；`backend/prompts/` 根目录只保留当前生效的 4 份。
 
@@ -29,7 +30,8 @@
   - v1 → v2：`said_at` 写清取值规则（v1 只写字段没写规则，模型一律给 null —— `docs/17` 的教训）
   - v2 → v3：`detected_name`（未命中就建 pending 人，D-11）+ `layer`（三层数据，D-28）
   - v3 → v4：把价格、身体、称呼、情绪四类难判的事实写成判定表（A-1 复测 75.9% → 96.6%）
-  - v4 → **v5**：`detected_role`（哥姐 / 客户，默认客户），只在**新建 pending 人**时使用
+  - v4 → v5：`detected_role`（哥姐 / 客户，默认客户），只在**新建 pending 人**时使用
+  - v5 → **v6**（Batch M2）：二级语义脱水——混合对话剥离纯日常买卖水话，仅抽跨天记忆价值的偏好、禁忌、生活事件、大单意向与关键日期；金额往来按「欠款账期 / 赠礼 / 大额（默认 ≥200 元）」分层，跳过零散小额碎账；`v5_extract.md` 原封不动保留回滚
 - **改动注意**：
   - 「没有 evidence 就丢」是红线，字段表里每一条都要写清取值规则，否则模型给 null 且不报错
   - 改了字段名要同步 `services/extract.py::parse_result`，非法值必须落 None 而不是崩
@@ -45,11 +47,11 @@
     必须同步同一套口径，否则用户仍然只看到一句结论（2026-12-09 实测）
   - 动作白名单与「一轮最多 3 个」由代码兜底，prompt 只负责让模型别乱提
 
-### 提醒 `v2_reminder.md` / 综述 `v1_summary.md` / 偏好推断 `v1_infer_preference.md`
+### 提醒 `v3_reminder.md` / 综述 `v1_summary.md` / 偏好推断 `v2_infer_preference.md`
 
-- 提醒：`v1_reminder.md` 保留作回滚；`v2_reminder.md`（`reminder.PROMPT_VERSION = "v2"`）按双轨分区传入 `{track_a_preferences}`（偏好 + 近 60 天非忙事场景 + 已确认人设标签）与 `{track_b_constraints}`（作息/行为习惯 + 全量禁忌雷区 + 忙事时机约束），严格隔离消费偏好与作息习惯/硬禁忌。`reasons` 为空一律降级只报日期。
+- 提醒：`v1_reminder.md` 与 `v2_reminder.md` 原封不动保留作回滚；`v3_reminder.md`（`reminder.PROMPT_VERSION = "v3"`，Batch M4）在区块 A 新增 `{track_a_products}`（核心圈高匹配在售自有产品软建议，附依据），受区块 B 行为习惯与全量禁忌硬约束，禁止硬广推销词。`reasons` 为空一律降级只报日期。
 - 综述：`{nickname, stage, facts[]}` → ≤150 字的人物综述
-- 偏好推断：`v1_infer_preference.md` 接收单簇已确认偏好（附真实 `fact.id`）、`catalog_chunks` Top-5 知识卡、`raw_input` 语境片段、行为习惯、全量禁忌与已忽略词，输出带 `evidence_fact_ids` 的 JSON 软建议（缺依据或跨簇引用一律后置丢弃）。
+- 偏好推断：`v1_infer_preference.md` 保留作回滚；`v2_infer_preference.md`（`preference_inference.PROMPT_VERSION = "v2"`，Batch M4）优先接收自有在售/限定产品候选（`product_candidates`），无自有品或全部被拦截时回落 `catalog_candidates`，严格要求 `evidence_fact_ids` 真实有效且落独立软建议表 `inferred_preferences`（严禁写 `facts`/`vector_chunks`）。
 - **改动注意**：综述失败要保留旧文案（`profile.rewrite_summary` 已处理），不要改成"失败就清空"
 
 ## 新增一个 prompt 的动作

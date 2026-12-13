@@ -5,6 +5,7 @@
 通道的 webhook / token 是敏感信息：**列表接口不返回原文**，只回 kind、name、priority。
 """
 
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Response, status
@@ -42,6 +43,7 @@ class ModelsOut(BaseModel):
 
 class SettingsOut(BaseModel):
     keep_original_images: bool
+    small_ledger_threshold: Decimal = Decimal("200")
     channels: list["ChannelOut"]
     prompt_versions: PromptVersionsOut
     models: ModelsOut
@@ -49,6 +51,7 @@ class SettingsOut(BaseModel):
 
 class SettingsIn(BaseModel):
     keep_original_images: bool | None = None
+    small_ledger_threshold: Decimal | None = Field(default=None, ge=0, le=100000)
 
 
 class ChannelIn(BaseModel):
@@ -73,10 +76,13 @@ class TestResultOut(BaseModel):
     channel: str
 
 
-def _settings_out(keep_images: bool, channels: list[NotificationChannel]) -> SettingsOut:
+def _settings_out(
+    keep_images: bool, threshold: Decimal, channels: list[NotificationChannel]
+) -> SettingsOut:
     """GET 与 PATCH 共用同一个响应构造：少写一处就不会漏字段（v3.8 加过 prompt 版本）。"""
     return SettingsOut(
         keep_original_images=keep_images,
+        small_ledger_threshold=threshold,
         channels=[_channel_out(item) for item in channels],
         prompt_versions=PromptVersionsOut(
             extract=extract_service.PROMPT_VERSION,
@@ -108,8 +114,8 @@ async def get_settings(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """返回用户设置与已配置的推送通道。"""
-    keep_images, channels = await settings_service.load(session, user.id)
-    return ok(_settings_out(keep_images, channels))
+    keep_images, threshold, channels = await settings_service.load(session, user.id)
+    return ok(_settings_out(keep_images, threshold, channels))
 
 
 @router.patch(
@@ -123,11 +129,14 @@ async def update_settings(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """改设置。目前只有"是否保留原图"这一项。"""
-    keep_images, channels = await settings_service.update_keep_images(
-        session, user.id, payload.keep_original_images
+    """改用户设置（保留原图开关、小额往来阈值）。"""
+    keep_images, threshold, channels = await settings_service.update_keep_images(
+        session,
+        user.id,
+        payload.keep_original_images,
+        small_ledger_threshold=payload.small_ledger_threshold,
     )
-    return ok(_settings_out(keep_images, channels))
+    return ok(_settings_out(keep_images, threshold, channels))
 
 
 @router.get(

@@ -6,7 +6,7 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +21,11 @@ router = APIRouter(tags=["preferences"])
 class InferredPreferenceOut(BaseModel):
     id: int
     person_id: int
+    kind: str = "gift"
+    product_id: int | None = None
     label: str
+    price_label: str | None = None
+    is_seasonal: bool = False
     reason: str
     cluster_summary: str | None = None
     evidence_fact_ids: list[int]
@@ -36,7 +40,11 @@ def _pref_out(row: InferredPreference) -> InferredPreferenceOut:
     return InferredPreferenceOut(
         id=row.id or 0,
         person_id=row.person_id,
+        kind=row.kind,
+        product_id=row.product_id,
         label=row.label,
+        price_label=row.price_label,
+        is_seasonal=row.is_seasonal,
         reason=row.reason,
         cluster_summary=row.cluster_summary,
         evidence_fact_ids=[int(x) for x in (row.evidence_fact_ids or [])],
@@ -73,9 +81,12 @@ async def refresh_inferred_preferences(
     person_id: int,
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    temporary: Annotated[bool, Query(description="泛客池单次按需临时匹配")] = False,
 ) -> dict[str, Any]:
-    """按分簇质心 RAG 重算某人的偏好软建议（5 分钟冷却节流）。"""
-    rows = await pref_service.refresh_inferred_preferences(session, user.id, person_id)
+    """按分簇质心重算某人的产品/偏好软建议（5 分钟冷却；temporary 供泛客池按需单次匹配）。"""
+    rows = await pref_service.refresh_inferred_preferences(
+        session, user.id, person_id, temporary=temporary
+    )
     return ok([_pref_out(row) for row in rows])
 
 

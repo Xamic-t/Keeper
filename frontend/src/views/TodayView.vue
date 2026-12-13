@@ -1,35 +1,72 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NAlert, NButton, NCard, NCheckbox, NProgress, NSpin, NTag } from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { TaskItem, TodayView } from '@/api/types'
-import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import TodoEditDrawer from '@/components/TodoEditDrawer.vue'
+import { useCalendarStore } from '@/stores/calendar'
+import { useTodayBadgeStore } from '@/stores/todayBadge'
+import {
+  KBadge,
+  KButton,
+  KCheck,
+  KEmpty,
+  KIcon,
+  KSpinner,
+  SealMark,
+  SectionHeader,
+  useToast,
+} from '@/ui'
 
 const router = useRouter()
+const toast = useToast()
+const todayBadge = useTodayBadgeStore()
+const calendarStore = useCalendarStore()
+
 const view = ref<TodayView | null>(null)
-/** 新建/编辑抽屉（docs/50 B3/E2）：null + open = 新建 */
 const drawerOpen = ref(false)
 const editingTask = ref<TaskItem | null>(null)
 const loading = ref(true)
 const error = ref('')
 
-/** 本地记录本次勾掉的项。勾完先留着（划线），刷新后才真正从列表消失 */
+/** 本地记录本次勾掉的项，勾完本地更新视图不抖动 */
 const doneKeys = ref<Set<string>>(new Set())
+const convertedIds = ref<Set<number>>(new Set())
 const busyKey = ref<string | null>(null)
+const showDone = ref(false)
+const weekLoaded = ref(false)
 
 function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
 }
 
+function localTodayIso(): string {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+function addDaysIso(base: Date, delta: number): string {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+const todayOverline = computed(() => {
+  const now = new Date()
+  const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+  return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${days[now.getDay()]}`
+})
+
 async function load() {
   loading.value = true
   try {
-    view.value = await api.get<TodayView>('/today')
+    const data = await api.get<TodayView>('/today')
+    view.value = data
     doneKeys.value = new Set()
+    todayBadge.syncFromToday(data)
   } catch (err) {
     showError(err, '今天的数据没取到，刷新试试')
   } finally {
@@ -37,29 +74,109 @@ async function load() {
   }
 }
 
+async function loadWeek() {
+  const now = new Date()
+  const mondayOffset = (now.getDay() + 6) % 7
+  const start = addDaysIso(now, -mondayOffset)
+  const end = addDaysIso(now, 6 - mondayOffset)
+  try {
+    await calendarStore.load({ from: start, to: end })
+    weekLoaded.value = !calendarStore.error
+  } catch {
+    weekLoaded.value = false
+  }
+}
+
 function keyOf(task: { type: string; source_id: number | null }) {
   return `${task.type}-${task.source_id}`
 }
 
-const pendingTasks = computed(() =>
-  (view.value?.tasks ?? []).filter((task) => !doneKeys.value.has(keyOf(task))),
+const allReminders = computed(() =>
+  (view.value?.tasks ?? []).filter((t) => t.type === 'reminder'),
 )
-const doneTasks = computed(() =>
-  (view.value?.tasks ?? []).filter((task) => doneKeys.value.has(keyOf(task))),
+const openReminders = computed(() =>
+  allReminders.value.filter((t) => !doneKeys.value.has(keyOf(t))),
 )
-const total = computed(() => view.value?.tasks.length ?? 0)
-const doneCount = computed(() => doneTasks.value.length)
 
-/**
- * 勾掉一条。
- * 待办可以反悔（改回 open）；提醒不行——后端只是把它标成 clicked，
- * 没有回滚接口，所以提醒勾了就是勾了，不再给取消入口。
- */
-async function toggleDone(task: {
-  type: string
-  source_id: number | null
-  title: string
-}) {
+const allTodos = computed(() =>
+  (view.value?.tasks ?? []).filter((t) => t.type === 'todo'),
+)
+const openTodos = computed(() =>
+  allTodos.value.filter((t) => !doneKeys.value.has(keyOf(t))),
+)
+const doneTodos = computed(() =>
+  allTodos.value.filter((t) => doneKeys.value.has(keyOf(t))),
+)
+
+const summaryLine = computed(() => {
+  if (!view.value) return '今天要做的事'
+  const r = openReminders.value.length
+  const t = openTodos.value.length
+  if (r === 0 && t === 0 && view.value.pending_count === 0) {
+    return '今天没有迫切要处理的事。'
+  }
+  const parts: string[] = []
+  if (r > 0) parts.push(`${r} 条提醒`)
+  if (t > 0) parts.push(`${t} 件待办`)
+  if (view.value.pending_count > 0) parts.push(`${view.value.pending_count} 条待确认`)
+  return parts.join('，') + '。'
+})
+
+const weekDays = computed(() => {
+  const now = new Date()
+  const todayStr = localTodayIso()
+  const mondayOffset = (now.getDay() + 6) % 7
+  const labels = ['一', '二', '三', '四', '五', '六', '日']
+  const byDate = new Map<string, { seal: boolean }[]>()
+  for (const ev of calendarStore.items) {
+    const list = byDate.get(ev.day) ?? []
+    list.push({ seal: ev.day === todayStr || ev.type === 'birthday' || ev.type === 'payment_due' })
+    byDate.set(ev.day, list)
+  }
+  for (const td of calendarStore.todos) {
+    if (!td.due_date || td.status === 'done') continue
+    const list = byDate.get(td.due_date) ?? []
+    list.push({ seal: td.due_date === todayStr })
+    byDate.set(td.due_date, list)
+  }
+  return labels.map((wd, idx) => {
+    const iso = addDaysIso(now, idx - mondayOffset)
+    const dayNum = Number(iso.slice(8, 10))
+    return {
+      iso,
+      wd,
+      dayNum,
+      isToday: iso === todayStr,
+      dots: (byDate.get(iso) ?? []).slice(0, 3),
+    }
+  })
+})
+
+function dueInfo(due: string | null): { text: string; tone: 'seal' | 'ochre' | 'mute' } | null {
+  if (!due) return null
+  const at = new Date(`${due}T00:00:00`)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const diff = Math.round((at.getTime() - today.getTime()) / 86400000)
+  if (diff === 0) return { text: '今天', tone: 'seal' }
+  if (diff === 1) return { text: '明天', tone: 'mute' }
+  if (diff === -1) return { text: '逾期 1 天', tone: 'ochre' }
+  if (diff < 0) return { text: `逾期 ${-diff} 天`, tone: 'ochre' }
+  return { text: `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`, tone: 'mute' }
+}
+
+function remindLabel(task: TaskItem): string {
+  const p = task.remind_policy
+  if (!p || p === 'none') return ''
+  if (p === 'daily') return '每天'
+  if (p === 'weekly') return '每周'
+  const offsets = task.remind_offsets ?? []
+  if (offsets.length === 1 && offsets[0] === 0) return '当天'
+  if (offsets.length > 0) return `提前 ${offsets.join('/')} 天`
+  return '提醒'
+}
+
+async function toggleDone(task: TaskItem) {
   if (!task.source_id || busyKey.value) return
   const key = keyOf(task)
 
@@ -88,6 +205,7 @@ async function toggleDone(task: {
       await api.post(`/reminders/${task.source_id}/done`)
     }
     doneKeys.value = new Set(doneKeys.value).add(key)
+    toast.success('做完了')
   } catch (err) {
     showError(err, '标记完成失败')
   } finally {
@@ -101,7 +219,6 @@ function openCreate() {
 }
 
 function openEdit(task: TaskItem) {
-  // 只有待办能在这里改；提醒是事件派生的，改它要去事件页
   if (task.type !== 'todo') return
   editingTask.value = task
   drawerOpen.value = true
@@ -112,220 +229,318 @@ async function onSaved() {
 }
 
 async function toTodo(sourceId: number | null) {
-  if (!sourceId) return
+  if (!sourceId || convertedIds.value.has(sourceId)) return
   error.value = ''
   try {
     await api.post(`/reminders/${sourceId}/to-todo`)
+    convertedIds.value = new Set(convertedIds.value).add(sourceId)
+    toast.success('已转成待办')
     await load()
   } catch (err) {
     showError(err, '转待办失败')
   }
 }
 
-function dueText(due: string | null) {
-  if (!due) return ''
-  const at = new Date(`${due}T00:00:00`)
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const diff = Math.round((at.getTime() - today.getTime()) / 86400000)
-  if (diff === 0) return '今天'
-  if (diff === 1) return '明天'
-  if (diff === -1) return '昨天'
-  if (diff < 0) return `逾期 ${-diff} 天`
-  return `${at.getMonth() + 1}月${at.getDate()}日`
-}
-
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadWeek()
+})
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl">
-    <PageHeader title="今日" subtitle="今天要做的事" />
+  <div class="mx-auto max-w-[1040px]">
+    <PageHeader :overline="todayOverline" title="今日" :subtitle="summaryLine" />
 
-    <!--
-      错误提示独立在链外，并且放在链的**前面**：它原来写成 `v-else-if="error"` 排在
-      `view` 前面，于是勾选待办失败一次，整张「今天要做」清单就被一条提示顶掉，而且
-      没有恢复入口（2026-12-07，R4-02）。
-      注意 `v-else-if` 必须紧跟在 `v-if` 后面，所以下面 loading / view 仍然相邻成链。
-    -->
-    <NAlert v-if="error" type="warning" class="mb-3 rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
+    <!-- 错误提示放在链外（R4-02） -->
+    <div
+      v-if="error"
+      role="alert"
+      class="mb-4 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13.5px] text-ochre"
+    >
       {{ error }}
-    </NAlert>
-
-    <div v-if="loading" class="flex items-center gap-2 text-sm text-ink-soft">
-      <NSpin size="small" /> 加载中…
     </div>
 
-    <template v-else-if="view">
-      <!-- 待确认 -->
-      <RouterLink v-if="view.pending_count > 0" :to="{ name: 'confirm' }" class="mb-4 block">
-        <NCard
-          class="border-accent/40 bg-accent-soft/60 px-4 py-3"
-          :content-style="{ padding: 0 }"
-        >
-          <div class="flex items-center justify-between">
-            <div class="min-w-0">
-              <div class="font-medium">有 {{ view.pending_count }} 条等你确认</div>
-              <div class="truncate text-sm text-ink-soft">
-                {{ view.pending_preview?.content ?? 'AI 抽出来的东西' }}
+    <div v-if="loading" class="flex items-center gap-2 py-8 text-[14px] text-ink-3">
+      <KSpinner size="sm" />
+      <span>加载中…</span>
+    </div>
+
+    <div
+      v-else-if="view"
+      class="flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-14"
+    >
+      <!-- 主栏 -->
+      <div class="contents @[900px]/app:block">
+        <!-- 该联系的（提醒） -->
+        <section v-if="openReminders.length" class="order-1 mt-6 @[900px]/app:mt-0">
+          <SectionHeader title="该联系的" :count="openReminders.length" />
+          <div class="divide-y divide-line">
+            <article v-for="task in openReminders" :key="keyOf(task)" class="py-[18px]">
+              <div
+                class="flex items-center gap-2 text-[12px] font-semibold tracking-[0.05em]"
+                :class="dueInfo(task.due)?.tone === 'seal' ? 'text-seal' : 'text-ink-3'"
+              >
+                <span class="h-3 w-[3px] rounded-sm bg-current" />
+                <span>提醒</span>
+                <span v-if="dueInfo(task.due)" class="num">
+                  · {{ dueInfo(task.due)?.text === '今天' ? '今天到期' : dueInfo(task.due)?.text }}
+                </span>
               </div>
-            </div>
-            <span class="shrink-0 text-accent">→</span>
+
+              <h3 class="mt-2 font-serif text-[18.5px] font-bold leading-[1.45] text-ink">
+                {{ task.title }}
+              </h3>
+              <p v-if="task.subtitle" class="mt-1.5 text-[14.5px] leading-[1.75] text-ink-2">
+                {{ task.subtitle }}
+              </p>
+
+              <div class="mt-3 flex flex-wrap items-center gap-2">
+                <KButton
+                  variant="line"
+                  size="sm"
+                  :disabled="Boolean(task.source_id && convertedIds.has(task.source_id))"
+                  @click="toTodo(task.source_id)"
+                >
+                  {{ task.source_id && convertedIds.has(task.source_id) ? '已转待办' : '转待办' }}
+                </KButton>
+                <RouterLink
+                  v-if="task.person_id"
+                  :to="{ name: 'person', params: { id: task.person_id } }"
+                  class="inline-flex h-8 items-center rounded-[8px] px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-line hover:text-ink"
+                >
+                  看档案
+                </RouterLink>
+                <KButton
+                  variant="text"
+                  size="sm"
+                  :disabled="busyKey !== null"
+                  @click="toggleDone(task)"
+                >
+                  已处理
+                </KButton>
+                <KBadge
+                  v-if="task.unsent"
+                  tone="ochre"
+                  class="ml-auto"
+                  :title="task.unsent_reason ?? '没有推送出去'"
+                >
+                  未推送
+                </KBadge>
+              </div>
+            </article>
           </div>
-        </NCard>
-      </RouterLink>
+        </section>
 
-      <!-- 待办清单 -->
-      <section class="mb-8">
-        <div class="mb-2 flex items-baseline justify-between">
-          <h2 class="text-sm font-medium text-ink-soft">待办</h2>
-          <div class="flex items-center gap-3">
-            <span v-if="total" class="text-xs text-ink-soft">{{ doneCount }} / {{ total }}</span>
-            <NButton size="tiny" data-testid="today-new-todo" @click="openCreate">
-              ＋ 新建
-            </NButton>
-          </div>
-        </div>
+        <!-- 待办 -->
+        <section
+          class="order-2 mt-7"
+          :class="openReminders.length ? '@[900px]/app:mt-8' : '@[900px]/app:mt-0'"
+        >
+          <SectionHeader title="待办" :count="openTodos.length">
+            <template #action>
+              <button
+                type="button"
+                data-testid="today-new-todo"
+                class="inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink"
+                @click="openCreate"
+              >
+                <KIcon name="plus" :size="14" />
+                <span>新建</span>
+              </button>
+            </template>
+          </SectionHeader>
 
-        <NProgress
-          v-if="total"
-          type="line"
-          :percentage="total ? Math.round((doneCount / total) * 100) : 0"
-          :show-indicator="false"
-          class="mb-3"
-        />
-
-        <NCard v-if="total" :content-style="{ padding: 0 }">
-          <div class="divide-y divide-border">
-            <!-- 未完成 -->
+          <div v-if="openTodos.length" class="divide-y divide-line">
             <div
-              v-for="task in pendingTasks"
+              v-for="task in openTodos"
               :key="keyOf(task)"
-              class="flex items-start gap-3 px-4 py-3"
+              class="flex items-start gap-3.5 py-[15px]"
             >
-              <NCheckbox
-                class="mt-0.5 shrink-0"
-                :checked="false"
+              <KCheck
+                :model-value="false"
                 :disabled="busyKey !== null"
                 :aria-label="`完成：${task.title}`"
-                @update:checked="toggleDone(task)"
+                @update:model-value="toggleDone(task)"
               />
-
               <div
-                class="min-w-0 flex-1"
-                :class="task.type === 'todo' ? 'cursor-pointer' : ''"
-                :data-testid="task.type === 'todo' ? `today-todo-${task.source_id}` : undefined"
+                class="min-w-0 flex-1 cursor-pointer"
+                :data-testid="`today-todo-${task.source_id}`"
                 @click="openEdit(task)"
               >
-                <div class="text-sm leading-relaxed">{{ task.title }}</div>
-                <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft">
-                  {{ task.subtitle }}
+                <div class="text-[15.5px] leading-[1.5] text-ink">{{ task.title }}</div>
+                <div v-if="task.detail" class="mt-0.5 truncate text-[13px] text-ink-3">
+                  {{ task.detail }}
                 </div>
-                <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-                  <NTag v-if="task.type === 'reminder'" size="small">提醒</NTag>
-                  <!-- 没推出去要说清楚：用户没收到手机通知，但事还是得做 -->
-                  <NTag
-                    v-if="task.unsent"
-                    size="small"
-                    type="error"
-                    :title="task.unsent_reason ?? '没有推送出去'"
-                  >
-                    未推送
-                  </NTag>
+                <div class="num mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3">
                   <RouterLink
                     v-if="task.person_id"
                     :to="{ name: 'person', params: { id: task.person_id } }"
-                    class="hover:text-accent"
+                    class="text-ink-2 hover:text-ink hover:underline"
                     @click.stop
                   >
                     {{ task.subtitle || '看档案' }}
                   </RouterLink>
+                  <span v-else-if="task.subtitle" class="text-ink-2">{{ task.subtitle }}</span>
                   <span
-                    v-if="dueText(task.due)"
-                    :class="task.due && dueText(task.due).startsWith('逾期') ? 'text-warn' : ''"
+                    v-if="dueInfo(task.due)"
+                    :class="
+                      dueInfo(task.due)?.tone === 'seal'
+                        ? 'font-semibold text-seal'
+                        : dueInfo(task.due)?.tone === 'ochre'
+                          ? 'font-semibold text-ochre'
+                          : ''
+                    "
                   >
-                    {{ dueText(task.due) }}
+                    {{ dueInfo(task.due)?.text }}
                   </span>
-                </div>
-              </div>
-
-              <NButton
-                v-if="task.type === 'reminder'"
-                quaternary
-                size="tiny"
-                class="shrink-0 self-center text-xs text-ink-soft hover:text-accent"
-                @click="toTodo(task.source_id)"
-              >
-                转待办
-              </NButton>
-            </div>
-
-            <!-- 已完成 -->
-            <div
-              v-for="task in doneTasks"
-              :key="keyOf(task)"
-              class="flex items-start gap-3 bg-bg-alt/40 px-4 py-3"
-            >
-              <NCheckbox
-                class="mt-0.5 shrink-0"
-                :checked="true"
-                :disabled="busyKey !== null"
-                :aria-label="`取消完成：${task.title}`"
-                @update:checked="toggleDone(task)"
-              />
-              <div class="min-w-0 flex-1">
-                <div class="text-sm leading-relaxed text-ink-soft line-through">{{ task.title }}</div>
-                <div v-if="task.subtitle" class="mt-0.5 truncate text-xs text-ink-soft/70">
-                  {{ task.subtitle }}
+                  <span v-if="remindLabel(task)" class="inline-flex items-center gap-1">
+                    <KIcon name="bell" :size="12" />
+                    <span>{{ remindLabel(task) }}</span>
+                  </span>
                 </div>
               </div>
             </div>
           </div>
-        </NCard>
 
-        <div v-else>
-          <EmptyState title="今天没有安排" hint="去投喂几张截图，系统会替你记着" />
-        </div>
+          <KEmpty
+            v-else
+            :title="doneTodos.length ? '今天的待办都做完了。' : '今天没有待办'"
+            :description="doneTodos.length ? '' : '点右上角「新建」，或去投喂几张截图'"
+          />
 
-        <p v-if="view.tasks_more > 0" class="mt-2 px-1 text-xs text-ink-soft">
-          还有 {{ view.tasks_more }} 条没收进来，去「待办」里看全量。
-        </p>
-      </section>
+          <div v-if="doneTodos.length" class="border-t border-line">
+            <button
+              type="button"
+              class="flex items-center gap-1 py-3 text-[13px] text-ink-3 hover:text-ink-2"
+              @click="showDone = !showDone"
+            >
+              <KIcon :name="showDone ? 'down' : 'chev'" :size="14" />
+              <span class="num">已完成 {{ doneTodos.length }}</span>
+            </button>
+            <div v-if="showDone" class="divide-y divide-line">
+              <div
+                v-for="task in doneTodos"
+                :key="keyOf(task)"
+                class="flex items-start gap-3.5 py-3 opacity-65"
+              >
+                <KCheck
+                  :model-value="true"
+                  :disabled="busyKey !== null"
+                  :aria-label="`取消完成：${task.title}`"
+                  @update:model-value="toggleDone(task)"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[15px] text-ink-3 line-through decoration-line-2">
+                    {{ task.title }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
 
-      <!-- 最近动态 -->
-      <section>
-        <h2 class="mb-2 text-sm font-medium text-ink-soft">最近记下的</h2>
-        <NCard v-if="view.recent.length" :content-style="{ padding: 0 }">
-          <div class="max-h-[320px] divide-y divide-border overflow-y-auto">
+          <p v-if="view.tasks_more > 0" class="mt-3 text-[12.5px] text-ink-3">
+            还有 {{ view.tasks_more }} 条没收进来，可去「日历」查看。
+          </p>
+        </section>
+      </div>
+
+      <!-- 侧栏（桌面右侧固定 / 手机按序混排） -->
+      <aside class="contents @[900px]/app:sticky @[900px]/app:top-6 @[900px]/app:block @[900px]/app:space-y-8">
+        <!-- 待确认印章条 -->
+        <section v-if="view.pending_count > 0" class="order-0">
+          <RouterLink
+            :to="{ name: 'confirm' }"
+            class="flex w-full items-center gap-3.5 rounded-[14px] bg-seal-soft px-4 py-3.5 transition-transform active:scale-[0.99]"
+          >
+            <SealMark :text="String(view.pending_count)" size="md" />
+            <div class="min-w-0 flex-1">
+              <div class="text-[15px] font-semibold text-ink">条新记录等你确认</div>
+              <div class="truncate text-[12.5px] text-ink-2">
+                {{ view.pending_preview?.content ?? 'AI 抽出来的事实与往来' }}
+              </div>
+            </div>
+            <KIcon name="chev" :size="18" class="shrink-0 text-seal" />
+          </RouterLink>
+        </section>
+
+        <!-- 本周条 -->
+        <section v-if="weekLoaded" class="order-3 mt-7 @[900px]/app:mt-0">
+          <SectionHeader title="本周">
+            <template #action>
+              <RouterLink
+                :to="{ name: 'calendar' }"
+                class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
+              >
+                <span>看日历</span>
+                <KIcon name="chev" :size="13" />
+              </RouterLink>
+            </template>
+          </SectionHeader>
+          <div class="grid grid-cols-7 pt-3 pb-1 text-center">
+            <button
+              v-for="day in weekDays"
+              :key="day.iso"
+              type="button"
+              class="flex flex-col items-center gap-1 rounded-[10px] py-1.5 transition-colors hover:bg-line"
+              @click="router.push({ name: 'calendar' })"
+            >
+              <span class="text-[11px] text-ink-3">{{ day.wd }}</span>
+              <span
+                class="num grid h-8 w-8 place-items-center rounded-full text-[15px] font-medium"
+                :class="day.isToday ? 'bg-seal font-semibold text-white' : 'text-ink'"
+              >
+                {{ day.dayNum }}
+              </span>
+              <span class="flex h-1.5 items-center gap-[3px]">
+                <i
+                  v-for="(dot, di) in day.dots"
+                  :key="di"
+                  class="block h-1 w-1 rounded-full"
+                  :class="dot.seal ? 'bg-seal' : 'bg-ink-3'"
+                />
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 最近记下的 -->
+        <section class="order-4 mt-7 @[900px]/app:mt-0">
+          <SectionHeader title="最近记下的">
+            <template #action>
+              <RouterLink
+                :to="{ name: 'persons' }"
+                class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
+              >
+                <span>全部</span>
+                <KIcon name="chev" :size="13" />
+              </RouterLink>
+            </template>
+          </SectionHeader>
+          <div v-if="view.recent.length" class="max-h-[320px] divide-y divide-line overflow-y-auto">
             <RouterLink
               v-for="(item, index) in view.recent"
               :key="index"
               :to="{ name: 'person', params: { id: item.person_id } }"
-              class="block px-4 py-3 hover:bg-bg-alt/50"
+              class="flex items-baseline gap-3 py-3 transition-colors hover:bg-line/40"
             >
-              <div class="text-sm text-ink-soft">{{ item.nickname }}</div>
-              <div class="text-sm">{{ item.content }}</div>
+              <span class="min-w-[44px] shrink-0 font-serif text-[14.5px] font-bold text-ink">
+                {{ item.nickname }}
+              </span>
+              <span class="min-w-0 flex-1 truncate text-[14px] text-ink-2">
+                {{ item.content }}
+              </span>
             </RouterLink>
           </div>
-        </NCard>
-        <EmptyState v-else title="还没有记录" hint="投喂后这里会显示你记住的事" />
-        <div v-if="view.recent.length" class="mt-2 text-right">
-          <RouterLink :to="{ name: 'persons' }" class="text-xs text-ink-soft hover:text-accent">
-            查看全部 →
-          </RouterLink>
-        </div>
-      </section>
-
-      <p v-if="view.degraded" class="mt-4 text-xs text-warn">
-        部分数据没能取全，稍后刷新看看。
-      </p>
-    </template>
-
-    <div v-else class="text-sm text-ink-soft">今天的数据没取到。</div>
-
-    <div class="mt-8 text-center">
-      <NButton secondary @click="router.push({ name: 'ingest' })">去投喂</NButton>
+          <KEmpty v-else title="还没有记录" description="投喂后这里会显示你记住的事" />
+        </section>
+      </aside>
     </div>
+
+    <div v-else class="py-8 text-[14px] text-ink-3">今天的数据没取到。</div>
+
+    <p v-if="view?.degraded" class="mt-6 text-[12.5px] text-ochre">
+      部分数据没能取全，稍后刷新看看。
+    </p>
 
     <TodoEditDrawer v-model:show="drawerOpen" :task="editingTask" @saved="onSaved" />
   </div>

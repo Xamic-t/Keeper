@@ -49,6 +49,8 @@ class RawInputOut(BaseModel):
     id: int
     kind: str
     status: str
+    denoise_status: str = "none"
+    source_channel: str = "web"
     person_id: int | None = None
     # 上传时的原始文件名，前端优先显示它；老数据为空则显示投喂时间
     original_filename: str | None = None
@@ -64,6 +66,8 @@ def _raw_input_out(row: Any) -> RawInputOut:
         id=row.id or 0,
         kind=row.kind,
         status=row.status,
+        denoise_status=getattr(row, "denoise_status", "none") or "none",
+        source_channel=getattr(row, "source_channel", "web") or "web",
         person_id=row.person_id,
         original_filename=row.original_filename,
         raw_text=row.raw_text,
@@ -174,14 +178,30 @@ async def upload_audio(
     return ok(IngestData(items=[IngestItemOut(**asdict(result))], queued=len(targets)))
 
 
-@router.get("/raw-inputs", response_model=DataResponse[list[RawInputOut]], summary="最近投喂")
+class TodayIngestSummary(BaseModel):
+    scanned: int = 0
+    denoised: int = 0
+    pending_created: int = 0
+
+
+class RawInputsMeta(BaseModel):
+    today_summary: TodayIngestSummary
+
+
+class RawInputsResponse(BaseModel):
+    data: list[RawInputOut]
+    meta: RawInputsMeta
+
+
+@router.get("/raw-inputs", response_model=RawInputsResponse, summary="最近投喂")
 async def list_raw_inputs(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
-    """投喂页用它显示每条材料的处理状态。"""
+    """投喂页用它显示每条材料的处理/降噪状态及今日统计摘要。"""
     rows = await ingest_service.list_raw_inputs(session, limit)
-    return ok([_raw_input_out(row) for row in rows])
+    summary = await ingest_service.today_ingest_summary(session)
+    return ok([_raw_input_out(row) for row in rows], meta={"today_summary": summary})
 
 
 @router.get(
@@ -246,6 +266,31 @@ async def retry_raw_input(
     """失败的图片/语音/文本材料可重新排队抽取（已转写的语音不重跑 ASR）。"""
     raw_input = await ingest_service.retry_raw_input(session, raw_input_id)
     background.add_task(ingest_service.run_extraction, raw_input.id, user.id, raw_input.person_id)
+    return ok(_raw_input_out(raw_input))
+
+
+@router.post(
+    "/raw-inputs/{raw_input_id}/force-extract",
+    response_model=DataResponse[RawInputOut],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="强制重抽（跳过一级降噪）",
+    dependencies=[Depends(require_csrf)],
+)
+async def force_extract_raw_input(
+    raw_input_id: int,
+    background: BackgroundTasks,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """误判兜底（Batch M2）：跳过一级降噪规则，强制走模型重新抽取。"""
+    raw_input = await ingest_service.force_extract_raw_input(session, raw_input_id)
+    background.add_task(
+        ingest_service.run_extraction,
+        raw_input.id,
+        user.id,
+        raw_input.person_id,
+        skip_denoise=True,
+    )
     return ok(_raw_input_out(raw_input))
 
 

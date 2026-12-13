@@ -59,8 +59,12 @@
 | `_call_qwen` | 备通道 | `VisionClient.extract` |
 | `build_prompt` | 组装三步抽取 prompt | `extract_from_raw_input` |
 | `parse_result` | 解析并校验模型返回的 JSON | `extract_from_raw_input` |
-| `extract_from_raw_input` | 编排整个抽取流程 | `run_extraction` |
-| `persist_candidates` | 把抽取结果写成 pending 态记录 | `extract_from_raw_input` |
+| `extract_from_raw_input` | 编排整个抽取流程（含两级降噪与 `skip_denoise` 兜底） | `run_extraction` |
+| `persist_candidates` | 把抽取结果写成 pending 态记录（含同义语义防重压制） | `extract_from_raw_input` |
+| `denoise.is_pure_noise` | 一级快速拦截：判定纯寒暄/询货/营业时间/小额碎账 | `extract_from_raw_input` |
+| `denoise.should_skip_ledger` | 按账期/赠礼/阈值过滤日常小额碎账 | `persist_candidates` |
+| `ingest.force_extract_raw_input` | 跳过一级降噪，重置状态准备强制重抽 | `POST /api/raw-inputs/{id}/force-extract` |
+| `ingest.today_ingest_summary` | 统计今日投喂/降噪/待确认条数 | `GET /api/raw-inputs` |
 
 ---
 
@@ -151,7 +155,30 @@
 6) **EDGE** ——
    - `person_id` 为空 → **只写 chat_segments，不写 facts**（事实必须挂人）
    - 重复抽取同一张图 → 先删旧的 pending 记录再写（幂等）
+   - 同义事实防重（M2）：与已有 pending/confirmed 事实规范化一致或向量余弦 ≥ 0.88 直接压制不入队
    - 全部写在一个事务里
+
+---
+
+#### `denoise.is_pure_noise(text: str, *, small_ledger_threshold: Decimal = Decimal("200")) -> tuple[bool, str | None]`
+
+1) **WHAT** —— 一级确定性规则降噪：识别纯寒暄、纯营业时间/定位/日常询货、以及无结款日/无赠礼且金额小于阈值的小额零散转账。
+2) **WHO** —— `extract.extract_from_raw_input`（及 M5 `sync` 链路）。
+3) **INPUT** —— 原始对话文本、小额往来阈值（默认 `200`）。
+4) **OUTPUT** —— `(是否纯水话, 命中原因)`。
+5) **HAPPY** —— 先检长周期高价值信号（偏好/禁忌/家庭宠物/生活事件/大单意向/日期约定/账期赠礼/大额金额），任一命中即判非水话；否则若整段只由寒暄/确认词/日常询货或小额碎账组成，返回 `(True, reason)`。
+6) **EDGE** —— 混合对话（「留两袋吐司 + 30 人团建茶歇 + 橘猫生病」）必判 `(False, None)`，放行至二级语义脱水，绝不误杀。
+
+---
+
+#### `ingest.force_extract_raw_input(session, raw_input_id: int) -> RawInput`
+
+1) **WHAT** —— 将已降噪或空结果材料重置为 `pending` / `denoise_status='none'`，供后台跳过一级规则强制走 VLM 抽取。
+2) **WHO** —— `POST /api/raw-inputs/{raw_input_id}/force-extract`。
+3) **INPUT** —— `session`、`raw_input_id`。
+4) **OUTPUT** —— 重置后的 `RawInput`。
+5) **HAPPY** —— 查材料存在 → 重置 `status='pending'`、`denoise_status='none'`、`error_msg=None` → commit。
+6) **EDGE** —— 不存在或跨用户 → 404；正在处理中 → 400 `INVALID_STATE`。
 
 ---
 

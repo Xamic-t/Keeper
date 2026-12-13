@@ -7,18 +7,30 @@ export interface UserOut {
   role: string
 }
 
+export type Circle = 'core' | 'pool'
+
 export interface PersonListItem {
   id: number
   nickname: string
   subject_type?: string
+  circle?: Circle
   stage: string
   stage_source: string
   tags: string[]
   last_interaction_at: string | null
 }
 
+export interface PromotionCandidateOut {
+  person_id: number
+  nickname: string
+  reasons: string[]
+  max_single_amount: string
+  last_interaction_at: string | null
+}
+
 export interface RelationshipOut {
   roles: string[]
+  circle?: Circle
   stage: string
   stage_source: string
   birthday_type: string | null
@@ -230,6 +242,8 @@ export interface ConfirmationItem {
 export interface ConfirmationGroup {
   person_id: number | null
   nickname: string
+  person_status?: 'confirmed' | 'pending' | null
+  person_circle?: Circle | null
   items: ConfirmationItem[]
 }
 
@@ -313,12 +327,21 @@ export interface SettingsOut {
   }[]
 }
 
+export interface TodayIngestSummary {
+  scanned: number
+  denoised: number
+  pending_created: number
+}
+
 export interface RawInputOut {
   id: number
   kind: string
   status: string
+  denoise_status?: 'none' | 'skipped_noise' | 'extracted_empty' | 'extracted'
+  source_channel?: 'web' | 'pc_sync'
   person_id: number | null
   original_filename: string | null
+  raw_text?: string | null
   error_msg: string | null
   created_at: string
   processed_at: string | null
@@ -350,4 +373,98 @@ export interface AssistantTurn {
   user_message_id: number | null
   assistant_message_id: number | null
   raw_input_id: number | null
+}
+
+export type ProductStatus = 'active' | 'seasonal' | 'archived'
+
+export interface ProductOut {
+  id: number
+  name: string
+  category: string
+  price_min: string | null
+  price_max: string | null
+  price_label: string | null
+  status: ProductStatus
+  selling_points: string | null
+  scene_tags: string[]
+  target_audience: string | null
+  avoid_taboos: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface ProductImportPreview {
+  headers: string[]
+  sample_rows: string[][]
+  total_rows: number
+  suggested_mapping: Record<string, string | null>
+}
+
+export interface StagedProductOut {
+  id: number
+  name: string
+  category: string
+  price_min: string | null
+  price_max: string | null
+  status: ProductStatus
+  selling_points: string | null
+  scene_tags: string[]
+  target_audience: string | null
+  avoid_taboos: string[]
+  conflict_product_id: number | null
+  conflict_name: string | null
+}
+
+export interface ProductImportStageOut {
+  batch_id: string
+  ai_degraded: boolean
+  items: StagedProductOut[]
+}
+
+export interface ProductImportConfirmOut {
+  created: number
+  updated: number
+  skipped: number
+}
+
+export interface InferredPreferenceOut {
+  id: number
+  person_id: number
+  kind: 'gift' | 'product'
+  product_id: number | null
+  label: string
+  price_label: string | null
+  is_seasonal: boolean
+  reason: string
+  cluster_summary: string | null
+  evidence_fact_ids: number[]
+  catalog_code: string | null
+  confidence: number
+  status: 'active' | 'dismissed'
+  dismissed_at: string | null
+  created_at: string
+}
+
+export interface SyncDeviceStats {
+  scanned?: number
+  duplicated?: number
+  denoised?: number
+  pending_created?: number
+  skipped?: number
+}
+
+export interface SyncDeviceOut {
+  id: number
+  name: string
+  token_prefix: string
+  sync_scope: 'core_only' | 'all'
+  auto_discover_new: boolean
+  last_sync_at: string | null
+  last_stats: SyncDeviceStats | null
+  revoked_at: string | null
+  created_at: string
+}
+
+export interface SyncDeviceCreatedOut extends SyncDeviceOut {
+  token: string
 }

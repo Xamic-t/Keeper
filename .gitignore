@@ -28,6 +28,7 @@ backend/.coverage
 # ---- 业务数据（绝不能提交）----
 data/
 !/backend/data/
+backend/data/uploads/
 !/backend/data/gift_catalog.json
 backup/
 

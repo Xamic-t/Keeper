@@ -169,16 +169,38 @@ async def _relationship_of(session: AsyncSession, person_id: int) -> Relationshi
     return relationship
 
 
+CIRCLES = ("core", "pool")
+
+
+async def count_circles(session: AsyncSession) -> tuple[int, int]:
+    """统计已确认联系人的 (core_count, pool_count)。"""
+    rows = (
+        await session.execute(
+            select(Relationship.circle, func.count())
+            .join(Person, Person.id == Relationship.person_id)
+            .where(Person.status == "confirmed")
+            .group_by(Relationship.circle)
+        )
+    ).all()
+    counts = {circle: int(cnt) for circle, cnt in rows}
+    return counts.get("core", 0), counts.get("pool", 0)
+
+
 async def list_persons(
     session: AsyncSession,
     *,
     offset: int,
     limit: int,
     keyword: str | None = None,
+    circle: str | None = None,
 ) -> tuple[list[PersonSummary], int]:
-    """分页查人，关键词同时搜昵称和别名。返回 (当页数据, 总数)。"""
+    """分页查人，关键词默认跨两层全局搜索；无关键词时按 circle 筛选。"""
     rows_stmt = select(Person, Relationship).join(Relationship, Relationship.person_id == Person.id)
-    count_stmt = select(func.count()).select_from(Person)
+    count_stmt = (
+        select(func.count())
+        .select_from(Person)
+        .join(Relationship, Relationship.person_id == Person.id)
+    )
     # D-11：待确认的新人不出现在人列表里 —— 它们只在确认队列里等用户点头
     rows_stmt = rows_stmt.where(Person.status == "confirmed")
     count_stmt = count_stmt.where(Person.status == "confirmed")
@@ -192,6 +214,9 @@ async def list_persons(
         )
         rows_stmt = rows_stmt.where(condition)
         count_stmt = count_stmt.where(condition)
+    elif circle in CIRCLES:
+        rows_stmt = rows_stmt.where(Relationship.circle == circle)
+        count_stmt = count_stmt.where(Relationship.circle == circle)
 
     rows_stmt = (
         rows_stmt.order_by(Person.updated_at.desc(), Person.id.desc()).offset(offset).limit(limit)
@@ -278,12 +303,16 @@ async def create_person(
     detected_name_confidence: float | None = None,
     subject_type: str = "personal",
     profile: dict[str, Any] | None = None,
+    circle: str = "core",
 ) -> PersonSummary:
     """建人 + 建关系。两个 insert 在同一事务里，第二个失败要回滚第一个。
 
     `status="pending"` 只给抽取链路用（D-11）：AI 从截图里读出一个候选名单里
     没有的名字时，先建 pending，人确认后才进档案。
     """
+    if circle not in CIRCLES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "圈层只能是 core 或 pool", status_code=400)
+
     person = Person(
         user_id=user_id,
         nickname=nickname.strip(),
@@ -298,7 +327,7 @@ async def create_person(
     session.add(person)
     await session.flush()  # 拿到自增 id，关系记录要用
 
-    relationship = Relationship(user_id=user_id, person_id=person.id, roles=roles)
+    relationship = Relationship(user_id=user_id, person_id=person.id, roles=roles, circle=circle)
     session.add(relationship)
 
     # 一次提交让两条记录同时生效。注意：提交后 RLS 变量失效，不能再查库
@@ -377,6 +406,48 @@ async def update_relationship(
     updated = (await session.execute(stmt)).scalar_one()
     await session.commit()
     return updated
+
+
+async def update_circle(session: AsyncSession, person_id: int, circle: str) -> Relationship:
+    """切换已确认联系人的圈层（core <-> pool）。移入核心圈时顺手清掉升格冷却。"""
+    if circle not in CIRCLES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "圈层只能是 core 或 pool", status_code=400)
+    person = await session.get(Person, person_id)
+    if person is None or person.status != "confirmed":
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    relationship = await _relationship_of(session, person_id)
+    relationship.circle = circle
+    if circle == "core":
+        relationship.promote_dismissed_at = None
+        relationship.promote_dismissed_max_amount = None
+    session.add(relationship)
+    await session.commit()
+    return relationship
+
+
+async def advance_last_interaction(
+    session: AsyncSession, person_id: int, interaction_at: datetime | None
+) -> None:
+    """推进某人的最近联系时间：只在更晚或原值为空时更新（不提交，由调用方统一 commit）。"""
+    if interaction_at is None:
+        return
+    ts = (
+        interaction_at.replace(tzinfo=UTC)
+        if interaction_at.tzinfo is None
+        else interaction_at.astimezone(UTC)
+    )
+    await session.execute(
+        update(Relationship)
+        .where(
+            Relationship.person_id == person_id,
+            or_(
+                Relationship.last_interaction_at.is_(None),
+                Relationship.last_interaction_at < ts,
+            ),
+        )
+        .values(last_interaction_at=ts)
+    )
 
 
 async def delete_person(session: AsyncSession, person_id: int) -> None:

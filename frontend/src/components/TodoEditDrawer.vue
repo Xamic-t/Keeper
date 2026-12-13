@@ -1,32 +1,23 @@
 <script setup lang="ts">
 /**
  * 待办编辑抽屉（`docs/50` B2/B3/E2/E3）。
- *
- * 为什么是抽屉不是整页：今日页是"边看边勾"的清单，编辑要做到**不离开清单**；
- * 新建/编辑共用同一套字段，所以 `task` 为 null = 新建。
- *
- * 提醒策略（E3）刻意做成"选择 + 提前天数"，不做 rrule 文本框：
- * 用户在手机上填不出 `FREQ=WEEKLY;BYDAY=MO`，能点就行。
+ * 手机从底部弹出，桌面从右侧滑出；新建/编辑共用同一套字段。
  */
 import { computed, ref, watch } from 'vue'
-import {
-  NAlert,
-  NButton,
-  NCheckbox,
-  NCheckboxGroup,
-  NDatePicker,
-  NDrawer,
-  NDrawerContent,
-  NInput,
-  NInputNumber,
-  NPopconfirm,
-  NSelect,
-  useMessage,
-} from 'naive-ui'
 
 import { api } from '@/api/client'
 import type { PersonListItem, RemindPolicy, TaskItem, TodoOut } from '@/api/types'
-import { inputTestId } from '@/lib/testid'
+import {
+  KButton,
+  KChip,
+  KInput,
+  KSegmented,
+  KSelect,
+  KSheet,
+  KTextarea,
+  useConfirm,
+  useToast,
+} from '@/ui'
 
 const props = defineProps<{
   show: boolean
@@ -39,15 +30,16 @@ const emit = defineEmits<{
   (event: 'saved'): void
 }>()
 
-const message = useMessage()
+const toast = useToast()
+const confirm = useConfirm()
 
 const title = ref('')
 const detail = ref('')
-const dueDate = ref<string | null>(null)
-const personId = ref<number | null>(null)
+const dueDate = ref('')
+const personId = ref<number>(0)
 const policy = ref<RemindPolicy>('once')
 const offsets = ref<number[]>([0])
-const extraOffset = ref<number | null>(null)
+const extraOffset = ref('')
 
 const saving = ref(false)
 const deleting = ref(false)
@@ -61,41 +53,46 @@ const personOptions = computed(() => [
 
 const policyOptions: { label: string; value: RemindPolicy }[] = [
   { label: '不提醒', value: 'none' },
-  { label: '到点提醒一次', value: 'once' },
-  { label: '每天提醒（直到做完）', value: 'daily' },
-  { label: '每周提醒（最多 4 次）', value: 'weekly' },
-  { label: '自定义提前天数', value: 'custom' },
+  { label: '一次', value: 'once' },
+  { label: '每天', value: 'daily' },
+  { label: '每周', value: 'weekly' },
+  { label: '自定义', value: 'custom' },
 ]
 
 const PRESET_OFFSETS = [
   { label: '当天', value: 0 },
-  { label: '提前 1 天', value: 1 },
-  { label: '提前 3 天', value: 3 },
-  { label: '提前 7 天', value: 7 },
+  { label: '1 天', value: 1 },
+  { label: '3 天', value: 3 },
+  { label: '7 天', value: 7 },
 ]
 
 const showsOffsets = computed(() => policy.value === 'once' || policy.value === 'custom')
 const isEdit = computed(() => props.task !== null && props.task.type === 'todo')
+
+function todayIso() {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
 
 function reset() {
   const task = props.task
   if (task && task.type === 'todo') {
     title.value = task.title
     detail.value = task.detail ?? ''
-    dueDate.value = task.due ?? null
+    dueDate.value = task.due ?? ''
     personId.value = task.person_id ?? 0
     policy.value = task.remind_policy ?? 'once'
     offsets.value = task.remind_offsets?.length ? [...task.remind_offsets] : [0]
   } else {
     title.value = ''
     detail.value = ''
-    // 新建默认落在今天：今日页加的待办，十有八九是今天要做
-    dueDate.value = new Date().toISOString().slice(0, 10)
+    dueDate.value = todayIso()
     personId.value = 0
     policy.value = 'once'
     offsets.value = [0]
   }
-  extraOffset.value = null
+  extraOffset.value = ''
   error.value = ''
 }
 
@@ -116,9 +113,22 @@ watch(
   },
 )
 
+function toggleOffset(val: number) {
+  if (offsets.value.includes(val)) {
+    offsets.value = offsets.value.filter((x) => x !== val)
+  } else if (offsets.value.length < 5) {
+    offsets.value = [...offsets.value, val]
+  }
+}
+
 function resolvedOffsets(): number[] {
   const merged = [...offsets.value]
-  if (extraOffset.value !== null && extraOffset.value >= 0) merged.push(Number(extraOffset.value))
+  if (extraOffset.value.trim() !== '') {
+    const num = Number(extraOffset.value)
+    if (Number.isInteger(num) && num >= 0 && num <= 60) {
+      merged.push(num)
+    }
+  }
   return [...new Set(merged)].slice(0, 5)
 }
 
@@ -144,7 +154,7 @@ async function save() {
     } else {
       await api.post<TodoOut>('/todos', body)
     }
-    message.success(isEdit.value ? '已保存' : '已加到今日')
+    toast.success(isEdit.value ? '已保存' : '已加到今日')
     emit('update:show', false)
     emit('saved')
   } catch (err) {
@@ -154,13 +164,21 @@ async function save() {
   }
 }
 
-async function remove() {
+async function askRemove() {
   if (deleting.value || !props.task?.source_id) return
+  const ok = await confirm({
+    title: '删掉这条待办？',
+    content: '删了没法恢复。',
+    confirmText: '确定删除',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!ok) return
   deleting.value = true
   error.value = ''
   try {
     await api.delete(`/todos/${props.task.source_id}`)
-    message.success('已删除')
+    toast.success('已删除')
     emit('update:show', false)
     emit('saved')
   } catch (err) {
@@ -172,117 +190,121 @@ async function remove() {
 </script>
 
 <template>
-  <NDrawer
-    :show="show"
-    :width="420"
-    placement="right"
-    @update:show="emit('update:show', $event)"
+  <KSheet
+    :open="show"
+    :title="isEdit ? '编辑待办' : '新建待办'"
+    @update:open="emit('update:show', $event)"
   >
-    <NDrawerContent :title="isEdit ? '改待办' : '新建待办'" closable>
-      <div class="space-y-3">
-        <NAlert v-if="error" type="error" class="rounded-md text-sm">{{ error }}</NAlert>
-
-        <label class="block text-xs text-ink-soft">标题</label>
-        <NInput
-          v-model:value="title"
-          placeholder="要做什么"
-          :input-props="inputTestId('todo-title')"
-          maxlength="200"
-        />
-
-        <label class="block text-xs text-ink-soft">备注（可空）</label>
-        <NInput
-          v-model:value="detail"
-          type="textarea"
-          placeholder="要带什么、说到哪儿"
-          :autosize="{ minRows: 2, maxRows: 4 }"
-          :input-props="inputTestId('todo-detail')"
-          maxlength="2000"
-        />
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs text-ink-soft">哪天</label>
-            <NDatePicker
-              v-model:formatted-value="dueDate"
-              type="date"
-              value-format="yyyy-MM-dd"
-              class="w-full"
-              data-testid="todo-due"
-            />
-          </div>
-          <div>
-            <label class="block text-xs text-ink-soft">归谁</label>
-            <NSelect
-              v-model:value="personId"
-              :options="personOptions"
-              data-testid="todo-person"
-            />
-          </div>
-        </div>
-
-        <label class="block text-xs text-ink-soft">提醒</label>
-        <NSelect v-model:value="policy" :options="policyOptions" data-testid="todo-policy" />
-
-        <template v-if="showsOffsets">
-          <p class="text-xs text-ink-soft">提前几天提醒（可多选，最多 5 个）</p>
-          <NCheckboxGroup v-model:value="offsets">
-            <div class="flex flex-wrap gap-x-4 gap-y-2">
-              <NCheckbox
-                v-for="item in PRESET_OFFSETS"
-                :key="item.value"
-                :value="item.value"
-                :label="item.label"
-              />
-            </div>
-          </NCheckboxGroup>
-          <div class="flex items-center gap-2">
-            <span class="text-xs text-ink-soft">再加提前</span>
-            <NInputNumber
-              v-model:value="extraOffset"
-              :min="0"
-              :max="60"
-              size="small"
-              class="w-24"
-              data-testid="todo-extra-offset"
-            />
-            <span class="text-xs text-ink-soft">天</span>
-          </div>
-        </template>
-
-        <p class="pt-1 text-xs text-ink-soft">
-          提醒要手机收得到，得先在「设置 → 提醒与推送」里配通道；没配也会记在今日页。
-        </p>
+    <div class="space-y-4">
+      <div
+        v-if="error"
+        role="alert"
+        class="rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13.5px] text-seal"
+      >
+        {{ error }}
       </div>
 
-      <template #footer>
-        <div class="flex w-full items-center justify-between">
-          <NPopconfirm
-            v-if="isEdit"
-            positive-text="确定删除"
-            negative-text="取消"
-            @positive-click="remove"
+      <KInput
+        v-model="title"
+        label="要做什么"
+        placeholder="比如：周五前下单白茶礼盒"
+        maxlength="200"
+        data-testid="todo-title"
+      />
+
+      <KTextarea
+        v-model="detail"
+        label="备注（可空）"
+        placeholder="要带什么、说到哪儿"
+        :rows="2"
+        maxlength="2000"
+        data-testid="todo-detail"
+      />
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <KInput
+          v-model="dueDate"
+          label="截止日"
+          type="date"
+          tabular
+          data-testid="todo-due"
+        />
+        <KSelect
+          :model-value="personId"
+          label="关联的人"
+          :options="personOptions"
+          data-testid="todo-person"
+          @update:model-value="(v) => { personId = typeof v === 'number' ? v : 0 }"
+        />
+      </div>
+
+      <div>
+        <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">提醒</div>
+        <KSegmented
+          :model-value="policy"
+          :options="policyOptions"
+          full-width
+          data-testid="todo-policy"
+          @update:model-value="(v) => { policy = v as RemindPolicy }"
+        />
+      </div>
+
+      <div v-if="showsOffsets" class="space-y-2.5">
+        <div class="text-[12.5px] font-medium text-ink-3">提前几天（最多 5 个）</div>
+        <div class="flex flex-wrap gap-2">
+          <KChip
+            v-for="item in PRESET_OFFSETS"
+            :key="item.value"
+            :active="offsets.includes(item.value)"
+            @click="toggleOffset(item.value)"
           >
-            <template #trigger>
-              <NButton quaternary :loading="deleting" :disabled="deleting">删除</NButton>
-            </template>
-            删掉这条待办？删了没法恢复。
-          </NPopconfirm>
-          <span v-else />
-          <div class="flex gap-2">
-            <NButton quaternary @click="emit('update:show', false)">取消</NButton>
-            <NButton
-              type="primary"
-              data-testid="todo-save"
-              :loading="saving"
-              :disabled="saving"
-              @click="save"
-            >
-              保存
-            </NButton>
-          </div>
+            {{ item.label }}
+          </KChip>
         </div>
-      </template>
-    </NDrawerContent>
-  </NDrawer>
+        <div class="flex items-center gap-2 text-[12.5px] text-ink-3">
+          <span>自定义提前</span>
+          <input
+            v-model="extraOffset"
+            type="number"
+            min="0"
+            max="60"
+            placeholder="0-60"
+            data-testid="todo-extra-offset"
+            class="num h-8 w-20 rounded-[8px] border border-line-2 bg-surface px-2.5 text-[13px] text-ink outline-none focus:border-ink"
+          />
+          <span>天</span>
+        </div>
+      </div>
+
+      <p class="text-[12px] leading-relaxed text-ink-3">
+        提醒要手机收得到，得先在「设置 → 提醒与推送」里配通道；没配也会记在今日页。
+      </p>
+    </div>
+
+    <template #footer>
+      <KButton
+        v-if="isEdit"
+        variant="text"
+        class="!text-seal"
+        :loading="deleting"
+        :disabled="deleting"
+        @click="askRemove"
+      >
+        删除
+      </KButton>
+      <KButton variant="line" class="flex-1" @click="emit('update:show', false)">
+        取消
+      </KButton>
+      <KButton
+        variant="primary"
+        class="flex-1"
+        data-testid="todo-save"
+        :loading="saving"
+        :disabled="saving"
+        @click="save"
+      >
+        保存
+      </KButton>
+    </template>
+  </KSheet>
 </template>

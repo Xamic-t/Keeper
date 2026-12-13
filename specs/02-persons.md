@@ -96,6 +96,11 @@ DELETE /api/persons/19
 | `create_person` | 建人 + 建关系（同一事务） | `POST /api/persons` |
 | `update_person` | 改身份信息 | `PATCH /api/persons/{id}` |
 | `update_relationship` | 改关系状态 | `PATCH /api/persons/{id}/relationship` |
+| `count_circles` | 统计已确认联系人的核心圈/泛客池人数 | `GET /api/persons` |
+| `update_circle` | 切换联系人圈层（`core` / `pool`） | `PATCH /api/persons/{id}/circle` |
+| `advance_last_interaction` | 推进关系最近联系时间（只前进不倒退） | `extract.persist_candidates`、`ingest.assign_person` |
+| `circle_promotion.list_promotion_candidates` | 扫描泛客池升格提示候选（三大信号 + 30 天冷却） | `GET /api/persons/promotion-candidates` |
+| `circle_promotion.dismiss_promotion` | 暂不关注某泛客升格提示（写 30 天冷却与最高收款额） | `POST /api/persons/{id}/promotion-dismiss` |
 | `delete_person` | 级联删 + 删文件 | `DELETE /api/persons/{id}` |
 
 ---
@@ -232,6 +237,66 @@ DELETE /api/persons/19
    - 文件删除失败 → 记 WARNING，**不回滚**（数据已删，孤儿文件可后续清理）
    - 删不存在的人 → 404
    - **越权删除 → 404**（RLS 查不到）
+
+---
+
+#### `advance_last_interaction(session, person_id: int, interaction_at: datetime | None) -> None`
+
+1) **WHAT** —— 按给定的互动时间单调推进 `relationships.last_interaction_at`（只在新时间更晚或原值为 NULL 时更新）。
+2) **WHO** —— `extract.persist_candidates`、`ingest.assign_person`（后续 M2 降噪与 M5 同步复用）。
+3) **INPUT** —— `session`（带 RLS）、`person_id`、`interaction_at`（可空；若无时区则按 UTC 归一）。
+4) **OUTPUT** —— 无（仅执行条件 UPDATE，不提交，由调用方统一 commit）。
+5) **HAPPY** —— 执行 `UPDATE relationships SET last_interaction_at = ts WHERE person_id = :pid AND (last_interaction_at IS NULL OR last_interaction_at < ts)`（RLS 自动隔离用户，不写 `where user_id`）。
+6) **EDGE** ——
+   - `interaction_at` 为 `None` → 直接返回
+   - `interaction_at` 早于或等于现有 `last_interaction_at` → 不倒退，保持原值
+   - 该 `person_id` 无 `relationships` 记录或跨用户不可见 → 0 行受影响，不报错
+
+---
+
+#### `count_circles(session) -> tuple[int, int]`
+
+1) **WHAT** —— 统计当前用户已确认联系人的 `(core_count, pool_count)`。
+2) **WHO** —— `api/persons.list_persons`。
+3) **INPUT** —— `session`（带 RLS）。
+4) **OUTPUT** —— `(core_count, pool_count)`。
+5) **HAPPY** —— `SELECT circle, COUNT(*) FROM relationships JOIN persons ... WHERE persons.status='confirmed' GROUP BY circle`。
+6) **EDGE** —— 无联系人时返回 `(0, 0)`；pending 人不计入。
+
+---
+
+#### `update_circle(session, person_id: int, circle: str) -> Relationship`
+
+1) **WHAT** —— 将已确认联系人在 `core` 与 `pool` 之间切换。
+2) **WHO** —— `PATCH /api/persons/{person_id}/circle`。
+3) **INPUT** —— `session`、`person_id`、`circle`（`'core'` 或 `'pool'`）。
+4) **OUTPUT** —— 更新后的 `Relationship`。
+5) **HAPPY** —— 校验人存在且 `status == 'confirmed'` → 更新 `relationships.circle` → 若移入 `core` 清空 `promote_dismissed_at` → commit。
+6) **EDGE** —— 人不存在、pending 或跨用户 → 404；非法 `circle` → 400 `VALIDATION_ERROR`。
+
+---
+
+#### `circle_promotion.list_promotion_candidates(session, *, now=None) -> list[PromotionCandidate]`
+
+1) **WHAT** —— 检测泛客池（`circle='pool'`）中触发升格信号的已确认联系人并返回触发依据。
+2) **WHO** —— `GET /api/persons/promotion-candidates`。
+3) **INPUT** —— `session`（带 RLS）、可选 `now`（测试用当前时间）。
+4) **OUTPUT** —— 按触发强度与最近互动排序的 `PromotionCandidate` 列表（含 `person_id`/`nickname`/`reasons`/`max_single_amount`）。
+5) **HAPPY** ——
+   - 检测 3 条信号：① 单笔 confirmed 收款 ≥ 500 或近 30 天累计 confirmed 收款 ≥ 1000；② 近 14 天内 ≥ 3 个 6 小时独立会话；③ 高置信（`confidence >= 0.7`）confirmed 事实含企业团购/茶歇/批量礼盒/长期定制大单意向。
+   - 过滤冷却：若 `promote_dismissed_at` 距今 < 30 天，除非出现单笔 confirmed 收款 `>= 500` 且严格高于 `promote_dismissed_max_amount`，否则不提示。
+6) **EDGE** —— 核心圈客户与 pending 人绝不进入候选；无信号返回 `[]`。
+
+---
+
+#### `circle_promotion.dismiss_promotion(session, person_id: int, *, now=None) -> Relationship`
+
+1) **WHAT** —— 记录用户对某泛客点「暂不关注」，开启 30 天冷却并记录当时最高单笔已确认收款额。
+2) **WHO** —— `POST /api/persons/{person_id}/promotion-dismiss`。
+3) **INPUT** —— `session`、`person_id`、可选 `now`。
+4) **OUTPUT** —— 更新后的 `Relationship`。
+5) **HAPPY** —— 校验人存在且 confirmed → 查该人当前最高单笔 confirmed `direction='in'` 金额 → 写 `promote_dismissed_at` 与 `promote_dismissed_max_amount` → commit。
+6) **EDGE** —— 人不存在或跨用户 → 404；无收款记录时 `promote_dismissed_max_amount` 记 `0`。
 
 ---
 

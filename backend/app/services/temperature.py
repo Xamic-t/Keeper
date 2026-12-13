@@ -499,12 +499,15 @@ async def latest(
 
 
 async def snapshot_all(session: AsyncSession, user_id: int, today: date | None = None) -> int:
-    """给这个用户的所有已确认的人各算一条快照。返回算了几个。"""
+    """给这个用户的所有核心圈已确认的人各算一条快照（泛客池不算温度，Batch M1）。"""
     reference = today or local_today()
     person_ids = list(
         (
             await session.execute(
-                select(Person.id).where(Person.status == "confirmed").order_by(Person.id)
+                select(Person.id)
+                .join(Relationship, Relationship.person_id == Person.id)
+                .where(Person.status == "confirmed", Relationship.circle == "core")
+                .order_by(Person.id)
             )
         ).scalars().all()
     )
@@ -585,6 +588,32 @@ async def read(session: AsyncSession, person_id: int, today: date | None = None)
         from app.core.errors import AppError, ErrorCode
 
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    rel_circle = (
+        await session.execute(
+            select(Relationship.circle).where(Relationship.person_id == person_id)
+        )
+    ).scalar_one_or_none()
+    if rel_circle == "pool":
+        # Batch M1（docs/67 §3.2 / §3.5）：泛客池完全不计算温度，但保留历史快照可供追溯
+        rows = await history(session, person_id, limit=30)
+        return {
+            "score": None,
+            "insufficient": True,
+            "trend": None,
+            "direction": "unknown",
+            "scenario": False,
+            "quadrant": "unknown",
+            "quadrant_label": QUADRANT_LABELS["unknown"],
+            "declining_factors": 0,
+            "alert_allowed": False,
+            "factors": {},
+            "history": [
+                {"day": item.day.isoformat(), "score": item.score, "trend": item.trend}
+                for item in reversed(rows)
+            ],
+            "computed_at": None,
+        }
 
     row = await latest(session, person_id, reference)
     if row is None or row.day != reference or await _is_stale(session, person_id, row.computed_at):

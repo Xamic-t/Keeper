@@ -52,6 +52,15 @@ md.renderer.rules.link_open = ((tokens, idx, options, env, self) => {
     : self.renderToken(tokens, idx, options)
 }) as RendererRule
 
+// 话术引用块：在 </blockquote> 前附一个只读复制按钮，html:false 安全口径不变。
+const defaultBlockquoteClose = md.renderer.rules.blockquote_close
+md.renderer.rules.blockquote_close = ((tokens, idx, options, env, self) => {
+  const closeTag = defaultBlockquoteClose
+    ? defaultBlockquoteClose(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options)
+  return `<button type="button" class="copy-quote-btn" data-copy-quote>复制</button>${closeTag}`
+}) as RendererRule
+
 /** 这些容器内部的文字不做人名替换（代码块里出现的名字是代码，不是人）。 */
 const SKIP_TAGS = new Set(['a', 'code', 'pre'])
 
@@ -101,7 +110,7 @@ export function linkifyPersons(html: string, persons: PersonRef[]): string {
         if (id === undefined) return match
         return (
           `<a href="/persons/${id}" data-person-link="${id}"` +
-          ` class="text-accent font-medium underline-offset-2 hover:underline">${escapeHtml(match)}</a>`
+          ` class="font-medium text-ink underline decoration-line-2 underline-offset-4 hover:decoration-ink">${escapeHtml(match)}</a>`
         )
       })
     })

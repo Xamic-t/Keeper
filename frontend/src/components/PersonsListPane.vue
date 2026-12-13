@@ -1,0 +1,457 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+
+import { api } from '@/api/client'
+import type { Circle, PersonListItem, PromotionCandidateOut, TagOut } from '@/api/types'
+import { useProductsStore } from '@/stores/products'
+import {
+  KButton,
+  KEmpty,
+  KIcon,
+  KInput,
+  KSegmented,
+  KSelect,
+  KSheet,
+  KSpinner,
+  useToast,
+} from '@/ui'
+
+defineProps<{
+  selectedId?: number | null
+}>()
+
+const toast = useToast()
+const productsStore = useProductsStore()
+
+const items = ref<PersonListItem[]>([])
+const tags = ref<TagOut[]>([])
+const circle = ref<Circle>('core')
+const coreCount = ref(0)
+const poolCount = ref(0)
+const promotionCandidates = ref<PromotionCandidateOut[]>([])
+const showPromotions = ref(false)
+const promoBusyId = ref<number | null>(null)
+const keyword = ref('')
+const tagFilter = ref('')
+const loading = ref(false)
+const listError = ref('')
+const showCreate = ref(false)
+const nickname = ref('')
+const createCircle = ref<Circle>('core')
+const creating = ref(false)
+const createError = ref('')
+
+const CORE_SOFT_LIMIT = 50
+
+const stageLabels: Record<string, string> = {
+  new: '新识',
+  familiar: '熟悉',
+  core: '核心',
+  cold: '冷淡',
+}
+
+const tagKeyLabels: Record<string, string> = {
+  industry: '行业',
+  family: '家庭',
+  preference: '偏好',
+  situation: '近况',
+  value: '价值',
+  stage: '阶段',
+}
+
+const circleOptions = computed(() => [
+  { value: 'core', label: `核心圈 ${coreCount.value}` },
+  { value: 'pool', label: `泛客池 ${poolCount.value}` },
+])
+
+const createCircleOptions = [
+  { value: 'core', label: '核心圈' },
+  { value: 'pool', label: '泛客池' },
+]
+
+const isSearching = computed(() => keyword.value.trim().length > 0)
+
+function tagLabel(tag: TagOut) {
+  return `${tagKeyLabels[tag.key] ?? tag.key} · ${tag.value}`
+}
+
+const tagOptions = computed(() => {
+  const seen = new Map<string, string>()
+  for (const tag of tags.value) {
+    const label = tagLabel(tag)
+    if (!seen.has(label)) seen.set(label, `${tag.key}:${tag.value}`)
+  }
+  return [...seen.entries()].map(([label, value]) => ({ label, value }))
+})
+
+const tagFilterOptions = computed(() => [
+  { label: '全部人', value: '' },
+  ...tagOptions.value,
+])
+
+const visibleItems = computed(() => {
+  if (!tagFilter.value) return items.value
+  const [key, ...rest] = tagFilter.value.split(':')
+  const value = rest.join(':')
+  const personIds = new Set(
+    tags.value.filter((tag) => tag.key === key && tag.value === value).map((tag) => tag.person_id),
+  )
+  return items.value.filter((person) => personIds.has(person.id))
+})
+
+function relativeLast(iso: string | null): string {
+  if (!iso) return ''
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return ''
+  const diffDays = Math.floor((Date.now() - at.getTime()) / 86400000)
+  if (diffDays <= 0) return '今天'
+  if (diffDays === 1) return '昨天'
+  if (diffDays < 30) return `${diffDays} 天前`
+  return `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`
+}
+
+async function load() {
+  loading.value = true
+  listError.value = ''
+  try {
+    const params = new URLSearchParams({ size: '100' })
+    if (keyword.value.trim()) {
+      params.set('keyword', keyword.value.trim())
+    } else {
+      params.set('circle', circle.value)
+    }
+    const payload = await api.raw<{
+      data: PersonListItem[]
+      meta: { total: number; core_count?: number; pool_count?: number }
+    }>(`/persons?${params.toString()}`)
+    items.value = payload.data
+    if (typeof payload.meta.core_count === 'number') coreCount.value = payload.meta.core_count
+    if (typeof payload.meta.pool_count === 'number') poolCount.value = payload.meta.pool_count
+  } catch (err) {
+    items.value = []
+    listError.value = err instanceof Error ? err.message : '人没取到，刷新试试'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadPromotions() {
+  try {
+    promotionCandidates.value = await api.get<PromotionCandidateOut[]>(
+      '/persons/promotion-candidates',
+    )
+  } catch {
+    promotionCandidates.value = []
+  }
+}
+
+async function loadTags() {
+  try {
+    tags.value = await api.get<TagOut[]>('/tags')
+  } catch {
+    tags.value = []
+  }
+}
+
+function openCreate() {
+  createCircle.value = circle.value
+  createError.value = ''
+  showCreate.value = true
+}
+
+function switchCircle(next: string) {
+  const target: Circle = next === 'pool' ? 'pool' : 'core'
+  if (circle.value === target) return
+  circle.value = target
+  showPromotions.value = false
+  void load()
+}
+
+async function promoteCandidate(personId: number) {
+  promoBusyId.value = personId
+  try {
+    await api.patch(`/persons/${personId}/circle`, { circle: 'core' })
+    promotionCandidates.value = promotionCandidates.value.filter((c) => c.person_id !== personId)
+    toast.success('已移入核心圈')
+    await load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    promoBusyId.value = null
+  }
+}
+
+async function dismissCandidate(personId: number) {
+  promoBusyId.value = personId
+  try {
+    await api.post(`/persons/${personId}/promotion-dismiss`)
+    promotionCandidates.value = promotionCandidates.value.filter((c) => c.person_id !== personId)
+    toast.info('30 天内不再提示这位客户')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    promoBusyId.value = null
+  }
+}
+
+async function create() {
+  if (!nickname.value.trim()) {
+    createError.value = '请填写称呼'
+    return
+  }
+  creating.value = true
+  createError.value = ''
+  try {
+    await api.post('/persons', {
+      nickname: nickname.value.trim(),
+      circle: createCircle.value,
+    })
+    nickname.value = ''
+    showCreate.value = false
+    toast.success('已新建联系人')
+    await Promise.all([load(), loadTags()])
+  } catch (err) {
+    createError.value = err instanceof Error ? err.message : '创建失败'
+  } finally {
+    creating.value = false
+  }
+}
+
+function search() {
+  void load()
+}
+
+onMounted(() => {
+  void load()
+  void loadTags()
+  void loadPromotions()
+  void productsStore.refresh()
+})
+
+defineExpose({
+  reload: async () => {
+    await Promise.all([load(), loadPromotions()])
+  },
+})
+</script>
+
+<template>
+  <div class="min-w-0">
+    <header class="pt-2.5 pb-4 @[900px]/app:pt-10 @[900px]/app:pb-[18px]">
+      <div class="flex items-end justify-between gap-3">
+        <div>
+          <h1 class="font-serif text-[32px] font-bold leading-[1.15] text-ink @[900px]/app:text-[28px]">
+            人
+          </h1>
+          <p class="num mt-1.5 text-[13px] text-ink-2">
+            核心圈 {{ coreCount }} 位 · 泛客池 {{ poolCount }} 位
+          </p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <RouterLink
+            :to="{ name: 'products' }"
+            data-testid="products-entry"
+            class="rounded-[8px] px-2 py-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+          >
+            {{ productsStore.activeCount > 0 ? `产品库 (${productsStore.activeCount})` : '导入产品' }}
+          </RouterLink>
+          <KButton variant="line" size="sm" @click="openCreate">
+            <KIcon name="plus" :size="15" />
+            <span>新建</span>
+          </KButton>
+        </div>
+      </div>
+    </header>
+
+    <!-- 双圈层切换 -->
+    <div class="mb-3">
+      <KSegmented
+        :model-value="circle"
+        :options="circleOptions"
+        data-testid="circle-switch"
+        @update:model-value="switchCircle"
+      />
+    </div>
+
+    <!-- 核心圈超过 50 人温和提醒（不硬拦截） -->
+    <div
+      v-if="circle === 'core' && coreCount > CORE_SOFT_LIMIT"
+      class="mb-3 rounded-[10px] bg-bg-2 px-3 py-2 text-[12.5px] leading-relaxed text-ink-2"
+    >
+      核心圈已达 {{ coreCount }} 人，建议定期把低活跃客户移回泛客池以保持每日 3 分钟聚焦。
+    </div>
+
+    <!-- 泛客池顶部升格提示条（克制单行，可展开） -->
+    <div
+      v-if="circle === 'pool' && promotionCandidates.length"
+      data-testid="promotion-banner"
+      class="mb-3 rounded-[10px] border border-line bg-surface px-3 py-2.5 text-[12.5px]"
+    >
+      <button
+        type="button"
+        class="flex w-full items-center justify-between gap-2 text-left text-ink"
+        @click="showPromotions = !showPromotions"
+      >
+        <span>近期有 {{ promotionCandidates.length }} 位泛客出现高频或大额信号，点击查看</span>
+        <KIcon name="chev" :size="13" :class="showPromotions ? 'rotate-90 transition-transform' : 'transition-transform'" />
+      </button>
+
+      <div v-if="showPromotions" class="mt-2.5 space-y-2.5 border-t border-line pt-2.5">
+        <div
+          v-for="cand in promotionCandidates"
+          :key="cand.person_id"
+          class="space-y-1.5 border-b border-line pb-2.5 last:border-b-0 last:pb-0"
+        >
+          <div class="flex items-baseline justify-between gap-2">
+            <RouterLink
+              :to="{ name: 'person', params: { id: cand.person_id } }"
+              class="font-serif text-[14.5px] font-bold text-ink hover:underline"
+            >
+              {{ cand.nickname }}
+            </RouterLink>
+          </div>
+          <p class="text-[12px] leading-relaxed text-ink-2">
+            {{ cand.reasons.join(' · ') }}
+          </p>
+          <div class="flex items-center gap-2 pt-0.5">
+            <KButton
+              variant="line"
+              size="sm"
+              :disabled="promoBusyId === cand.person_id"
+              @click="promoteCandidate(cand.person_id)"
+            >
+              移入核心圈
+            </KButton>
+            <KButton
+              variant="text"
+              size="sm"
+              :disabled="promoBusyId === cand.person_id"
+              @click="dismissCandidate(cand.person_id)"
+            >
+              暂不关注
+            </KButton>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 搜索（跨两层全局搜索） -->
+    <form class="mb-2.5 flex min-w-0 items-center gap-2" @submit.prevent="search">
+      <label
+        class="flex h-[42px] min-w-0 flex-1 items-center gap-2 rounded-[12px] bg-bg-2 px-3 text-ink-3"
+      >
+        <KIcon name="search" :size="16" class="shrink-0" />
+        <input
+          v-model="keyword"
+          type="search"
+          placeholder="搜昵称或别名"
+          aria-label="搜昵称或别名"
+          class="min-w-0 flex-1 border-0 bg-transparent text-[14.5px] text-ink outline-none placeholder:text-ink-3"
+        />
+      </label>
+      <KButton variant="line" size="sm" type="submit" class="h-[42px] shrink-0">搜索</KButton>
+    </form>
+
+    <!-- 标签筛选 -->
+    <div v-if="tagOptions.length" class="mb-3">
+      <KSelect
+        :model-value="tagFilter"
+        variant="chip"
+        :active="Boolean(tagFilter)"
+        :options="tagFilterOptions"
+        placeholder="全部人"
+        option-test-id="tag-filter-option"
+        data-testid="tag-filter"
+        @update:model-value="(v) => { tagFilter = String(v ?? '') }"
+      />
+    </div>
+
+    <div
+      v-if="listError"
+      role="alert"
+      class="mb-3 rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13.5px] text-seal"
+    >
+      {{ listError }}
+    </div>
+
+    <div v-if="loading" class="flex items-center gap-2 py-8 text-[13.5px] text-ink-3">
+      <KSpinner size="sm" />
+      <span>加载中…</span>
+    </div>
+
+    <div v-else-if="visibleItems.length" class="mt-1">
+      <RouterLink
+        v-for="person in visibleItems"
+        :key="person.id"
+        :to="{ name: 'person', params: { id: person.id } }"
+        data-testid="person-card"
+        class="flex w-full items-center gap-3 border-b border-line py-[15px] transition-colors @[900px]/app:mb-0.5 @[900px]/app:rounded-[10px] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:py-3 @[900px]/app:hover:bg-line"
+        :class="
+          selectedId === person.id
+            ? '@[900px]/app:bg-surface @[900px]/app:shadow-[0_0_0_1px_var(--color-line)]'
+            : ''
+        "
+      >
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1.5">
+            <span class="truncate font-serif text-[17px] font-bold leading-[1.3] text-ink">
+              {{ person.nickname }}
+            </span>
+            <span
+              v-if="isSearching && person.circle"
+              class="shrink-0 rounded-[4px] border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3"
+            >
+              {{ person.circle === 'pool' ? '泛客' : '核心' }}
+            </span>
+          </div>
+          <div class="mt-0.5 truncate text-[12.5px] text-ink-3">
+            <span>{{ stageLabels[person.stage] ?? person.stage }}</span>
+            <span v-if="person.stage_source === 'manual'"> · 手动</span>
+            <span v-if="person.tags.length"> · {{ person.tags.slice(0, 2).join(' / ') }}</span>
+          </div>
+        </div>
+        <span class="num shrink-0 whitespace-nowrap text-[12px] text-ink-3">
+          {{ relativeLast(person.last_interaction_at) }}
+        </span>
+      </RouterLink>
+    </div>
+
+    <KEmpty
+      v-else
+      :title="tagFilter ? '没有这个标签的人' : circle === 'pool' ? '泛客池还是空的' : '核心圈还没有人'"
+      :description="tagFilter ? '换个标签看看' : '先建一个人，或者直接投喂截图让系统认出来'"
+    />
+
+    <KSheet v-model:open="showCreate" title="新建联系人">
+      <form id="create-person-form" class="space-y-4" @submit.prevent="create">
+        <KInput
+          v-model="nickname"
+          label="称呼"
+          placeholder="比如「王姐」"
+          maxlength="50"
+          :error="createError"
+        />
+        <div>
+          <label class="mb-1.5 block text-[13px] font-medium text-ink-2">所属圈层</label>
+          <KSegmented
+            :model-value="createCircle"
+            :options="createCircleOptions"
+            @update:model-value="(v) => { createCircle = v === 'pool' ? 'pool' : 'core' }"
+          />
+        </div>
+      </form>
+      <template #footer>
+        <KButton variant="line" class="flex-1" @click="showCreate = false">取消</KButton>
+        <KButton
+          variant="primary"
+          type="submit"
+          form="create-person-form"
+          class="flex-1"
+          :loading="creating"
+        >
+          创建
+        </KButton>
+      </template>
+    </KSheet>
+  </div>
+</template>

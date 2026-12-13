@@ -5,11 +5,15 @@ import { onUnauthorized } from './api/client'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
+import { useThemeStore } from './stores/theme'
 import './styles.css'
 
 const app = createApp(App)
-app.use(createPinia())
+const pinia = createPinia()
+app.use(pinia)
 app.use(router)
+
+useThemeStore(pinia).init()
 
 // 会话过期（401）统一回登录页。注册放在这里而不是 client.ts 里 import router：
 // client 是最底层，反过来依赖路由会形成循环引用。

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -61,7 +62,12 @@ class InferredPreference(SQLModel, table=True):
             "status IN ('active', 'dismissed')",
             name="ck_inferred_pref_status",
         ),
+        CheckConstraint(
+            "kind IN ('gift', 'product')",
+            name="ck_inferred_pref_kind",
+        ),
         Index("ix_inferred_pref_person_status", "person_id", "status"),
+        Index("ix_inferred_pref_product_id", "product_id"),
         Index(
             "uq_inferred_pref_person_label",
             "person_id",
@@ -77,7 +83,20 @@ class InferredPreference(SQLModel, table=True):
     person_id: int = Field(
         sa_column=Column(Integer, ForeignKey("persons.id", ondelete="CASCADE"), nullable=False)
     )
+    kind: str = Field(
+        default="gift",
+        sa_column=Column(String(20), nullable=False, server_default=text("'gift'")),
+    )
+    product_id: int | None = Field(
+        default=None,
+        sa_column=Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=True),
+    )
     label: str = Field(max_length=80, nullable=False)
+    price_label: str | None = Field(default=None, max_length=64)
+    is_seasonal: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
+    )
     reason: str = Field(sa_column=Column(Text, nullable=False))
     cluster_summary: str | None = Field(default=None, max_length=120)
     evidence_fact_ids: list[int] = Field(

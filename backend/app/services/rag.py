@@ -157,6 +157,9 @@ async def index_source(
             await session.commit()
         return len(pieces)
 
+    # 先调外部向量接口，再执行 DELETE + INSERT，避免跨网络 I/O 持有数据库写锁
+    vectors = await embedding.embed(pieces)
+
     if existing:
         await session.execute(
             delete(VectorChunk).where(
@@ -164,8 +167,6 @@ async def index_source(
                 VectorChunk.source_id == source_id,
             )
         )
-
-    vectors = await embedding.embed(pieces)
     for index, piece in enumerate(pieces):
         session.add(
             VectorChunk(

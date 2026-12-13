@@ -33,7 +33,13 @@ async function get(path, query) {
   }
   const url = new URL(API + path)
   Object.entries(query || {}).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== '') {
+    if (Array.isArray(value)) {
+      value.forEach((item) => {
+        if (item !== undefined && item !== null && item !== '') {
+          url.searchParams.append(key, String(item))
+        }
+      })
+    } else if (value !== undefined && value !== null && value !== '') {
       url.searchParams.set(key, String(value))
     }
   })
@@ -180,10 +186,63 @@ export function apply(ctx) {
       parameters: {
         q: { type: 'string', description: '要查的事，用自然语言，比如"预算紧"', required: true },
         limit: { type: 'integer', description: '返回几段，默认 5' },
+        person_id: { type: 'integer', description: '可选，限定某位联系人' },
+        source_types: { type: 'array', items: { type: 'string' }, description: '可选，fact/raw_input/summary' },
+        layers: { type: 'array', items: { type: 'string' }, description: '可选，meta/behavior/attitude' },
+        categories: { type: 'array', items: { type: 'string' }, description: '可选，preference/taboo/structure/situation/mood/permanent' },
+        exclude_categories: { type: 'array', items: { type: 'string' }, description: '可选，排除指定事实类别' },
       },
       output: jsonOutput('检索到的原文片段'),
       async execute(args) {
-        return await get('/api/assistant/search', { q: args.q, limit: args.limit })
+        return await get('/api/assistant/search', {
+          q: args.q,
+          limit: args.limit,
+          person_id: args.person_id,
+          source_types: args.source_types,
+          layers: args.layers,
+          categories: args.categories,
+          exclude_categories: args.exclude_categories,
+        })
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'keeper_products',
+      description:
+        '查店里当前在售或季节限定的自有产品（已下架和待确认不会返回）。问"店里有哪些无糖甜点""适合下午茶的产品有哪些"时调它。',
+      parameters: {
+        q: { type: 'string', description: '可选，按品名、卖点或标签关键词筛选' },
+        category: { type: 'string', description: '可选，按商品分类筛选' },
+        limit: { type: 'integer', description: '最多返回几件，默认 20' },
+      },
+      output: jsonOutput('在售自有产品列表与 active_count'),
+      async execute(args) {
+        return await get('/api/assistant/products', {
+          q: args.q,
+          category: args.category,
+          limit: args.limit,
+        })
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'keeper_recommendations',
+      description:
+        '查某位联系人的推品与礼赠软建议（带价格、限定标识与真实事实依据，已过禁忌/预算/近一年往来过滤）。' +
+        '问"适合给 TA 推什么产品/送什么礼"时在核查完 person/facts/ledger 后调用；泛客池或空列表时可传 refresh=true 临时算一次。',
+      parameters: {
+        person_id: { type: 'integer', description: '人的 id', required: true },
+        refresh: { type: 'boolean', description: '为 true 时按需即时重算一次（默认 false）' },
+      },
+      output: jsonOutput('单客推品/礼赠软建议'),
+      async execute(args) {
+        return await get(`/api/assistant/persons/${args.person_id}/recommendations`, {
+          refresh: args.refresh,
+        })
       },
     }),
   )

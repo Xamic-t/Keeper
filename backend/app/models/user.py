@@ -4,8 +4,9 @@
 """
 
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Column, DateTime, func, text
+from sqlalchemy import CheckConstraint, Column, DateTime, Numeric, func, text
 from sqlmodel import Field, SQLModel
 
 
@@ -16,6 +17,7 @@ class User(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("role IN ('owner', 'member')", name="ck_users_role"),
         CheckConstraint("failed_attempts >= 0", name="ck_users_failed_attempts"),
+        CheckConstraint("small_ledger_threshold >= 0", name="ck_users_small_ledger_threshold"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -31,6 +33,10 @@ class User(SQLModel, table=True):
     last_login_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     keep_original_images: bool = Field(
         default=True, sa_column_kwargs={"server_default": text("true")}
+    )
+    small_ledger_threshold: Decimal = Field(
+        default=Decimal("200"),
+        sa_column=Column(Numeric(12, 2), nullable=False, server_default=text("200")),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
