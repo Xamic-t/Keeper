@@ -105,6 +105,12 @@ class Settings(BaseSettings):
     # 整条 RAG 链路的总开关（docs/38 C2）。关掉后检索直接返回空、切片仍照写，
     # 重新打开不用回填；关掉时也不该再去调外部向量服务。
     rag_enabled: bool = True
+    # 可选轻量化 Cross-Encoder 重排（§23.13，默认关闭零额外延迟；开启后默认复用 EMBEDDING_API_KEY）
+    rerank_enabled: bool = False
+    rerank_base_url: str | None = None
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_api_key: SecretStr | None = None
+    rerank_timeout_s: float = 8.0
 
     # ---- 语音输入 ASR（批次 5，默认硅基流动 FunAudioLLM/SenseVoiceSmall）----
     asr_base_url: str = "https://api.siliconflow.cn/v1"

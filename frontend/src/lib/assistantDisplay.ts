@@ -31,11 +31,48 @@ const ICONS: Record<string, string> = {
   create_event: '▦',
   add_fact: '✓',
   create_ledger: '¥',
+  product_import: '⊞',
+  chat_ingest: '✓',
 }
 
 export function describeAction(action: AssistantAction): ActionDisplay {
   if (!action.ok) {
     return { icon: '·', tone: 'failed', link: null }
+  }
+  if (action.type === 'product_import') {
+    const batchId =
+      action.meta && typeof action.meta.batch_id === 'string' ? action.meta.batch_id.trim() : ''
+    return {
+      icon: ICONS.product_import,
+      tone: 'ok',
+      link: {
+        label: '去产品页审核',
+        to: batchId ? `/products?review_batch=${encodeURIComponent(batchId)}` : '/products',
+      },
+    }
+  }
+  if (action.type === 'chat_ingest') {
+    const pendingCount =
+      action.meta && typeof action.meta.pending_count === 'number' ? action.meta.pending_count : 0
+    const rawId =
+      action.meta && typeof action.meta.raw_input_id === 'number'
+        ? action.meta.raw_input_id
+        : action.ref_id
+    return {
+      icon: ICONS.chat_ingest,
+      tone: 'ok',
+      link:
+        pendingCount > 0
+          ? { label: '去确认', to: rawId ? `/confirm?raw_input_id=${rawId}` : '/confirm' }
+          : { label: '查看投喂记录', to: '/ingest' },
+    }
+  }
+  if (action.type === 'add_fact' && action.meta && typeof action.meta.raw_input_id === 'number') {
+    return {
+      icon: ICONS.add_fact,
+      tone: 'ok',
+      link: { label: '去确认', to: `/confirm?raw_input_id=${action.meta.raw_input_id}` },
+    }
   }
   return {
     icon: ICONS[action.type] ?? '✓',
@@ -151,6 +188,10 @@ const STEP_VERBS: Record<string, string> = {
   keeper_facts: '在读事实',
   keeper_ledger: '在读往来',
   keeper_search: '在检索资料',
+  keeper_products: '在查在售产品',
+  keeper_recommendations: '在查推品建议',
+  product_import_stage: '在解析商品清单',
+  chat_ingest: '在抽取聊天材料',
   keeper_create_todo: '在建待办',
   keeper_create_event: '在建事件',
   keeper_add_fact: '在记事实',

@@ -39,6 +39,7 @@ interface Bubble {
   seconds?: number
   truncated?: boolean
   imageUrl?: string
+  attachmentName?: string
   file?: File | null
   serverId?: number
 }
@@ -117,7 +118,46 @@ onUnmounted(() => {
 
 const pendingFile = ref<File | null>(null)
 const pendingPreview = ref('')
+const isDragging = ref(false)
 const sending = ref(false)
+
+function isSpreadsheetFile(file: File | null | undefined): boolean {
+  if (!file) return false
+  const name = file.name.toLowerCase()
+  return name.endsWith('.xlsx') || name.endsWith('.csv')
+}
+
+function isSupportedChatFile(file: File): boolean {
+  const name = file.name.toLowerCase()
+  if (isSpreadsheetFile(file)) return true
+  return (
+    file.type === 'image/png' ||
+    file.type === 'image/jpeg' ||
+    file.type === 'image/webp' ||
+    name.endsWith('.png') ||
+    name.endsWith('.jpg') ||
+    name.endsWith('.jpeg') ||
+    name.endsWith('.webp')
+  )
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function attachFile(file: File) {
+  if (!isSupportedChatFile(file)) {
+    toast.warning('仅支持图片（png/jpg/webp）或产品表格（.xlsx/.csv）')
+    return
+  }
+  clearFile()
+  pendingFile.value = file
+  if (!isSpreadsheetFile(file)) {
+    pendingPreview.value = URL.createObjectURL(file)
+  }
+}
 const loading = ref(true)
 const clearing = ref(false)
 const errorText = ref('')
@@ -198,9 +238,28 @@ function pickFile(event: Event) {
   const file = target.files?.[0] ?? null
   target.value = ''
   if (!file) return
-  clearFile()
-  pendingFile.value = file
-  pendingPreview.value = URL.createObjectURL(file)
+  attachFile(file)
+}
+
+function onDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) {
+    event.preventDefault()
+    isDragging.value = true
+  }
+}
+
+function onDragLeave(event: DragEvent) {
+  const current = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  isDragging.value = false
+}
+
+function onDropFile(event: DragEvent) {
+  event.preventDefault()
+  isDragging.value = false
+  const file = event.dataTransfer?.files?.[0] ?? null
+  if (file) attachFile(file)
 }
 
 function clearFile() {
@@ -212,7 +271,13 @@ function clearFile() {
 async function deliverWithImage(bubble: Bubble) {
   const body = new FormData()
   if (bubble.content) body.append('text', bubble.content)
-  if (bubble.file) body.append('image', bubble.file)
+  if (bubble.file) {
+    if (isSpreadsheetFile(bubble.file)) {
+      body.append('file', bubble.file)
+    } else {
+      body.append('image', bubble.file)
+    }
+  }
 
   const turn = await api.post<AssistantTurn>('/conversation/messages', body, {
     timeoutMs: 120_000,
@@ -364,6 +429,9 @@ async function deliverStream(bubble: Bubble) {
           live.streaming = false
           live.degraded = Boolean(event.degraded)
           live.truncated = Boolean(event.truncated)
+          if (Array.isArray(event.actions)) {
+            live.actions = event.actions as AssistantAction[]
+          }
           live.seconds = Math.round((performance.now() - startedAt) / 100) / 10
           bubble.status = 'ok'
         }
@@ -426,6 +494,10 @@ async function send() {
     steps: [],
     status: 'sending',
     imageUrl: pendingPreview.value || undefined,
+    attachmentName:
+      pendingFile.value && isSpreadsheetFile(pendingFile.value)
+        ? pendingFile.value.name
+        : undefined,
     file: pendingFile.value,
   }
   pendingPreview.value = ''
@@ -507,13 +579,30 @@ async function undoAction(action: AssistantAction) {
   }
 }
 
-function actionIconName(action: AssistantAction): 'todo' | 'person' | 'calendar' | 'ledger' | 'warn' | 'check' {
+function actionIconName(
+  action: AssistantAction,
+): 'todo' | 'person' | 'calendar' | 'ledger' | 'products' | 'warn' | 'check' {
   if (!action.ok) return 'warn'
+  if (action.type === 'product_import') return 'products'
   if (action.type.includes('todo')) return 'todo'
   if (action.type.includes('event')) return 'calendar'
   if (action.type.includes('ledger')) return 'ledger'
   if (action.type.includes('person')) return 'person'
   return 'check'
+}
+
+interface ProductPreviewItem {
+  name: string
+  category?: string
+  price_label?: string | null
+  avoid_taboos?: string[]
+  conflict?: boolean
+}
+
+function productImportPreview(action: AssistantAction): ProductPreviewItem[] {
+  if (action.type !== 'product_import' || !action.meta) return []
+  const items = action.meta.preview_items
+  return Array.isArray(items) ? (items as ProductPreviewItem[]) : []
 }
 
 onMounted(() => {
@@ -523,7 +612,22 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="relative flex min-h-0 flex-1 flex-col">
+  <div
+    class="relative flex min-h-0 flex-1 flex-col"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDropFile"
+  >
+    <!-- 拖入文件蒙层（克制纸底虚线框，符合档案美学） -->
+    <div
+      v-if="isDragging"
+      class="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-[12px] border border-dashed border-ink-2 bg-bg/92"
+    >
+      <div class="text-center">
+        <p class="font-serif text-[18px] font-bold text-ink">松手上传文件</p>
+        <p class="mt-1 text-[13px] text-ink-3">支持 .xlsx / .csv 产品表格或单张聊天截图</p>
+      </div>
+    </div>
     <!-- 滚动对话区 -->
     <div
       ref="listEl"
@@ -595,7 +699,7 @@ onMounted(() => {
             今天想查谁，或者记点什么？
           </h1>
           <p class="mt-2 max-w-[540px] text-[14.5px] leading-relaxed text-ink-2">
-            说一句话就能查档案、建待办、记往来；也可以附一张截图问这一屏的事。
+            说一句话就能查档案、建待办、记往来、按画像推自有产品；也可以直接发截图或拖入产品 Excel/CSV 表格。
           </p>
         </div>
 
@@ -610,6 +714,13 @@ onMounted(() => {
                 <p v-if="bubble.content" class="whitespace-pre-wrap break-words">
                   {{ bubble.content }}
                 </p>
+                <div
+                  v-if="bubble.attachmentName"
+                  class="mt-1.5 inline-flex items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 py-1 text-[13px] text-ink-2"
+                >
+                  <KIcon name="products" :size="14" />
+                  <span>{{ bubble.attachmentName }}</span>
+                </div>
                 <img
                   v-if="bubble.imageUrl"
                   :src="bubble.imageUrl"
@@ -756,14 +867,22 @@ onMounted(() => {
                     <KIcon :name="actionIconName(action)" :size="16" />
                   </span>
                   <div class="min-w-0 flex-1">
-                    <div class="text-[11.5px] font-semibold tracking-[0.04em] text-ink-3">
-                      {{
-                        undoState[actionKey(action)] === '已撤销'
-                          ? '已撤销'
-                          : action.ok
-                            ? '已执行'
-                            : '没做成'
-                      }}
+                    <div class="flex items-center gap-2 text-[11.5px] font-semibold tracking-[0.04em] text-ink-3">
+                      <span
+                        v-if="action.type === 'product_import' && action.ok"
+                        class="text-seal"
+                      >
+                        待审核 · 未上架
+                      </span>
+                      <span v-else>
+                        {{
+                          undoState[actionKey(action)] === '已撤销'
+                            ? '已撤销'
+                            : action.ok
+                              ? '已执行'
+                              : '没做成'
+                        }}
+                      </span>
                     </div>
                     <div
                       class="mt-0.5 text-[15px] font-semibold text-ink"
@@ -771,6 +890,29 @@ onMounted(() => {
                     >
                       {{ action.summary }}
                     </div>
+                    <ul
+                      v-if="productImportPreview(action).length"
+                      class="mt-2 space-y-1 border-t border-line pt-2 text-[13px] text-ink-2"
+                      data-testid="product-import-preview"
+                    >
+                      <li
+                        v-for="(item, idx) in productImportPreview(action)"
+                        :key="idx"
+                        class="flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                      >
+                        <span class="font-medium text-ink">{{ item.name }}</span>
+                        <span v-if="item.price_label" class="num text-[12px] text-ink-3">
+                          {{ item.price_label }}
+                        </span>
+                        <span
+                          v-if="item.avoid_taboos?.length"
+                          class="text-[12px] text-seal"
+                        >
+                          忌：{{ item.avoid_taboos.join('、') }}
+                        </span>
+                        <span v-if="item.conflict" class="text-[12px] text-ochre">重名</span>
+                      </li>
+                    </ul>
                     <div v-if="!action.ok" class="mt-0.5 text-[12.5px] text-ink-3">
                       {{ failureText(action) }}
                     </div>
@@ -839,13 +981,22 @@ onMounted(() => {
           </KChip>
         </div>
 
-        <!-- 待发图片预览 -->
-        <div v-if="pendingPreview" class="mb-2 flex items-center gap-2.5 px-2">
+        <!-- 待发附件预览（图片或产品表） -->
+        <div v-if="pendingFile" class="mb-2 flex items-center gap-2.5 px-2">
           <img
+            v-if="pendingPreview"
             :src="pendingPreview"
             alt="待发图片"
             class="h-14 w-14 rounded-[10px] border border-line object-cover"
           />
+          <div
+            v-else
+            class="inline-flex items-center gap-2 rounded-[10px] border border-line-2 bg-surface px-3 py-2 text-[13px] text-ink"
+          >
+            <KIcon name="products" :size="16" />
+            <span class="max-w-[220px] truncate font-medium">{{ pendingFile.name }}</span>
+            <span class="num text-[12px] text-ink-3">{{ formatFileSize(pendingFile.size) }}</span>
+          </div>
           <KButton variant="text" size="sm" @click="clearFile">移除</KButton>
         </div>
 
@@ -853,13 +1004,13 @@ onMounted(() => {
         <div
           class="flex items-end gap-1 rounded-[24px] bg-surface p-1.5 shadow-[0_0_0_1px_var(--color-line-2),var(--shadow-keeper)]"
         >
-          <KIconButton label="发一张截图" @click="fileInput?.click()">
+          <KIconButton label="上传截图或产品表" @click="fileInput?.click()">
             <KIcon name="image" :size="21" />
           </KIconButton>
           <input
             ref="fileInput"
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,.xlsx,.csv"
             class="hidden"
             @change="pickFile"
           />
@@ -869,7 +1020,7 @@ onMounted(() => {
             rows="1"
             data-testid="assistant-input"
             aria-label="对话输入"
-            placeholder="问点什么，或发一张截图…"
+            placeholder="问点什么，或发一张截图 / 产品表…"
             class="max-h-[120px] min-h-[38px] flex-1 resize-none border-0 bg-transparent px-1.5 py-2 text-[15.5px] leading-[1.5] text-ink outline-none placeholder:text-ink-3"
             @keydown="onKeydown"
           />
@@ -887,7 +1038,7 @@ onMounted(() => {
         </div>
 
         <p class="pt-2 text-center text-[11.5px] text-ink-3">
-          对话里发图只看这一张；整批截图请用「投喂」
+          支持拖入 .xlsx / .csv 产品表（待审核上架）或单张截图；整批截图请用「投喂」
         </p>
       </div>
     </div>

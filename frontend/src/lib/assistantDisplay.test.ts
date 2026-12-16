@@ -55,6 +55,22 @@ describe('describeAction', () => {
     expect(display.link).toEqual({ label: '去看往来', to: '/ledger' })
   })
 
+  it('产品导入暂存成功 → 带去产品页审核链接和 review_batch 参数', () => {
+    const display = describeAction(
+      action({
+        type: 'product_import',
+        summary: '已暂存 3 件待审核产品',
+        ref_id: null,
+        meta: { batch_id: 'abc123', staged_count: 3 },
+      }),
+    )
+    expect(display.tone).toBe('ok')
+    expect(display.link).toEqual({
+      label: '去产品页审核',
+      to: '/products?review_batch=abc123',
+    })
+  })
+
   it('未知类型成功时也给个默认图标，但不乱跳页面', () => {
     const display = describeAction(action({ type: 'unknown_kind' }))
     expect(display.icon).toBe('✓')

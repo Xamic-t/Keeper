@@ -351,11 +351,19 @@ export interface RawInputOut {
  * 助理对话（首页多轮对话，带已执行的动作）。
  */
 export interface AssistantAction {
-  type: 'create_todo' | 'create_event' | 'add_fact' | 'create_ledger' | string
+  type:
+    | 'create_todo'
+    | 'create_event'
+    | 'add_fact'
+    | 'create_ledger'
+    | 'product_import'
+    | 'chat_ingest'
+    | string
   ok: boolean
   summary: string
   ref_id: number | null
   reason: string | null
+  meta?: Record<string, unknown> | null
 }
 
 export interface AssistantMessage {
@@ -373,6 +381,7 @@ export interface AssistantTurn {
   user_message_id: number | null
   assistant_message_id: number | null
   raw_input_id: number | null
+  intent?: string | null
 }
 
 export type ProductStatus = 'active' | 'seasonal' | 'archived'

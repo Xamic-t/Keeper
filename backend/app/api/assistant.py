@@ -343,6 +343,8 @@ class SearchItemOut(BaseModel):
     layer: str | None = None
     category: str | None = None
     score: float
+    fact_weight: float | None = None
+    product_meta: dict[str, Any] | None = None
 
 
 class SearchOut(BaseModel):
@@ -361,8 +363,9 @@ async def assistant_search(
     layers: Annotated[list[str] | None, Query()] = None,
     categories: Annotated[list[str] | None, Query()] = None,
     exclude_categories: Annotated[list[str] | None, Query()] = None,
+    include_products: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
-    """按语义（或关键词）分层检索历史资料与事实。"""
+    """按语义（或关键词）分层检索历史资料、事实与在售自有产品。"""
     items = await rag_service.search(
         session,
         q,
@@ -372,6 +375,7 @@ async def assistant_search(
         layers=layers,
         categories=categories,
         exclude_categories=exclude_categories,
+        include_products=include_products,
     )
     return ok(
         SearchOut(
@@ -408,12 +412,16 @@ class AssistantRecommendationItemOut(BaseModel):
     is_seasonal: bool = False
     reason: str
     evidence_fact_ids: list[int] = []
+    evidence_snippets: list[str] = []
     confidence: float
+    source: str = "inferred"
 
 
 class AssistantRecommendationListOut(BaseModel):
     person_id: int
     active_product_count: int
+    mode: str = "cached"
+    guard_stats: dict[str, int] | None = None
     items: list[AssistantRecommendationItemOut]
 
 
@@ -431,7 +439,36 @@ def _assistant_product_out(prod: Any) -> AssistantProductItemOut:
     )
 
 
+def _rag_product_item_out(item: dict[str, Any]) -> AssistantProductItemOut:
+    meta = item.get("product_meta") or {}
+    return AssistantProductItemOut(
+        id=int(meta.get("product_id") or item.get("source_id") or 0),
+        name=str(meta.get("name") or ""),
+        category=str(meta.get("category") or "未分类"),
+        price_label=meta.get("price_label"),
+        status="seasonal" if meta.get("is_seasonal") else "active",
+        selling_points=meta.get("selling_points") or None,
+        scene_tags=[str(t) for t in (meta.get("scene_tags") or [])],
+        target_audience=meta.get("target_audience") or None,
+        avoid_taboos=[str(t) for t in (meta.get("avoid_taboos") or [])],
+    )
+
+
 def _assistant_rec_out(row: Any) -> AssistantRecommendationItemOut:
+    if isinstance(row, dict):
+        return AssistantRecommendationItemOut(
+            id=int(row.get("id") or 0),
+            kind=str(row.get("kind") or "product"),
+            product_id=row.get("product_id"),
+            label=str(row.get("label") or ""),
+            price_label=row.get("price_label"),
+            is_seasonal=bool(row.get("is_seasonal")),
+            reason=str(row.get("reason") or ""),
+            evidence_fact_ids=[int(x) for x in (row.get("evidence_fact_ids") or [])],
+            evidence_snippets=[str(s) for s in (row.get("evidence_snippets") or [])],
+            confidence=float(row.get("confidence") or 0.0),
+            source=str(row.get("source") or "realtime_rag"),
+        )
     return AssistantRecommendationItemOut(
         id=row.id or 0,
         kind=row.kind,
@@ -442,6 +479,7 @@ def _assistant_rec_out(row: Any) -> AssistantRecommendationItemOut:
         reason=row.reason,
         evidence_fact_ids=[int(x) for x in (row.evidence_fact_ids or [])],
         confidence=row.confidence,
+        source="inferred",
     )
 
 
@@ -456,15 +494,65 @@ async def assistant_products(
     category: Annotated[str | None, Query(max_length=50)] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> dict[str, Any]:
-    """返回当前用户自有在售/季节限定产品（已下架与待确认绝不返回）。"""
-    all_items = await product_service.list_products(session, category=category, q=q)
-    sellable = [p for p in all_items if p.status in ("active", "seasonal")][:limit]
+    """返回当前用户自有在售/季节限定产品（有 q 时走统一 RAG 语义+关键词检索）。"""
     active_count = await product_service.count_active_products(session)
-    return ok(
-        AssistantProductListOut(
-            active_count=active_count,
-            items=[_assistant_product_out(p) for p in sellable],
+    if (q or "").strip():
+        rag_hits = await rag_service.search_products(
+            session, (q or "").strip(), limit=min(limit, 20), category=category
         )
+        items_out = [_rag_product_item_out(hit) for hit in rag_hits]
+    else:
+        all_items = await product_service.list_products(session, category=category)
+        sellable = [p for p in all_items if p.status in ("active", "seasonal")][:limit]
+        items_out = [_assistant_product_out(p) for p in sellable]
+    return ok(AssistantProductListOut(active_count=active_count, items=items_out))
+
+
+def _build_rec_list_out(
+    person_id: int,
+    active_count: int,
+    rows: list[Any],
+    *,
+    mode: str,
+    guard_stats: dict[str, int] | None = None,
+) -> AssistantRecommendationListOut:
+    return AssistantRecommendationListOut(
+        person_id=person_id,
+        active_product_count=active_count,
+        mode=mode,
+        guard_stats=guard_stats,
+        items=[_assistant_rec_out(r) for r in rows],
+    )
+
+
+async def _fetch_person_recommendations(
+    session: AsyncSession,
+    person_id: int,
+    *,
+    q: str | None,
+    realtime: bool,
+    refresh: bool,
+) -> AssistantRecommendationListOut:
+    if realtime or (q or "").strip():
+        res = await rag_service.recommend_products_for_person(session, person_id, query=q)
+        return _build_rec_list_out(
+            person_id,
+            res["active_product_count"],
+            res["items"],
+            mode="realtime_rag",
+            guard_stats=res["guard_stats"],
+        )
+    user_id = int(session.info.get("rls_user_id") or 0)
+    rows = (
+        await pref_service.refresh_inferred_preferences(
+            session, user_id, person_id, respect_cooldown=False, temporary=True
+        )
+        if refresh
+        else await pref_service.list_active_preferences(session, person_id)
+    )
+    active_count = await product_service.count_active_products(session)
+    return _build_rec_list_out(
+        person_id, active_count, rows, mode="refreshed" if refresh else "cached"
     )
 
 
@@ -476,24 +564,15 @@ async def assistant_products(
 async def assistant_person_recommendations(
     session: Session,
     person_id: int,
-    refresh: Annotated[bool, Query(description="为 true 时按需即时重算一次")] = False,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    realtime: Annotated[bool, Query()] = False,
+    refresh: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
-    """读取或按需临时计算某人的产品/礼赠软建议（仅读/落软建议表，绝不写 facts）。"""
-    user_id = int(session.info.get("rls_user_id") or 0)
-    if refresh:
-        rows = await pref_service.refresh_inferred_preferences(
-            session, user_id, person_id, respect_cooldown=False, temporary=True
-        )
-    else:
-        rows = await pref_service.list_active_preferences(session, person_id)
-    active_product_count = await product_service.count_active_products(session)
-    return ok(
-        AssistantRecommendationListOut(
-            person_id=person_id,
-            active_product_count=active_product_count,
-            items=[_assistant_rec_out(r) for r in rows],
-        )
+    """读取软建议或实时走统一 RAG 推品（严守四道硬闸门，绝不写 facts/vector_chunks）。"""
+    out = await _fetch_person_recommendations(
+        session, person_id, q=q, realtime=realtime, refresh=refresh
     )
+    return ok(out)
 
 
 # ── 写操作（2026-11-04：Harness 这条路上模型也要能建东西）──────

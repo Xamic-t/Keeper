@@ -18,7 +18,7 @@ import math
 import re
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -30,15 +30,26 @@ from app.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.db import scoped_session
 from app.models.fact import Fact
-from app.models.ledger import Ledger
 from app.models.person import Person
 from app.models.preference import InferredPreference
 from app.models.product import Product
 from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
-from app.services import embedding, rag
+from app.services import embedding, product_guard, rag
 from app.services import product as product_service
 from app.services import profile as profile_service
+from app.services.product_guard import (
+    BUDGET_OVERFLOW_RATIO as BUDGET_OVERFLOW_RATIO,
+)
+from app.services.product_guard import (
+    DISMISS_SIMILARITY_THRESHOLD as DISMISS_SIMILARITY_THRESHOLD,
+)
+from app.services.product_guard import (
+    cosine_similarity as cosine_similarity,
+)
+from app.services.product_guard import (
+    format_price_label as format_price_label,
+)
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
@@ -53,47 +64,18 @@ DEFAULT_CLUSTER_TAU = 0.63
 MIN_EFF_WEIGHT = 0.15
 MIN_PREFERENCE_FACTS = 3
 MIN_CLUSTER_SIZE = 2
-DISMISS_SIMILARITY_THRESHOLD = 0.85
 MAX_PRODUCT_SUGGESTIONS = 3
 MAX_ACTIVE_SUGGESTIONS = 5
 MANUAL_REFRESH_COOLDOWN_S = 300.0
 AUTO_REFRESH_DELTA = 2
-BUDGET_OVERFLOW_RATIO = Decimal("1.5")
 
-_TABOO_PREFIXES = (
-    "绝对不吃",
-    "千万别",
-    "绝对不要",
-    "不能吃",
-    "不能喝",
-    "闻不得",
-    "受不了",
-    "不吃",
-    "不喝",
-    "不养",
-    "不要",
-    "忌口",
-    "讨厌",
-    "过敏",
-    "忌",
-)
-
-# 商品成分/禁忌标签与客户档案隐性禁忌的确定性硬碰撞映射（Batch M4，宁严勿漏）
-_IMPLICIT_TABOO_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("含坚果", "坚果", "含花生", "花生", "杏仁", "核桃", "腰果", "夏威夷果"),
-     ("坚果过敏", "花生过敏", "不吃坚果", "忌坚果", "对坚果过敏")),
-    (("高糖", "重糖", "多糖", "全糖", "含蔗糖", "甜腻"),
-     ("控糖", "戒糖", "糖尿病", "血糖高", "不吃甜", "低糖饮食", "减糖")),
-    (("含乳制品", "乳制品", "含奶", "奶油", "芝士", "牛奶"),
-     ("乳糖不耐", "牛奶过敏", "不喝奶", "不吃乳制品", "忌奶")),
-    (("含麸质", "小麦麸质"), ("麸质过敏", "无麸质")),
-    (("含酒精", "酒精", "朗姆酒", "红酒", "白酒"),
-     ("不喝酒", "酒精过敏", "备孕", "怀孕", "孕妇", "哺乳", "戒酒")),
-    (("含咖啡因", "咖啡因", "浓茶"), ("不喝咖啡", "咖啡因敏感", "忌咖啡因")),
-    (("含精油", "精油", "香薰精油"), ("养猫", "有猫", "家里养猫", "孕妇", "婴儿")),
-    (("含海鲜", "海鲜", "虾", "蟹"), ("海鲜过敏", "不吃海鲜", "忌海鲜")),
-    (("偏辣", "重辣", "麻辣"), ("不吃辣", "忌辣", "吃不了辣")),
-)
+# 保持旧私有符号可导入，实际四道硬闸门统一收口在 services/product_guard.py
+_strip_safe_negations = product_guard.strip_safe_negations
+_violates_taboo = product_guard.violates_taboo
+_product_matches_recent_ledger = product_guard.product_matches_recent_ledger
+_collect_profile_constraints = product_guard.collect_profile_constraints
+_load_recent_ledger_notes = product_guard.load_recent_ledger_notes
+_filter_semantic_dismissed = product_guard.filter_semantic_dismissed
 
 # 手动刷新冷却时间记录与后台增量刷新去重表，key=(user_id, person_id)
 _LAST_REFRESH_AT: dict[tuple[int, int], float] = {}
@@ -103,18 +85,6 @@ _PREF_REFRESH_TASKS: dict[tuple[int, int], asyncio.Task[None]] = {}
 def clear_refresh_cooldowns() -> None:
     """清空刷新冷却缓存（供单测隔离用例状态）。"""
     _LAST_REFRESH_AT.clear()
-
-
-def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
-    """计算两个向量的余弦相似度；零向量返回 0.0。"""
-    if len(vec_a) != len(vec_b) or not vec_a:
-        return 0.0
-    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
-    norm_a = math.sqrt(sum(a * a for a in vec_a))
-    norm_b = math.sqrt(sum(b * b for b in vec_b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
 
 
 def cluster_embeddings(
@@ -191,23 +161,6 @@ def _effective_weight(fact: Fact, now: datetime) -> float:
     return min(max(float(fact.weight), 0.0), decayed)
 
 
-def _format_num(val: Decimal) -> str:
-    txt = f"{val:.2f}".rstrip("0").rstrip(".")
-    return txt or "0"
-
-
-def format_price_label(price_min: Decimal | None, price_max: Decimal | None) -> str | None:
-    """把价格区间格式化为紧凑的中文标价（如 ¥68 / ¥88–128）。"""
-    if price_min is None and price_max is None:
-        return None
-    if price_min is not None and (price_max is None or price_min == price_max):
-        return f"¥{_format_num(price_min)}"
-    if price_min is None and price_max is not None:
-        return f"≤¥{_format_num(price_max)}"
-    assert price_min is not None and price_max is not None
-    return f"¥{_format_num(price_min)}–{_format_num(price_max)}"
-
-
 async def search_catalog(
     session: AsyncSession,
     centroid: Sequence[float],
@@ -234,111 +187,6 @@ async def search_catalog(
         )
     ).mappings()
     return [dict(row) for row in rows]
-
-
-def _extract_taboo_terms(taboos: Sequence[str]) -> list[str]:
-    terms: list[str] = []
-    for raw in taboos:
-        text_val = raw.strip()
-        if not text_val:
-            continue
-        for seg in re.split(r"[，,、；;\s]+", text_val):
-            seg = seg.strip()
-            if not seg:
-                continue
-            stripped = seg
-            for prefix in _TABOO_PREFIXES:
-                if stripped.startswith(prefix) and len(stripped) > len(prefix):
-                    stripped = stripped[len(prefix) :].strip()
-                    break
-            if len(stripped) >= 2:
-                terms.append(stripped)
-            elif len(seg) >= 2:
-                terms.append(seg)
-    return list(dict.fromkeys(terms))
-
-
-_SAFE_NEGATION_RE = re.compile(
-    r"(无|不含|零|0|非|去|免|低)(坚果|花生|蔗糖|糖|乳制品|乳糖|奶油|麸质|酒精|咖啡因|精油|海鲜|香菜|辣)"
-)
-
-
-def _strip_safe_negations(text_val: str) -> str:
-    """剔除「无坚果 / 不含乳制品 / 0蔗糖」等安全否定词，避免误杀合规商品的推荐理由。"""
-    return _SAFE_NEGATION_RE.sub("", text_val)
-
-
-def _violates_taboo(
-    label: str,
-    reason: str,
-    catalog_meta: dict[str, Any] | Sequence[str],
-    taboos: Sequence[str],
-    confirmed_contents: Sequence[str],
-    *,
-    extra_text: str = "",
-) -> bool:
-    """规则拦截：命中个人禁忌雷区、商品 avoid_taboos 或隐性冲突返回 True。"""
-    avoid_list = (
-        list(catalog_meta.get("avoid_taboos") or [])
-        if isinstance(catalog_meta, dict)
-        else list(catalog_meta)
-    )
-    avoid_blob = " ".join(str(x).strip() for x in avoid_list if str(x).strip())
-    # 对正文剥离「无坚果/0蔗糖」安全否定词，显式 avoid_taboos 原样保留做硬碰撞
-    cleaned_body = _strip_safe_negations(f"{label} {reason} {extra_text}".lower())
-    candidate_text = f"{cleaned_body} {avoid_blob.lower()}"
-
-    for term in _extract_taboo_terms(taboos):
-        t_low = term.lower()
-        if t_low in candidate_text:
-            return True
-        if t_low.endswith("过敏") and len(t_low) > 2 and t_low[:-2] in candidate_text:
-            return True
-
-    facts_blob = "\n".join(confirmed_contents).lower()
-    taboos_blob = "\n".join(taboos).lower()
-    combined_profile = f"{facts_blob}\n{taboos_blob}"
-
-    # 隐性禁忌硬碰撞（如产品标「含坚果/高糖」× 档案有「坚果过敏/控糖」）
-    for product_markers, profile_markers in _IMPLICIT_TABOO_RULES:
-        if any(m in candidate_text for m in product_markers) and any(
-            pm in combined_profile for pm in profile_markers
-        ):
-            return True
-
-    for raw_rule in avoid_list:
-        rule = str(raw_rule).strip().lower()
-        if not rule:
-            continue
-        if "忌" in rule:
-            condition, banned = rule.split("忌", 1)
-            cond = condition.strip()
-            if cond and cond in combined_profile:
-                return True
-            if banned.strip() and banned.strip() in taboos_blob:
-                return True
-            continue
-        if rule.startswith("含") and len(rule) >= 2:
-            ingredient = rule[1:]
-            if ingredient in taboos_blob or f"{ingredient}过敏" in combined_profile:
-                return True
-        core = rule[:-2] if rule.endswith("过敏") and len(rule) > 2 else rule
-        if rule in combined_profile or (len(core) >= 2 and core in taboos_blob):
-            return True
-    return False
-
-
-def _product_matches_recent_ledger(product_name: str, recent_ledger_notes: Sequence[str]) -> bool:
-    name_low = product_name.strip().lower()
-    if len(name_low) < 2:
-        return False
-    for note in recent_ledger_notes:
-        note_low = note.strip().lower()
-        if not note_low:
-            continue
-        if name_low in note_low:
-            return True
-    return False
 
 
 def _keyword_product_score(product: Product, cluster_texts: Sequence[str]) -> float:
@@ -378,7 +226,6 @@ async def search_active_products(
     limit: int = 5,
 ) -> list[dict[str, Any]]:
     """检索当前用户自有在售/限定产品并过 4 道硬拦截闸门（状态/禁忌/预算/防重）。"""
-    dismissed_lower = {lbl.strip().lower() for lbl in dismissed_labels if lbl.strip()}
     scored_products: list[tuple[Product, float]] = []
 
     if centroid:
@@ -428,53 +275,15 @@ async def search_active_products(
         ]
         scored_products.sort(key=lambda pair: (-pair[1], pair[0].id or 0))
 
-    passed: list[dict[str, Any]] = []
-    for prod, score in scored_products:
-        if prod.id is None:
-            continue
-        # 闸门 1：状态（双重兜底）
-        if prod.status not in ("active", "seasonal"):
-            continue
-        # 闸门 3：预算上限过滤（起售价 > budget_max * 1.5 直接剔除）
-        if (
-            budget_max is not None
-            and budget_max > 0
-            and prod.price_min is not None
-            and prod.price_min > budget_max * BUDGET_OVERFLOW_RATIO
-        ):
-            continue
-        # 闸门 4：近 1 年往来去重 + 已忽略精确防重
-        if prod.name.strip().lower() in dismissed_lower:
-            continue
-        if _product_matches_recent_ledger(prod.name, recent_ledger_notes):
-            continue
-        # 闸门 2：禁忌硬碰撞（最高优先级）
-        if _violates_taboo(
-            prod.name,
-            prod.selling_points or "",
-            prod.avoid_taboos or [],
-            taboos,
-            confirmed_contents,
-            extra_text=f"{prod.category} {prod.target_audience or ''}",
-        ):
-            continue
-
-        passed.append(
-            {
-                "id": prod.id,
-                "name": prod.name,
-                "category": prod.category,
-                "price_label": format_price_label(prod.price_min, prod.price_max),
-                "is_seasonal": prod.status == "seasonal",
-                "selling_points": prod.selling_points or "",
-                "scene_tags": list(prod.scene_tags or []),
-                "target_audience": prod.target_audience or "",
-                "avoid_taboos": list(prod.avoid_taboos or []),
-                "score": round(float(score), 4),
-            }
-        )
-        if len(passed) >= limit:
-            break
+    passed, _stats = product_guard.filter_products_by_guards(
+        scored_products,
+        taboos=taboos,
+        confirmed_contents=confirmed_contents,
+        budget_max=budget_max,
+        recent_ledger_notes=recent_ledger_notes,
+        dismissed_labels=dismissed_labels,
+        limit=limit,
+    )
     return passed
 
 
@@ -583,79 +392,6 @@ async def dismiss_preference(session: AsyncSession, pref_id: int) -> InferredPre
         session.add(pref)
         await session.commit()
     return pref
-
-
-async def _filter_semantic_dismissed(
-    candidates: list[dict[str, Any]],
-    dismissed_labels: list[str],
-) -> list[dict[str, Any]]:
-    """对通过规则拦截的候选做已忽略同义词语义防重（余弦 >= 0.85 拦截）。"""
-    if not candidates or not dismissed_labels:
-        return candidates
-    if not embedding.available():
-        return candidates
-
-    cand_labels = [str(c["label"]) for c in candidates]
-    vectors = await embedding.embed(cand_labels + dismissed_labels)
-    if not vectors or len(vectors) != len(cand_labels) + len(dismissed_labels):
-        return candidates
-
-    cand_vecs = vectors[: len(cand_labels)]
-    dis_vecs = vectors[len(cand_labels) :]
-    kept: list[dict[str, Any]] = []
-    for cand, cvec in zip(candidates, cand_vecs, strict=True):
-        if any(
-            cosine_similarity(cvec, dvec) >= DISMISS_SIMILARITY_THRESHOLD for dvec in dis_vecs
-        ):
-            continue
-        kept.append(cand)
-    return kept
-
-
-async def _load_recent_ledger_notes(session: AsyncSession, person_id: int) -> list[str]:
-    cutoff = datetime.now(UTC).date() - timedelta(days=365)
-    rows = (
-        await session.execute(
-            select(Ledger.note)
-            .where(
-                Ledger.person_id == person_id,
-                Ledger.status == "confirmed",
-                Ledger.occurred_at >= cutoff,
-                Ledger.note.is_not(None),
-            )
-            .order_by(Ledger.occurred_at.desc())
-            .limit(50)
-        )
-    ).scalars().all()
-    return [str(n).strip() for n in rows if n and str(n).strip()]
-
-
-def _collect_profile_constraints(
-    all_confirmed: list[Fact], relationship: Relationship | None
-) -> tuple[list[str], list[str], list[str]]:
-    behavior_habits = [
-        f.content.strip()
-        for f in all_confirmed
-        if (f.layer == "behavior" or f.category == "structure")
-        and f.category not in ("preference", "taboo")
-        and (f.content or "").strip()
-    ][:8]
-
-    taboos: list[str] = []
-    seen_taboos: set[str] = set()
-    for t in relationship.taboo if relationship and relationship.taboo else []:
-        cleaned = str(t).strip()
-        if cleaned and cleaned not in seen_taboos:
-            seen_taboos.add(cleaned)
-            taboos.append(cleaned)
-    for f in all_confirmed:
-        if f.category == "taboo" and (f.content or "").strip():
-            cleaned = f.content.strip()
-            if cleaned not in seen_taboos:
-                seen_taboos.add(cleaned)
-                taboos.append(cleaned)
-    confirmed_contents = [f.content.strip() for f in all_confirmed if (f.content or "").strip()]
-    return behavior_habits, taboos, confirmed_contents
 
 
 async def refresh_inferred_preferences(

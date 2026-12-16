@@ -37,11 +37,13 @@ from app.models.fact import Fact, Tag
 from app.models.input import RawInput
 from app.models.person import Person
 from app.models.todo import Todo
+from app.services import chat_intent, idempotency
 from app.services import event as event_service
 from app.services import extract as extract_service
-from app.services import idempotency
 from app.services import ingest as ingest_service
 from app.services import ledger as ledger_service
+from app.services import product_import as product_import_service
+from app.services import rag as rag_service
 from app.services import todo as todo_service
 from app.services.ingest import UploadItem
 from app.services.vision import vision
@@ -49,7 +51,7 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 # 一条消息最多多少字
 MAX_MESSAGE_CHARS = 4000
@@ -96,6 +98,14 @@ ALLOWED_CATEGORIES = {"permanent", "preference", "situation", "taboo", "mood", "
 
 
 @dataclass(slots=True)
+class SpreadsheetUpload:
+    """对话内上传的产品表格（.xlsx / .csv），由路由层读字节后交给 service。"""
+
+    filename: str | None
+    content: bytes
+
+
+@dataclass(slots=True)
 class ActionResult:
     """一个动作的执行结果。前端拿它渲染"✅ 已创建待办 · 查看"。"""
 
@@ -104,15 +114,19 @@ class ActionResult:
     summary: str
     ref_id: int | None = None
     reason: str | None = None
+    meta: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "type": self.type,
             "ok": self.ok,
             "summary": self.summary,
             "ref_id": self.ref_id,
             "reason": self.reason,
         }
+        if self.meta is not None:
+            payload["meta"] = self.meta
+        return payload
 
 
 @dataclass(slots=True)
@@ -126,6 +140,7 @@ class TurnResult:
     raw_input_id: int | None = None
     # 模型撞到本轮 max_tokens（finish_reason=length），回答可能没说完（docs/50 A3）
     truncated: bool = False
+    intent: str | None = None
 
 
 # ── 上下文快照 ────────────────────────────────────────────
@@ -252,7 +267,7 @@ async def build_snapshot(session: AsyncSession, *, focus_text: str = "") -> dict
         session, focused, limit=FOCUS_TAGS_PER_PERSON if focused else TAGS_PER_PERSON
     )
 
-    return {
+    snapshot: dict[str, Any] = {
         "今天": today.isoformat(),
         "人物": [
             {
@@ -277,6 +292,30 @@ async def build_snapshot(session: AsyncSession, *, focus_text: str = "") -> dict
             for todo in todos
         ],
     }
+
+    # 统一 RAG 实时推品接入原生/降级对话：当点名某位联系人且有推品意图时，注入过四道硬闸门的安全候选
+    if (
+        len(focused_ids) == 1
+        and chat_intent.classify_chat_intent(focus_text).intent == "recommend_product"
+    ):
+        target_pid = next(iter(focused_ids))
+        rec = await rag_service.recommend_products_for_person(
+            session, target_pid, query=focus_text, limit=3
+        )
+        if rec["active_product_count"] > 0:
+            snapshot["安全可推自有产品"] = [
+                {
+                    "商品名": item["label"],
+                    "分类": item.get("category") or "",
+                    "价位": item.get("price_label") or "",
+                    "季节限定": bool(item.get("is_seasonal")),
+                    "理由": item["reason"],
+                    "依据": item.get("evidence_snippets") or [],
+                }
+                for item in rec["items"]
+            ]
+
+    return snapshot
 
 
 def render_prompt(snapshot: dict[str, Any]) -> str:
@@ -711,11 +750,10 @@ async def run_single_action(
 
 def is_acknowledgement(text: str) -> bool:
     """这句话是不是纯应答（"嗯""好的""收到"）。是的话不执行任何动作。"""
-    cleaned = (text or "").strip().strip("。．.！!，,、~～ ")
-    return cleaned.lower() in _ACK_WORDS
+    return chat_intent.is_acknowledgement(text)
 
 
-def _validate(text: str, has_image: bool) -> str:
+def _validate(text: str, has_attachment: bool) -> str:
     cleaned = (text or "").strip()
     if len(cleaned) > MAX_MESSAGE_CHARS:
         raise AppError(
@@ -723,9 +761,283 @@ def _validate(text: str, has_image: bool) -> str:
             f"一次最多 {MAX_MESSAGE_CHARS} 字",
             status_code=400,
         )
-    if not cleaned and not has_image:
-        raise AppError(ErrorCode.VALIDATION_ERROR, "说点什么，或者发一张图", status_code=400)
+    if not cleaned and not has_attachment:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "说点什么，或者发一张截图 / 产品表格",
+            status_code=400,
+        )
     return cleaned
+
+
+def _build_product_import_action(
+    staged: product_import_service.ImportStageResult,
+    *,
+    filename: str | None = None,
+) -> ActionResult:
+    staged_count = len(staged.items)
+    conflict_count = sum(1 for item in staged.items if item.conflict_product_id is not None)
+    taboo_count = sum(1 for item in staged.items if item.avoid_taboos)
+    preview_items = [
+        {
+            "name": item.name,
+            "category": item.category,
+            "price_label": (
+                f"¥{item.price_min}"
+                if item.price_min is not None and item.price_min == item.price_max
+                else (
+                    f"¥{item.price_min}–{item.price_max}"
+                    if item.price_min is not None and item.price_max is not None
+                    else None
+                )
+            ),
+            "avoid_taboos": item.avoid_taboos[:4],
+            "conflict": item.conflict_product_id is not None,
+        }
+        for item in staged.items[:5]
+    ]
+    parts = [f"已暂存 {staged_count} 件待审核产品"]
+    if conflict_count:
+        parts.append(f"{conflict_count} 件重名")
+    if taboo_count:
+        parts.append(f"{taboo_count} 件含成分/禁忌标签")
+    return ActionResult(
+        type="product_import",
+        ok=True,
+        summary=" · ".join(parts),
+        ref_id=None,
+        meta={
+            "batch_id": staged.batch_id,
+            "staged_count": staged_count,
+            "conflict_count": conflict_count,
+            "taboo_count": taboo_count,
+            "ai_degraded": staged.ai_degraded,
+            "filename": filename,
+            "preview_items": preview_items,
+        },
+    )
+
+
+def _format_product_import_reply(
+    staged: product_import_service.ImportStageResult,
+    *,
+    source_desc: str,
+) -> str:
+    staged_count = len(staged.items)
+    conflict_count = sum(1 for item in staged.items if item.conflict_product_id is not None)
+    taboo_count = sum(1 for item in staged.items if item.avoid_taboos)
+    lines = [
+        f"已识别{source_desc}中的 **{staged_count} 件商品**，全部暂存为**待审核**（未直接上架）：",
+    ]
+    for item in staged.items[:5]:
+        extras: list[str] = []
+        if item.category and item.category != "未分类":
+            extras.append(item.category)
+        if item.price_min is not None:
+            price_txt = (
+                f"¥{item.price_min}"
+                if item.price_max is None or item.price_min == item.price_max
+                else f"¥{item.price_min}–{item.price_max}"
+            )
+            extras.append(price_txt)
+        if item.avoid_taboos:
+            extras.append(f"忌/成分：{'、'.join(item.avoid_taboos[:3])}")
+        if item.conflict_product_id is not None:
+            extras.append("重名待选覆盖/跳过")
+        suffix = f"（{' · '.join(extras)}）" if extras else ""
+        lines.append(f"1. **{item.name}**{suffix}")
+    if staged_count > 5:
+        lines.append(f"- 其余 {staged_count - 5} 件请在审核页查看")
+    notes: list[str] = []
+    if conflict_count:
+        notes.append(f"发现 {conflict_count} 件与现有产品重名")
+    if taboo_count:
+        notes.append(f"{taboo_count} 件已标出成分/禁忌标签，请重点核对")
+    if staged.ai_degraded:
+        notes.append("AI 自动补全暂不可用，已完整保留原始字段")
+    if notes:
+        lines.append("")
+        lines.append("提示：" + "；".join(notes) + "。")
+    lines.append("点击下方「去产品页审核」核对成分禁忌后确认上架。")
+    return "\n".join(lines)
+
+
+async def run_product_file_turn(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    text: str,
+    attachment: SpreadsheetUpload,
+) -> TurnResult:
+    """对话上传 `.xlsx` / `.csv`：自动映射并暂存为 pending，严守人工审核闸门。"""
+    _preview, staged = await product_import_service.auto_stage_spreadsheet(
+        session,
+        user_id,
+        filename=attachment.filename,
+        content=attachment.content,
+        ai_enrich=True,
+    )
+    fname = (attachment.filename or "产品表.xlsx").strip()
+    user_content = f"（上传产品表：{fname}）"
+    if text:
+        user_content = f"{text}\n{user_content}"
+
+    action = _build_product_import_action(staged, filename=fname)
+    reply_text = _format_product_import_reply(staged, source_desc=f"表格「{fname}」")
+
+    user_message = ChatMessage(user_id=user_id, role="user", content=user_content)
+    assistant_message = ChatMessage(
+        user_id=user_id,
+        role="assistant",
+        content=reply_text,
+        actions=[action.as_dict()],
+    )
+    session.add(user_message)
+    session.add(assistant_message)
+    await session.commit()
+    await session.refresh(user_message)
+    await session.refresh(assistant_message)
+    logger.info(
+        "chat product file staged user_id=%s batch_id=%s count=%s",
+        user_id,
+        staged.batch_id,
+        len(staged.items),
+    )
+    return TurnResult(
+        reply=reply_text,
+        actions=[action.as_dict()],
+        user_message_id=user_message.id,
+        assistant_message_id=assistant_message.id,
+        intent="ingest_product_file",
+    )
+
+
+async def run_product_text_turn(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    text: str,
+) -> TurnResult | None:
+    """对话发送商品清单文本：解析并暂存 pending；无有效条目时返回 None 交回常规对话。"""
+    try:
+        staged = await product_import_service.stage_products_from_text(
+            session, user_id, text, ai_enrich=True
+        )
+    except AppError as exc:
+        if exc.code == ErrorCode.VALIDATION_ERROR:
+            return None
+        raise
+
+    action = _build_product_import_action(staged)
+    reply_text = _format_product_import_reply(staged, source_desc="商品清单文本")
+
+    user_message = ChatMessage(user_id=user_id, role="user", content=text)
+    assistant_message = ChatMessage(
+        user_id=user_id,
+        role="assistant",
+        content=reply_text,
+        actions=[action.as_dict()],
+    )
+    session.add(user_message)
+    session.add(assistant_message)
+    await session.commit()
+    await session.refresh(user_message)
+    await session.refresh(assistant_message)
+    logger.info(
+        "chat product text staged user_id=%s batch_id=%s count=%s",
+        user_id,
+        staged.batch_id,
+        len(staged.items),
+    )
+    return TurnResult(
+        reply=reply_text,
+        actions=[action.as_dict()],
+        user_message_id=user_message.id,
+        assistant_message_id=assistant_message.id,
+        intent="ingest_product_text",
+    )
+
+
+async def run_chat_ingest_turn(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    text: str,
+) -> TurnResult:
+    """对话内显式投喂聊天记录文本：复用投喂 + 抽取流水线，全部落待确认队列。"""
+    raw_input = await ingest_service.ingest_text(session, user_id, text=text)
+    raw_input_id = int(raw_input.id or 0)
+    await extract_service.extract_from_raw_input(raw_input_id, user_id)
+    session.expire_all()
+
+    refreshed = await session.get(RawInput, raw_input_id)
+    facts = list(
+        (
+            await session.execute(
+                select(Fact).where(
+                    Fact.source_id == raw_input_id,
+                    Fact.source_type == "text",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    denoised = refreshed is not None and refreshed.denoise_status == "skipped_noise"
+    if denoised:
+        reply_text = (
+            "这段记录已留档进资料检索库，系统判定多为日常水话，暂未写入待确认队列。"
+            "如果需要强制抽取，可以在「投喂」记录里点强制重抽。"
+        )
+        action = ActionResult(
+            type="chat_ingest",
+            ok=True,
+            summary="已留档（过滤日常水话，0 条待确认）",
+            ref_id=raw_input_id,
+            meta={"raw_input_id": raw_input_id, "pending_count": 0, "denoised": True},
+        )
+    elif facts:
+        preview = "\n".join(f"1. {f.content}" for f in facts[:5])
+        reply_text = (
+            f"已按聊天材料抽取 **{len(facts)} 条待确认事实**（需你核对后才进档案）：\n{preview}"
+        )
+        action = ActionResult(
+            type="add_fact",
+            ok=True,
+            summary=f"已抽取 {len(facts)} 条待确认事实",
+            ref_id=raw_input_id,
+            meta={"raw_input_id": raw_input_id, "pending_count": len(facts)},
+        )
+    else:
+        reply_text = "这段聊天记录已归档，暂时没有抽到需要单独确认的新事实。"
+        action = ActionResult(
+            type="chat_ingest",
+            ok=True,
+            summary="已归档聊天记录（0 条待确认）",
+            ref_id=raw_input_id,
+            meta={"raw_input_id": raw_input_id, "pending_count": 0, "denoised": False},
+        )
+
+    user_message = ChatMessage(user_id=user_id, role="user", content=text)
+    assistant_message = ChatMessage(
+        user_id=user_id,
+        role="assistant",
+        content=reply_text,
+        actions=[action.as_dict()],
+    )
+    session.add(user_message)
+    session.add(assistant_message)
+    await session.commit()
+    await session.refresh(user_message)
+    await session.refresh(assistant_message)
+    return TurnResult(
+        reply=reply_text,
+        actions=[action.as_dict()],
+        user_message_id=user_message.id,
+        assistant_message_id=assistant_message.id,
+        raw_input_id=raw_input_id,
+        intent="ingest_chat_material",
+    )
 
 
 async def _feed_image(
@@ -842,9 +1154,10 @@ async def run_turn(
     *,
     text: str = "",
     image: UploadItem | None = None,
+    attachment: SpreadsheetUpload | None = None,
     reuse_user_message_id: int | None = None,
 ) -> TurnResult:
-    """一轮对话：落用户消息 → 调模型 → 执行动作 → 落助手消息。
+    """一轮对话：意图路由 →（产品表/清单暂存 | 聊天投喂 | 调模型执行动作）→ 落库。
 
     `reuse_user_message_id`：前端"重试"时传回来。上一次模型挂了，但用户那句话
     已经落库了；重试再插一条就会出现两个一模一样的绿气泡。所以重试直接复用那一条。
@@ -852,7 +1165,24 @@ async def run_turn(
     if reuse_user_message_id is not None:
         return await _retry_turn(session, user_id, reuse_user_message_id)
 
-    cleaned = _validate(text, image is not None)
+    cleaned = _validate(text, image is not None or attachment is not None)
+
+    if attachment is not None:
+        return await run_product_file_turn(
+            session, user_id, text=cleaned, attachment=attachment
+        )
+
+    decision = chat_intent.classify_chat_intent(
+        cleaned,
+        filename=image.filename if image is not None else None,
+        content_type="image/png" if image is not None else None,
+    )
+    if image is None and decision.intent == "ingest_product_text":
+        staged_turn = await run_product_text_turn(session, user_id, text=cleaned)
+        if staged_turn is not None:
+            return staged_turn
+    if image is None and decision.intent == "ingest_chat_material":
+        return await run_chat_ingest_turn(session, user_id, text=cleaned)
 
     raw_input_id: int | None = None
     image_note = ""
@@ -932,6 +1262,7 @@ async def run_turn(
         assistant_message_id=assistant_message.id,
         raw_input_id=raw_input_id,
         truncated=reply.truncated,
+        intent=decision.intent,
     )
 
 
@@ -1027,3 +1358,15 @@ async def run_turn_scoped(user_id: int, *, text: str) -> TurnResult:
     """给 SSE 降级路径用：自己开一个带 RLS 变量的 session 跑一轮原生对话。"""
     async with scoped_session(user_id) as session:
         return await run_turn(session, user_id, text=text)
+
+
+async def run_product_text_turn_scoped(user_id: int, *, text: str) -> TurnResult | None:
+    """给 SSE 意图路由用：解析商品清单文本并落 pending 暂存。"""
+    async with scoped_session(user_id) as session:
+        return await run_product_text_turn(session, user_id, text=text)
+
+
+async def run_chat_ingest_turn_scoped(user_id: int, *, text: str) -> TurnResult:
+    """给 SSE 意图路由用：按聊天材料归档抽取并落待确认队列。"""
+    async with scoped_session(user_id) as session:
+        return await run_chat_ingest_turn(session, user_id, text=text)
