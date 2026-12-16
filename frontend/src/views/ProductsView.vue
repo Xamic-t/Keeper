@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type {
@@ -28,6 +28,7 @@ import {
 } from '@/ui'
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const confirm = useConfirm()
 const productsStore = useProductsStore()
@@ -342,9 +343,46 @@ async function confirmImport() {
     )
     toast.success(`导入完成：新增 ${res.created}，覆盖 ${res.updated}，跳过 ${res.skipped}`)
     importOpen.value = false
+    if (route.query.review_batch) {
+      const nextQuery = { ...route.query }
+      delete nextQuery.review_batch
+      void router.replace({ query: nextQuery })
+    }
     await load()
   } catch (err) {
     importError.value = err instanceof Error ? err.message : '确认入库失败'
+  } finally {
+    importBusy.value = false
+  }
+}
+
+async function openReviewBatch(batchId: string) {
+  importError.value = ''
+  importBusy.value = true
+  try {
+    const data = await api.get<ProductImportStageOut>(
+      `/products/import/${encodeURIComponent(batchId)}`,
+    )
+    staged.value = data
+    reviewRows.value = data.items.map((item) => ({
+      pending_id: item.id,
+      name: item.name,
+      category: item.category,
+      price_min: item.price_min,
+      price_max: item.price_max,
+      status: item.status,
+      selling_points: item.selling_points ?? '',
+      scene_tags_text: item.scene_tags.join('，'),
+      target_audience: item.target_audience ?? '',
+      avoid_taboos_text: item.avoid_taboos.join('，'),
+      conflict_product_id: item.conflict_product_id,
+      conflict_name: item.conflict_name,
+      action: item.conflict_product_id ? 'overwrite' : 'confirm',
+    }))
+    importStep.value = 3
+    importOpen.value = true
+  } catch (err) {
+    toast.info(err instanceof Error ? err.message : '该导入批次已审核完成或不存在')
   } finally {
     importBusy.value = false
   }
@@ -355,6 +393,9 @@ onMounted(() => {
     keyword.value = route.query.q.trim()
   }
   void load()
+  if (typeof route.query.review_batch === 'string' && route.query.review_batch.trim()) {
+    void openReviewBatch(route.query.review_batch.trim())
+  }
 })
 </script>
 

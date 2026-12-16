@@ -43,6 +43,8 @@ TOOL_LABELS = {
     "keeper_facts": "读事实",
     "keeper_ledger": "读往来",
     "keeper_search": "检索资料",
+    "keeper_products": "查在售产品",
+    "keeper_recommendations": "查推品建议",
     "keeper_create_todo": "建待办",
     "keeper_create_event": "建事件",
     "keeper_add_fact": "记事实",
@@ -61,6 +63,7 @@ _ENV_DENY_EXACT = frozenset(
         "PUSHPLUS_TOKEN",
         "DASHSCOPE_API_KEY",
         "EMBEDDING_API_KEY",
+        "RERANK_API_KEY",
         "ASR_API_KEY",
         "SILICONFLOW_API_KEY",
     }

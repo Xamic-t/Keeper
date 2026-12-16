@@ -10,12 +10,13 @@
 | prompt | 文件 | 版本常量在哪 | 用途 |
 |---|---|---|---|
 | 抽取 | `v6_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 脱水抽取（剥离日常买卖碎话、小额碎账分层）+ 事实/事件/往来/对话片段 + 归属 + 新人角色（`v5_extract.md` 保留回滚） |
-| 助理（内置 / 降级） | `v2_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作。**Harness 走通时不使用** |
+| 助理（内置 / 降级） | `v3_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作 + 注入过四道闸门的自有推品依据（`v2_assistant.md` 保留回滚） |
 | 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
 | 提醒 | `v3_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 双轨建议文案 + 核心圈高匹配自有产品软建议切入点（区块 A 偏好/推品 vs 区块 B 行为/禁忌；`v2_reminder.md` 保留回滚，Batch M4） |
 | 综述 | `v1_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写 |
 | 偏好推断 | `v2_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 「以人找货」自有产品优先 + 公共礼赠回落软建议精排（仅落 `inferred_preferences`；`v1_infer_preference.md` 保留回滚，Batch M4） |
 | 产品补全 | `v1_product_enrich.md` | `services/product_import.py::PROMPT_VERSION` | Excel 批量导入时为待确认商品补全 `scene_tags` / `target_audience` / `avoid_taboos`（失败降级不阻断导入，Batch M3） |
+| 对话商品清单抽取 | `v1_product_text_parse.md` | `services/product_import.py::TEXT_PARSE_PROMPT_VERSION` | 对话内发送商品清单文本时抽取标准化商品行（只落 `pending` 待审核；模型不可用自动降级正则行解析） |
 
 > 历史已取代版本（`v1–v4_extract.md`、`v1_assistant.md`）已于 2026-12-10（R-02）统一 `git mv` 归档至 `backend/prompts/archive/`，保留作回滚与答辩对比素材；`backend/prompts/` 根目录只保留当前生效的 4 份。
 

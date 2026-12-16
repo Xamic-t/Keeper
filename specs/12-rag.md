@@ -35,7 +35,12 @@
 |---|---|---|
 | `rag.index_source` | 幂等写入/补齐来源切片（含 `layer`/`category`） | `index_fact`、`index_raw_input`、`index_summary` |
 | `rag.index_fact` | 透传 `layer`/`category` 索引已确认事实 | `confirm`、`facts`、`scripts/reindex.py` |
-| `rag.search` | 全链路分层过滤混合检索（含降级路径与可选向量直查） | `api/assistant.py`、`preference_inference.py` |
+| `rag.search` | 全链路分层过滤混合检索（支持 `facts`/`raw_inputs`/`summary`/`products` 多源融合、中文 2-gram/同义词扩展、事实权重加权与可选 Rerank） | `api/assistant.py`、`preference_inference.py` |
+| `rag.expand_query_terms` | 中文 2-gram 切分、停用词清理与私域同义词扩展 | `rag._keyword_search`、`rag._keyword_score`、`rag._product_text_overlap_score` |
+| `rerank.rerank_documents` | 可选轻量 Cross-Encoder 重排（`RERANK_ENABLED=True` 时生效，失败/超时静默回退） | `rag.search`、`scripts/eval_rag.py` |
+| `rag.search_products` | 自有在售/限定 `products` 语义+关键词混合检索（带 `person_id` 时自动过四道硬拦截闸门） | `rag.search`、`api/assistant.py::assistant_products` |
+| `rag.recommend_products_for_person` | 基于客户画像、偏好、近一年往来与当下场景的实时统一 RAG 推品（复用 M4 四闸门，附真实事实依据，绝不写 `facts`/`vector_chunks`） | `api/assistant.py::assistant_person_recommendations`、`conversation.build_snapshot` |
+| `product_guard.filter_products_by_guards` | 统一执行 M4 四道硬拦截闸门（状态 / 全量禁忌与隐性冲突含否定词剥离 / 预算 1.5x / 近 1 年往来与已忽略防重） | `preference_inference.search_active_products`、`rag.search_products`、`rag.recommend_products_for_person` |
 | `preference_inference.cluster_embeddings` | 纯 Python Average Linkage 层次凝聚聚类 | `refresh_inferred_preferences` |
 | `preference_inference.compute_weighted_centroid` | 计算衰减加权归一化簇质心 | `refresh_inferred_preferences` |
 | `preference_inference.search_catalog` | 用簇质心在 `catalog_chunks` 召回 Top-K 礼赠知识卡 | `refresh_inferred_preferences` |
@@ -92,6 +97,69 @@
 6) **EDGE** ——
    - `exclude_categories` 必须写 `(category IS NULL OR NOT (category = ANY(...)))`，绝不误杀 `raw_input`/`summary`
    - 不写 `where user_id`，隔离靠 RLS
+
+---
+
+#### `product_guard.filter_products_by_guards(scored_products, ctx, *, limit=5) -> tuple[list[dict[str, Any]], dict[str, int]]`
+
+1) **WHAT** —— 对候选自有商品统一执行 M4 四道硬拦截闸门，返回安全商品列表与各类拦截计数。
+2) **WHO** —— `preference_inference.search_active_products`、`rag.search_products`、`rag.recommend_products_for_person`。
+3) **INPUT** —— `(Product, score)` 列表、客户 `PersonGuardContext`（全量禁忌、已确认事实、预算上限、近 1 年往来备注、已忽略标签）、`limit`。
+4) **OUTPUT** —— `(passed_items, guard_stats)`，其中 `guard_stats` 含 `blocked_status / blocked_taboo / blocked_budget / blocked_recent / blocked_dismissed`。
+5) **HAPPY** ——
+   - 闸门 1：仅允许 `status IN ('active', 'seasonal')`
+   - 闸门 2：全量禁忌 + `_IMPLICIT_TABOO_RULES` 隐性冲突 + 商品 `avoid_taboos`（正文剥离「无坚果/0蔗糖」安全否定词）
+   - 闸门 3：`budget_max > 0` 且 `price_min > budget_max * 1.5` 剔除
+   - 闸门 4：近 1 年 `ledger` 同款消费/赠礼或已 `dismissed` 精确匹配剔除
+6) **EDGE** —— 所有商品均被拦截时返回 `([], guard_stats)`，绝不放宽禁忌闸门凑数。
+
+---
+
+#### `rag.search_products(session, query: str, *, limit=5, category=None, query_vector=None, person_id=None) -> list[dict[str, Any]]`
+
+1) **WHAT** —— 直接在 `products` 表检索 `status IN ('active', 'seasonal')` 商品（语义 + 中文 2-gram/同义词混合），指定 `person_id` 时自动过四道硬闸门。
+2) **WHO** —— `rag.search`（`include_products=True` 或 `source_types` 含 `"product"`）、`api/assistant.py::assistant_products`。
+3) **INPUT** —— `session`、`query`、`limit`、可选 `category` / `query_vector` / `person_id`。
+4) **OUTPUT** —— 统一检索字典列表（`source_type='product'`, `source_id=product.id`, `product_meta={...}`, `score`）。
+5) **HAPPY** —— 有向量走 pgvector 余弦 + 关键词融合；无向量走中文 2-gram/同义词关键词打分；带 `person_id` 时调用 `product_guard.filter_products_by_guards` + 语义已忽略防重。
+6) **EDGE** —— `pending`/`archived` 商品永不返回；无在售产品时返回 `[]`。
+
+---
+
+#### `rag.recommend_products_for_person(session, person_id: int, *, query: str | None = None, limit: int = 3) -> dict[str, Any]`
+
+1) **WHAT** —— 围绕客户真实已确认画像、偏好、近一年往来与当下场景 `query`，实时经统一 RAG 召回并推送通过四道硬闸门的自有产品。
+2) **WHO** —— `api/assistant.py::assistant_person_recommendations`（`q` 非空或 `realtime=True`）、`conversation.build_snapshot`、离线评测 `scripts/eval_rag.py`。
+3) **INPUT** —— `session`、`person_id`、可选场景词 `query`、`limit`（上限 5）。
+4) **OUTPUT** —— `{person_id, active_product_count, items[], guard_stats}`；每条 item 必含 `product_id / label / price_label / is_seasonal / reason / evidence_fact_ids / evidence_snippets / confidence`。
+5) **HAPPY** ——
+   - 校验人物存在（404）并查在售/限定产品数（0 则空库自隐返回空）
+   - 读取客户 `PersonGuardContext` 与有效已确认事实（排除 `taboo`）；无任何可引用已确认事实时不编造依据直接返回空
+   - 组合场景 `query` + 高权重偏好/处境事实构建语义与关键词检索，过四道硬闸门与已忽略语义防重
+   - 为每条通过商品绑定最相关的真实 `evidence_fact_ids` 与 `evidence_snippets`；**纯只读，绝不写 `facts` 或 `vector_chunks`**
+6) **EDGE** —— 越权 `person_id` 返回 404；全量候选均触禁忌/超预算/近期已购时返回空列表与 `guard_stats`，绝不强推。
+
+---
+
+#### `rag.expand_query_terms(query: str) -> tuple[list[str], list[str]]`
+
+1) **WHAT** —— 将中英文查询拆分为核心检索词与私域同义词扩展词，解决连续无空格中文短句与长尾词召回低的问题。
+2) **WHO** —— `rag._keyword_search`、`rag._keyword_score`、`rag._product_text_overlap_score`。
+3) **INPUT** —— 原始查询字符串 `query`。
+4) **OUTPUT** —— `(core_terms, synonym_terms)` 两个去重词片列表（带上限防 SQL 膨胀）。
+5) **HAPPY** —— 按标点/空白切段 → 剔除高频口语虚词（如「推荐」「一下」「请问」）→ 对长中文段抽取 2-gram → 命中私域同义词簇时补充等价词（如「戒糖」↔「控糖/无糖/0蔗糖」、「手信」↔「伴手礼/礼盒」）。
+6) **EDGE** —— 空串返回 `([], [])`；单字/短词保留原词兜底。
+
+---
+
+#### `rerank.rerank_documents(query: str, documents: Sequence[str], *, top_n: int | None = None) -> list[float] | None`
+
+1) **WHAT** —— 调用可选轻量 Cross-Encoder（默认硅基流动 `BAAI/bge-reranker-v2-m3`）对候选片段二次精排。
+2) **WHO** —— `rag.search`、`scripts/eval_rag.py`。
+3) **INPUT** —— `query`、`documents` 文本序列、可选 `top_n`。
+4) **OUTPUT** —— 与 `documents` 等长的相关度分数列表 `[0, 1]`；未启用、缺 Key、超时或上游报错时返回 `None` 触发静默回退。
+5) **HAPPY** —— `RERANK_ENABLED=True` 且有效 Key 存在 → `POST {base_url}/rerank`（超时 `RERANK_TIMEOUT_S=8s`）→ 按 `index` 还原分数顺序返回。
+6) **EDGE** —— `RERANK_ENABLED=False`、文档数 ≤ 1 或任何网络异常绝不抛错，直接返回 `None` 保持混合融合排序。
 
 ---
 

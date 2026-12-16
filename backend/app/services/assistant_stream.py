@@ -32,7 +32,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.services import agent_runs, harness, turn_budget
+from app.services import agent_runs, chat_intent, harness, turn_budget
 from app.services import conversation as conversation_service
 
 logger = logging.getLogger(__name__)
@@ -43,8 +43,10 @@ _TASK_HEAD = (
     # Batch M4（docs/67 §5.5 触点三）：选礼/推品固定核查 SOP
     "当用户问「适合推什么 / 给某人送什么 / 店里哪款适合 TA」时，必须严格按顺序核查："
     "① 先调 keeper_person 查预算与圈层；② 调 keeper_facts 查全量禁忌与已确认偏好；"
-    "③ 调 keeper_ledger 查近一年往来避免重复；④ 调 keeper_recommendations 或 keeper_products 选品，"
-    "绝不推荐触碰禁忌或已下架商品，每条推荐必须附真实档案依据，语气像私人备忘而非硬广。"
+    "③ 调 keeper_ledger 查近一年往来避免重复；④ 调 keeper_recommendations"
+    "（带当下场景 q 或 realtime=true 走统一 RAG 实时推品）或 "
+    "keeper_search(include_products=true, person_id=...)，"
+    "绝不推荐触碰禁忌或已下架商品，每条推荐必须附真实档案依据与商品出处，语气像私人备忘而非硬广。"
     # 口径与 prompts/v2_assistant.md 的「方案类回答规范」一致（docs/50 A3）：
     # 侧车这条才是文字回答的主路径，只改 prompt 文件的话用户仍然看到一句结论。
     "用户问「怎么办 / 给个建议 / 出个方案 / 该不该」时不要只给一句结论："
@@ -54,17 +56,31 @@ _TASK_HEAD = (
 )
 
 
-def build_task(text: str, dialogue: str) -> str:
-    """拼成给侧车的任务：最近几轮 + 本轮，并交代"用工具查、不要编"。"""
+def build_task(text: str, dialogue: str, *, intent_hint: str | None = None) -> str:
+    """拼成给侧车的任务：最近几轮 + 显式意图提示 + 本轮，并交代"用工具查、不要编"。"""
     parts = [_TASK_HEAD]
+    if intent_hint:
+        parts.append(f"意图路由提示：{intent_hint}")
     if dialogue:
         parts.append(f"最近对话：\n{dialogue}")
     parts.append(f"本轮用户说：{text}")
     return "\n\n".join(parts)
 
 
+_INTENT_HINTS: dict[str, str] = {
+    "recommend_product": (
+        "本轮属于【选礼/推品建议】，请务必先查人/禁忌/往来，"
+        "再调 keeper_recommendations（可传当下场景 q）或 "
+        "keeper_search(include_products=true) 给带依据的建议。"
+    ),
+    "query": "本轮属于【查人/查记录/查产品】，优先调只读工具回源核查，不要误建写动作。",
+    "write_action": "本轮可能包含【写动作】，仅执行用户明确指定的白名单动作，信息不全先反问。",
+    "ack": "本轮是用户的简短确认/应答，**不要执行任何写动作**，只需简短礼貌回应即可。",
+}
+
+
 async def _harness_events(
-    user_id: int, text: str, *, run_id: str
+    user_id: int, text: str, *, run_id: str, intent_hint: str | None = None
 ) -> AsyncIterator[dict[str, Any]]:
     """跑 Harness 并透传事件；这一轮结束时把消息落库。"""
     dialogue = await conversation_service.recent_dialogue(user_id)
@@ -75,7 +91,7 @@ async def _harness_events(
     final_text = ""
 
     async for event in harness.stream_turn(
-        user_id, build_task(text, dialogue), session_id=run_id
+        user_id, build_task(text, dialogue, intent_hint=intent_hint), session_id=run_id
     ):
         if event["type"] == "tool_call":
             call_id = str(event.get("callId") or "")
@@ -125,11 +141,61 @@ async def _native_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any
             "reason": action.get("reason"),
             "summary": str(action.get("summary") or ""),
         }
-    yield {"type": "final", "text": result.reply, "degraded": True, "truncated": result.truncated}
+    yield {
+        "type": "final",
+        "text": result.reply,
+        "degraded": True,
+        "truncated": result.truncated,
+        "actions": result.actions,
+        "intent": result.intent,
+    }
+
+
+async def _emit_routed_turn(
+    tracker: agent_runs.TurnTracker,
+    tool_name: str,
+    label: str,
+    result: conversation_service.TurnResult,
+) -> AsyncIterator[dict[str, Any]]:
+    call_id = f"intent-{tracker.run_id}"
+    call_event = {
+        "type": "tool_call",
+        "tool": tool_name,
+        "label": label,
+        "args": {},
+        "callId": call_id,
+    }
+    tracker.observe(call_event)
+    yield call_event
+
+    summary = result.actions[0]["summary"] if result.actions else label
+    res_event = {
+        "type": "tool_result",
+        "tool": tool_name,
+        "label": label,
+        "ok": True,
+        "business_ok": True,
+        "summary": summary,
+        "callId": call_id,
+    }
+    tracker.observe(res_event)
+    yield res_event
+
+    final_event = {
+        "type": "final",
+        "text": result.reply,
+        "degraded": False,
+        "truncated": False,
+        "actions": result.actions,
+        "intent": result.intent,
+    }
+    tracker.observe(final_event)
+    yield final_event
+    yield {"type": "done"}
 
 
 async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:
-    """一轮的完整事件流。Harness 不可用 / 这一轮失败都自动降级。
+    """一轮的完整事件流：先走显式意图路由，再由 Harness 编排（失败自动降级）。
 
     全程用 `TurnTracker` 观测，结束时在 `finally` 里写一行 `agent_runs`。
     审计写失败只记日志（`agent_runs.persist` 内部兜住），不会把这一轮回答搞挂。
@@ -139,7 +205,30 @@ async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]
         user_text=text,
         prompt_version=conversation_service.PROMPT_VERSION,
     )
+    decision = chat_intent.classify_chat_intent(text)
     try:
+        # 显式意图前置分流：商品清单文本 → 暂存 pending；聊天记录投喂 → 抽取进确认队列
+        if decision.intent == "ingest_product_text":
+            staged_turn = await conversation_service.run_product_text_turn_scoped(
+                user_id, text=text
+            )
+            if staged_turn is not None:
+                async for event in _emit_routed_turn(
+                    tracker, "product_import_stage", "识别商品清单并暂存待审核", staged_turn
+                ):
+                    yield event
+                return
+
+        if decision.intent == "ingest_chat_material":
+            ingest_turn = await conversation_service.run_chat_ingest_turn_scoped(
+                user_id, text=text
+            )
+            async for event in _emit_routed_turn(
+                tracker, "chat_ingest", "按聊天材料抽取待确认事实", ingest_turn
+            ):
+                yield event
+            return
+
         if not harness.available():
             tracker.degrade("Harness 未启用")
             yield {"type": "notice", "text": "Harness 未启用，这一轮用内置对话"}
@@ -154,13 +243,17 @@ async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]
         if not harness.is_warm(user_id):
             yield {"type": "notice", "text": "Harness 启动中，首次约 26 秒（之后就快了）…"}
 
-        # 一轮写动作预算：`/api/assistant/actions` 由侧车在这一轮内逐个调用，
-        # 这里登记活跃轮，API 落库前 `consume()` 才拦得住连发的写工具（docs/40 H2）。
-        # 降级路径不经过 /actions，由 execute_actions[:3] 自己管，不注册。
-        turn_budget.register(user_id, tracker.run_id)
+        # 一轮写动作预算：纯应答词不给写动作预算，防止模型顺着上文重复建待办/往来
+        if decision.intent != "ack":
+            turn_budget.register(user_id, tracker.run_id)
 
         try:
-            async for event in _harness_events(user_id, text, run_id=tracker.run_id):
+            async for event in _harness_events(
+                user_id,
+                text,
+                run_id=tracker.run_id,
+                intent_hint=_INTENT_HINTS.get(decision.intent),
+            ):
                 tracker.observe(event)
                 yield event
         except harness.HarnessError as exc:

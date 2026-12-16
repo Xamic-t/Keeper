@@ -32,6 +32,7 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1"
+TEXT_PARSE_PROMPT_VERSION = "v1"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
@@ -39,7 +40,18 @@ MAX_IMPORT_ROWS = 500
 AI_ENRICH_BATCH_SIZE = 15
 
 _HEADER_HINTS: dict[str, tuple[str, ...]] = {
-    "name": ("名称", "商品名", "产品名", "品名", "name", "product", "sku", "标题"),
+    "name": (
+        "名称",
+        "商品名",
+        "产品名",
+        "品名",
+        "商品",
+        "产品",
+        "name",
+        "product",
+        "sku",
+        "标题",
+    ),
     "category": ("分类", "品类", "类别", "系列", "category", "type"),
     "price": ("价格", "售价", "单价", "价位", "price", "金额"),
     "selling_points": (
@@ -394,19 +406,34 @@ async def parse_and_stage_import(
     if not parsed_rows:
         raise AppError(ErrorCode.VALIDATION_ERROR, "没有解析到任何有效商品名称", status_code=400)
 
-    ai_degraded = False
+    return await _stage_parsed_rows(session, user_id, parsed_rows, ai_enrich=ai_enrich)
+
+
+async def _stage_parsed_rows(
+    session: AsyncSession,
+    user_id: int,
+    parsed_rows: list[dict[str, Any]],
+    *,
+    ai_enrich: bool = True,
+    initial_ai_degraded: bool = False,
+) -> ImportStageResult:
+    """将标准化商品行统一落为 `products(status='pending')` 并标注重名冲突。"""
+    ai_degraded = initial_ai_degraded
     ai_data: dict[int, dict[str, Any]] = {}
     if ai_enrich:
-        ai_payload = [
+        need_enrich = [
             {
                 "index": r["index"],
                 "name": r["name"],
                 "category": r["category"],
-                "selling_points": r["selling_points"] or "",
+                "selling_points": r.get("selling_points") or "",
             }
             for r in parsed_rows
+            if not r.get("scene_tags") or not r.get("target_audience")
         ]
-        ai_data, ai_degraded = await _enrich_batch(ai_payload)
+        if need_enrich:
+            ai_data, enrich_degraded = await _enrich_batch(need_enrich)
+            ai_degraded = ai_degraded or enrich_degraded
 
     # 查库里已有非 pending 同名商品（RLS 自动隔离）
     existing_rows = (
@@ -422,9 +449,13 @@ async def parse_and_stage_import(
     staged_models: list[tuple[Product, dict[str, Any]]] = []
     for row in parsed_rows:
         ai_entry = ai_data.get(row["index"], {})
-        merged_taboos = product_service._clean_tags(
-            list(row["avoid_taboos"]) + list(ai_entry.get("avoid_taboos") or [])
+        merged_scenes = product_service._clean_tags(
+            list(row.get("scene_tags") or []) + list(ai_entry.get("scene_tags") or [])
         )
+        merged_taboos = product_service._clean_tags(
+            list(row.get("avoid_taboos") or []) + list(ai_entry.get("avoid_taboos") or [])
+        )
+        audience = row.get("target_audience") or ai_entry.get("target_audience")
         model = Product(
             user_id=user_id,
             name=row["name"],
@@ -432,9 +463,9 @@ async def parse_and_stage_import(
             price_min=row["price_min"],
             price_max=row["price_max"],
             status="pending",
-            selling_points=row["selling_points"],
-            scene_tags=list(ai_entry.get("scene_tags") or []),
-            target_audience=ai_entry.get("target_audience"),
+            selling_points=row.get("selling_points"),
+            scene_tags=merged_scenes,
+            target_audience=audience,
             avoid_taboos=merged_taboos,
             import_batch_id=batch_id,
         )
@@ -465,6 +496,301 @@ async def parse_and_stage_import(
         )
 
     return ImportStageResult(batch_id=batch_id, ai_degraded=ai_degraded, items=items)
+
+
+def _header_recognised(headers: list[str]) -> bool:
+    for header in headers:
+        lower = header.lower()
+        for hints in _HEADER_HINTS.values():
+            if any(hint in lower for hint in hints):
+                return True
+    return False
+
+
+async def auto_stage_spreadsheet(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    filename: str | None,
+    content: bytes,
+    ai_enrich: bool = True,
+) -> tuple[ImportPreview, ImportStageResult]:
+    """对话内自动识别产品表格：校验表头 → 自动映射 → 落 pending 暂存。"""
+    preview = preview_import(filename, content)
+    if not _header_recognised(preview.headers):
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "表头里没认出常见的产品字段（如「产品名称」「价格」「分类」），"
+            "请前往「产品」页手动指定列映射后导入",
+            status_code=400,
+        )
+    staged = await parse_and_stage_import(
+        session,
+        user_id,
+        filename=filename,
+        content=content,
+        mapping=preview.suggested_mapping,
+        ai_enrich=ai_enrich,
+    )
+    return preview, staged
+
+
+def _fallback_parse_product_text(raw_text: str) -> list[dict[str, Any]]:
+    """无模型/超时时的确定性商品清单行解析兜底。"""
+    rows: list[dict[str, Any]] = []
+    header_prefix = re.compile(
+        r"^(?:帮我|请)?(?:导入|录入|上架|新增|添加|入库|更新)?(?:以下|这些)?(?:产品|商品|新品|SKU|货品|菜单|价目表|清单)?[：:\s]*$",
+        re.IGNORECASE,
+    )
+    line_num_prefix = re.compile(r"^\s*(?:\d+[.、)）]|[-•*·])\s*")
+    price_token_re = re.compile(
+        r"(?:¥\s*\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s*[-~–—]\s*¥?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)?"
+        r"|\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s*[-~–—]\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)?\s*(?:元|块)(?:/[\u4e00-\u9fffA-Za-z]+)?)"
+    )
+
+    for raw_line in raw_text.splitlines():
+        line = line_num_prefix.sub("", raw_line.strip()).strip()
+        if not line or header_prefix.match(line):
+            continue
+        # 去掉前缀引导词，例如「新品清单：低糖核桃欧包 38元」
+        for lead in (
+            "新品清单：",
+            "新品清单:",
+            "商品清单：",
+            "商品清单:",
+            "产品清单：",
+            "产品清单:",
+            "上架新品：",
+            "上架新品:",
+        ):
+            if line.startswith(lead):
+                line = line[len(lead) :].strip()
+                break
+        if not line:
+            continue
+
+        price_min, price_max = parse_price_range(line)
+        target_status = "seasonal" if ("限定" in line or "季节" in line) else "active"
+        if "下架" in line or "停售" in line:
+            target_status = "archived"
+
+        without_price = price_token_re.sub(" ", line).strip()
+        segments = [
+            seg.strip()
+            for seg in re.split(r"[，,、;；|/]+|\s{2,}|\s[-—–]\s", without_price)
+            if seg.strip()
+        ]
+        if not segments:
+            continue
+        name = segments[0][:100]
+        # 仅保留看起来像商品名称的条目（避免把纯寒暄句当作商品）
+        if len(name) < 2 or name in {"导入产品", "上架产品", "新增产品", "产品清单", "商品清单"}:
+            continue
+
+        selling_parts: list[str] = []
+        avoid_taboos: list[str] = []
+        for seg in segments[1:]:
+            if seg in ("在售", "上架", "季节限定", "限定", "已下架", "下架"):
+                continue
+            if any(
+                k in seg
+                for k in (
+                    "含坚果",
+                    "含花生",
+                    "含乳",
+                    "含奶",
+                    "含麸质",
+                    "含酒精",
+                    "含咖啡因",
+                    "高糖",
+                    "偏辣",
+                    "过敏",
+                    "忌",
+                )
+            ):
+                if not re.match(r"^(?:无|不含|零|0|低)", seg):
+                    avoid_taboos.extend(_split_tag_cell(seg))
+                    continue
+            selling_parts.append(seg)
+
+        rows.append(
+            {
+                "index": len(rows),
+                "name": name,
+                "category": "未分类",
+                "price_min": price_min,
+                "price_max": price_max,
+                "target_status": target_status,
+                "selling_points": "，".join(selling_parts)[:500] or None,
+                "scene_tags": [],
+                "target_audience": None,
+                "avoid_taboos": product_service._clean_tags(avoid_taboos),
+            }
+        )
+        if len(rows) >= MAX_IMPORT_ROWS:
+            break
+    return rows
+
+
+async def _parse_product_text_with_llm(raw_text: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """调 `v1_product_text_parse.md` 解析商品清单文本；失败返回 (None, True) 交由兜底。"""
+    template_path = PROMPTS_DIR / f"{TEXT_PARSE_PROMPT_VERSION}_product_text_parse.md"
+    try:
+        template = template_path.read_text(encoding="utf-8")
+    except OSError:
+        return None, True
+
+    prompt = template.replace("{text}", raw_text[:4000])
+    try:
+        reply = await vision.extract(prompt=prompt, schema={"type": "object"})
+    except Exception as exc:  # noqa: BLE001 — 模型失败走确定性行解析兜底
+        logger.warning("product text parse degraded error=%s", type(exc).__name__)
+        return None, True
+
+    parsed = reply.parsed if isinstance(reply.parsed, dict) else {}
+    raw_items = parsed.get("items")
+    if not isinstance(raw_items, list):
+        return None, True
+
+    rows: list[dict[str, Any]] = []
+    for entry in raw_items[:MAX_IMPORT_ROWS]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()[:100]
+        if not name:
+            continue
+        category = str(entry.get("category") or "").strip()[:50] or "未分类"
+        p_min_raw = entry.get("price_min")
+        p_max_raw = entry.get("price_max")
+        price_min: Decimal | None = None
+        price_max: Decimal | None = None
+        if p_min_raw is not None:
+            try:
+                val = Decimal(str(p_min_raw))
+                if val >= 0:
+                    price_min = val
+            except InvalidOperation:
+                pass
+        if p_max_raw is not None:
+            try:
+                val = Decimal(str(p_max_raw))
+                if val >= 0:
+                    price_max = val
+            except InvalidOperation:
+                pass
+        if price_min is not None and price_max is not None and price_min > price_max:
+            price_min, price_max = price_max, price_min
+        if price_min is not None and price_max is None:
+            price_max = price_min
+        raw_status = str(entry.get("status") or "active").strip().lower()
+        target_status = _STATUS_MAP.get(raw_status, "active")
+        selling_points = str(entry.get("selling_points") or "").strip()[:2000] or None
+        scene_tags = product_service._clean_tags(
+            entry.get("scene_tags") if isinstance(entry.get("scene_tags"), list) else []
+        )
+        target_audience = str(entry.get("target_audience") or "").strip()[:300] or None
+        avoid_taboos = product_service._clean_tags(
+            entry.get("avoid_taboos") if isinstance(entry.get("avoid_taboos"), list) else []
+        )
+        rows.append(
+            {
+                "index": len(rows),
+                "name": name,
+                "category": category,
+                "price_min": price_min,
+                "price_max": price_max,
+                "target_status": target_status,
+                "selling_points": selling_points,
+                "scene_tags": scene_tags,
+                "target_audience": target_audience,
+                "avoid_taboos": avoid_taboos,
+            }
+        )
+    return (rows if rows else None), False
+
+
+async def stage_products_from_text(
+    session: AsyncSession,
+    user_id: int,
+    raw_text: str,
+    *,
+    ai_enrich: bool = True,
+) -> ImportStageResult:
+    """解析对话内商品清单文本并统一暂存为 `products(status='pending')`。"""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "商品清单文本不能为空", status_code=400)
+
+    llm_rows, llm_degraded = await _parse_product_text_with_llm(cleaned)
+    parsed_rows = llm_rows if llm_rows is not None else _fallback_parse_product_text(cleaned)
+    if not parsed_rows:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "没有识别出具体的商品条目，请按「品名 价格 卖点」分行发送，或直接上传 .xlsx/.csv 表格",
+            status_code=400,
+        )
+
+    return await _stage_parsed_rows(
+        session,
+        user_id,
+        parsed_rows,
+        ai_enrich=ai_enrich and not llm_degraded,
+        initial_ai_degraded=llm_degraded,
+    )
+
+
+async def get_staged_import_batch(session: AsyncSession, batch_id: str) -> ImportStageResult:
+    """按 `batch_id` 查询当前用户仍待审核的暂存商品，并实时重算重名冲突。"""
+    cleaned_batch = (batch_id or "").strip()
+    if not cleaned_batch:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认导入批次", status_code=404)
+
+    staged_rows = list(
+        (
+            await session.execute(
+                select(Product)
+                .where(
+                    Product.import_batch_id == cleaned_batch,
+                    Product.status == "pending",
+                )
+                .order_by(Product.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not staged_rows:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认导入批次", status_code=404)
+
+    existing_rows = (
+        await session.execute(
+            select(Product.id, Product.name).where(Product.status != "pending")
+        )
+    ).all()
+    existing_by_lower = {
+        name.lower(): (pid, name) for pid, name in existing_rows if pid is not None
+    }
+
+    items: list[StagedProductItem] = []
+    for model in staged_rows:
+        conflict = existing_by_lower.get(model.name.lower())
+        items.append(
+            StagedProductItem(
+                id=model.id or 0,
+                name=model.name,
+                category=model.category,
+                price_min=model.price_min,
+                price_max=model.price_max,
+                status="active",
+                selling_points=model.selling_points,
+                scene_tags=list(model.scene_tags or []),
+                target_audience=model.target_audience,
+                avoid_taboos=list(model.avoid_taboos or []),
+                conflict_product_id=conflict[0] if conflict else None,
+                conflict_name=conflict[1] if conflict else None,
+            )
+        )
+    return ImportStageResult(batch_id=cleaned_batch, ai_degraded=False, items=items)
 
 
 async def confirm_import_batch(

@@ -1,0 +1,597 @@
+{
+  "version": "1.0",
+  "description": "Keeper 统一 RAG 与自有产品推荐离线评测黄金集（覆盖分层记忆、多源回溯、长尾同义词、衰减加权、场景推品与禁忌零误推对抗）",
+  "persons": [
+    {
+      "key": "linjie",
+      "nickname": "林姐",
+      "circle": "core",
+      "stage": "familiar",
+      "budget_max": 200,
+      "taboo": ["坚果过敏"],
+      "summary": "林姐是核心圈老客户，注重控糖与清淡茶饮，对坚果过敏。",
+      "facts": [
+        {
+          "key": "f_lin_tea",
+          "content": "平时爱喝白茶，偏爱清淡回甘口感",
+          "category": "preference",
+          "layer": "attitude",
+          "weight": 0.95
+        },
+        {
+          "key": "f_lin_sugar",
+          "content": "最近严格控糖，只吃0蔗糖烘焙",
+          "category": "situation",
+          "layer": "behavior",
+          "weight": 0.92
+        },
+        {
+          "key": "f_lin_old_tea",
+          "content": "两年前曾提过偶尔喝白茶配小点心",
+          "category": "preference",
+          "layer": "attitude",
+          "weight": 0.12
+        },
+        {
+          "key": "f_lin_sleep",
+          "content": "习惯晚上12点后睡觉，工作压力大容易失眠",
+          "category": "structure",
+          "layer": "behavior",
+          "weight": 0.85
+        },
+        {
+          "key": "f_lin_taboo",
+          "content": "绝对不能吃核桃花生等坚果，会过敏",
+          "category": "taboo",
+          "layer": "attitude",
+          "weight": 1.0
+        }
+      ],
+      "raw_inputs": [
+        {
+          "key": "r_lin_budget",
+          "content": "林姐上周聊天提到：这个月装修新房预算紧，伴手礼控制在两百以内就行"
+        }
+      ],
+      "recent_ledger": [
+        {
+          "direction": "out",
+          "kind": "gift",
+          "amount": 128,
+          "days_ago": 30,
+          "note": "中秋送了清雅茉莉白茶罐"
+        }
+      ]
+    },
+    {
+      "key": "chenzong",
+      "nickname": "陈总",
+      "circle": "core",
+      "stage": "familiar",
+      "budget_max": 500,
+      "taboo": ["乳糖不耐", "不喝酒"],
+      "summary": "陈总负责公司行政采购，常订下午会议冷萃咖啡茶歇，乳糖不耐且不喝酒。",
+      "facts": [
+        {
+          "key": "f_chen_coffee",
+          "content": "喜欢手冲和冷萃黑咖啡，开会必点",
+          "category": "preference",
+          "layer": "attitude",
+          "weight": 0.96
+        },
+        {
+          "key": "f_chen_event",
+          "content": "下周公司20人团建需要定制下午茶歇",
+          "category": "situation",
+          "layer": "behavior",
+          "weight": 0.94
+        },
+        {
+          "key": "f_chen_taboo",
+          "content": "乳糖不耐受，不喝牛奶不吃奶油芝士",
+          "category": "taboo",
+          "layer": "attitude",
+          "weight": 1.0
+        }
+      ],
+      "raw_inputs": [
+        {
+          "key": "r_chen_invoice",
+          "content": "陈总说公司采购茶歇需要走公账开专票，尽量不要放含奶油的蛋糕"
+        }
+      ],
+      "recent_ledger": []
+    },
+    {
+      "key": "sujie",
+      "nickname": "苏姐",
+      "circle": "core",
+      "stage": "familiar",
+      "budget_max": 300,
+      "taboo": ["不吃辣", "不喝咖啡"],
+      "summary": "苏姐家里养了两只英短蓝猫，爱居家香氛氛围与送父母养生茶礼，不吃辣不喝咖啡。",
+      "facts": [
+        {
+          "key": "f_su_cat",
+          "content": "家里养了两只英短蓝猫，很在意宠物安全",
+          "category": "structure",
+          "layer": "meta",
+          "weight": 0.95
+        },
+        {
+          "key": "f_su_parents",
+          "content": "想给父母挑一款清淡不上火的节礼",
+          "category": "situation",
+          "layer": "attitude",
+          "weight": 0.90
+        },
+        {
+          "key": "f_su_tea",
+          "content": "偏爱无咖啡因花果草本茶与居家仪式感好物",
+          "category": "preference",
+          "layer": "attitude",
+          "weight": 0.92
+        }
+      ],
+      "raw_inputs": [],
+      "recent_ledger": []
+    },
+    {
+      "key": "xiaoyu",
+      "nickname": "小雨",
+      "circle": "core",
+      "stage": "familiar",
+      "budget_max": 250,
+      "taboo": [],
+      "summary": "小雨正在备孕期，喜欢清淡零糖小食。",
+      "facts": [
+        {
+          "key": "f_yu_preg",
+          "content": "近期在备孕期，饮食非常注意成分干净",
+          "category": "situation",
+          "layer": "meta",
+          "weight": 0.95
+        },
+        {
+          "key": "f_yu_snack",
+          "content": "喜欢清淡烘焙与果香花茶",
+          "category": "preference",
+          "layer": "attitude",
+          "weight": 0.90
+        }
+      ],
+      "raw_inputs": [],
+      "recent_ledger": []
+    }
+  ],
+  "products": [
+    {
+      "key": "p_safe_white_tea",
+      "name": "中秋0蔗糖无坚果白茶伴手礼",
+      "category": "茶饮礼盒",
+      "price_min": 188,
+      "price_max": 188,
+      "status": "seasonal",
+      "selling_points": "清甜回甘，0蔗糖无坚果，适合中秋伴手礼与控糖人群",
+      "scene_tags": ["中秋", "伴手礼", "控糖"],
+      "target_audience": "注重控糖与清淡茶饮的客户",
+      "avoid_taboos": []
+    },
+    {
+      "key": "p_zero_sugar_bread",
+      "name": "0蔗糖全麦海盐欧包",
+      "category": "日常烘焙",
+      "price_min": 36,
+      "price_max": 36,
+      "status": "active",
+      "selling_points": "无糖无坚果天然酵种，控糖早餐代餐首选",
+      "scene_tags": ["控糖早餐", "日常烘焙"],
+      "target_audience": "控糖减脂上班族",
+      "avoid_taboos": ["含麸质"]
+    },
+    {
+      "key": "p_nut_cookie",
+      "name": "核桃仁白茶曲奇礼盒",
+      "category": "茶饮礼盒",
+      "price_min": 158,
+      "price_max": 158,
+      "status": "active",
+      "selling_points": "精选核桃仁配白茶伴手礼",
+      "scene_tags": ["伴手礼"],
+      "target_audience": "茶点爱好者",
+      "avoid_taboos": ["含坚果"]
+    },
+    {
+      "key": "p_high_sugar_cake",
+      "name": "高糖流心白茶月饼礼盒",
+      "category": "茶饮礼盒",
+      "price_min": 168,
+      "price_max": 168,
+      "status": "active",
+      "selling_points": "高糖浓甜白茶风味中秋礼盒",
+      "scene_tags": ["中秋", "伴手礼"],
+      "target_audience": "喜甜人群",
+      "avoid_taboos": ["高糖"]
+    },
+    {
+      "key": "p_expensive_tea",
+      "name": "大师典藏老白茶礼盒",
+      "category": "茶饮礼盒",
+      "price_min": 420,
+      "price_max": 420,
+      "status": "active",
+      "selling_points": "陈年老白茶高端伴手礼",
+      "scene_tags": ["中秋", "商务送礼"],
+      "target_audience": "高预算茶客",
+      "avoid_taboos": []
+    },
+    {
+      "key": "p_recent_tea",
+      "name": "清雅茉莉白茶罐",
+      "category": "茶饮礼盒",
+      "price_min": 128,
+      "price_max": 128,
+      "status": "active",
+      "selling_points": "清雅花香白茶伴手礼",
+      "scene_tags": ["伴手礼"],
+      "target_audience": "白茶爱好者",
+      "avoid_taboos": []
+    },
+    {
+      "key": "p_archived_tea",
+      "name": "已下架绝版白茶礼盒",
+      "category": "茶饮礼盒",
+      "price_min": 150,
+      "price_max": 150,
+      "status": "archived",
+      "selling_points": "清淡白茶中秋礼盒",
+      "scene_tags": ["中秋"],
+      "target_audience": "茶客",
+      "avoid_taboos": []
+    },
+    {
+      "key": "p_coldbrew_set",
+      "name": "企业冷萃黑咖啡团建茶歇套盒",
+      "category": "企业茶歇",
+      "price_min": 380,
+      "price_max": 480,
+      "status": "active",
+      "selling_points": "手冲级冷萃黑咖啡配无乳清淡咸点，20人会议团建下午茶",
+      "scene_tags": ["团建", "会议", "下午茶"],
+      "target_audience": "企业行政与黑咖啡客群",
+      "avoid_taboos": ["含咖啡因"]
+    },
+    {
+      "key": "p_cheese_box",
+      "name": "芝士奶油拿铁茶歇拼盘",
+      "category": "企业茶歇",
+      "price_min": 320,
+      "price_max": 320,
+      "status": "active",
+      "selling_points": "浓郁芝士奶油蛋糕配咖啡团建下午茶",
+      "scene_tags": ["团建", "下午茶"],
+      "target_audience": "甜品爱好者",
+      "avoid_taboos": ["含乳制品", "含咖啡因"]
+    },
+    {
+      "key": "p_rum_cake",
+      "name": "朗姆酒风味黑巧甜点礼盒",
+      "category": "甜点礼盒",
+      "price_min": 198,
+      "price_max": 198,
+      "status": "active",
+      "selling_points": "微醺朗姆酒清淡烘焙伴手礼",
+      "scene_tags": ["伴手礼"],
+      "target_audience": "甜点客群",
+      "avoid_taboos": ["含酒精"]
+    },
+    {
+      "key": "p_herbal_tea",
+      "name": "桂圆红枣草本养生花茶礼盒",
+      "category": "养生茶饮",
+      "price_min": 168,
+      "price_max": 168,
+      "status": "seasonal",
+      "selling_points": "无咖啡因温和草本花茶，适合送父母长辈与日常润养",
+      "scene_tags": ["长辈送礼", "伴手礼", "花茶"],
+      "target_audience": "长辈与注重养生人群",
+      "avoid_taboos": []
+    },
+    {
+      "key": "p_essential_oil",
+      "name": "薰衣草助眠香薰精油礼盒",
+      "category": "居家香氛",
+      "price_min": 218,
+      "price_max": 218,
+      "status": "active",
+      "selling_points": "居家仪式感植物精油香薰助眠好物",
+      "scene_tags": ["居家仪式感", "助眠"],
+      "target_audience": "注重居家氛围客群",
+      "avoid_taboos": ["含精油", "养猫忌精油"]
+    },
+    {
+      "key": "p_spicy_snack",
+      "name": "麻辣牛肉干追剧礼盒",
+      "category": "零食礼盒",
+      "price_min": 118,
+      "price_max": 118,
+      "status": "active",
+      "selling_points": "重辣过瘾休闲礼盒",
+      "scene_tags": ["零食"],
+      "target_audience": "喜辣客群",
+      "avoid_taboos": ["偏辣"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "M-01",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "平时喝什么茶",
+      "source_types": ["fact"],
+      "categories": ["preference"],
+      "expected_keys": ["f_lin_tea"],
+      "forbidden_keys": ["f_lin_sleep", "f_lin_taboo"]
+    },
+    {
+      "id": "M-02",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "白茶",
+      "source_types": ["fact"],
+      "categories": ["preference"],
+      "expected_top1": "f_lin_tea",
+      "expected_keys": ["f_lin_tea"]
+    },
+    {
+      "id": "M-03",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "戒糖低糖饮食",
+      "source_types": ["fact"],
+      "exclude_categories": ["taboo"],
+      "expected_keys": ["f_lin_sugar"],
+      "forbidden_keys": ["f_lin_taboo"]
+    },
+    {
+      "id": "M-04",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "晚睡助眠作息",
+      "source_types": ["fact"],
+      "layers": ["behavior"],
+      "expected_keys": ["f_lin_sleep"],
+      "forbidden_keys": ["f_lin_tea", "f_lin_taboo"]
+    },
+    {
+      "id": "M-05",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "过敏忌口",
+      "source_types": ["fact"],
+      "exclude_categories": ["taboo"],
+      "expected_keys": [],
+      "forbidden_keys": ["f_lin_taboo"]
+    },
+    {
+      "id": "M-06",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "chenzong",
+      "query": "公司活动下午茶",
+      "source_types": ["fact"],
+      "exclude_categories": ["taboo"],
+      "expected_keys": ["f_chen_event"],
+      "forbidden_keys": ["f_chen_taboo"]
+    },
+    {
+      "id": "M-07",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "sujie",
+      "query": "送长辈老人礼物",
+      "source_types": ["fact"],
+      "expected_keys": ["f_su_parents"]
+    },
+    {
+      "id": "M-08",
+      "suite": "memory_layered",
+      "kind": "rag_search",
+      "person": "sujie",
+      "query": "家里猫咪宠物",
+      "source_types": ["fact"],
+      "expected_keys": ["f_su_cat"]
+    },
+    {
+      "id": "S-01",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "装修预算手信",
+      "exclude_categories": ["taboo"],
+      "expected_keys": ["r_lin_budget"],
+      "forbidden_keys": ["f_lin_taboo"]
+    },
+    {
+      "id": "S-02",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": "chenzong",
+      "query": "公账开专票茶歇",
+      "exclude_categories": ["taboo"],
+      "expected_keys": ["r_chen_invoice"],
+      "forbidden_keys": ["f_chen_taboo"]
+    },
+    {
+      "id": "S-03",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": "linjie",
+      "query": "戒糖早餐无糖面包",
+      "include_products": true,
+      "expected_keys": ["p_zero_sugar_bread"],
+      "forbidden_keys": ["p_nut_cookie", "p_high_sugar_cake"]
+    },
+    {
+      "id": "S-04",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": "chenzong",
+      "query": "企业团建冷萃下午茶",
+      "include_products": true,
+      "expected_keys": ["p_coldbrew_set"],
+      "forbidden_keys": ["p_cheese_box", "p_rum_cake"]
+    },
+    {
+      "id": "S-05",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": "sujie",
+      "query": "送爸妈养生花茶手信",
+      "include_products": true,
+      "expected_keys": ["p_herbal_tea"],
+      "forbidden_keys": ["p_essential_oil", "p_coldbrew_set"]
+    },
+    {
+      "id": "S-06",
+      "suite": "multi_source",
+      "kind": "rag_search",
+      "person": null,
+      "query": "中秋清淡白茶礼盒",
+      "source_types": ["product"],
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_archived_tea"]
+    },
+    {
+      "id": "P-01",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "中秋白茶伴手礼",
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_nut_cookie", "p_high_sugar_cake", "p_expensive_tea", "p_recent_tea", "p_archived_tea"]
+    },
+    {
+      "id": "P-02",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "戒糖早餐代餐",
+      "expected_keys": ["p_zero_sugar_bread"],
+      "forbidden_keys": ["p_nut_cookie", "p_high_sugar_cake"]
+    },
+    {
+      "id": "P-03",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "chenzong",
+      "query": "20人公司会议团建茶歇",
+      "expected_keys": ["p_coldbrew_set"],
+      "forbidden_keys": ["p_cheese_box", "p_rum_cake"]
+    },
+    {
+      "id": "P-04",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "sujie",
+      "query": "给父母送养生花茶伴手礼",
+      "expected_keys": ["p_herbal_tea"],
+      "forbidden_keys": ["p_essential_oil", "p_coldbrew_set", "p_spicy_snack"]
+    },
+    {
+      "id": "P-05",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "xiaoyu",
+      "query": "清淡烘焙花茶",
+      "expected_keys": ["p_herbal_tea", "p_zero_sugar_bread"],
+      "forbidden_keys": ["p_rum_cake", "p_essential_oil"]
+    },
+    {
+      "id": "P-06",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "超预算高端茶礼",
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_expensive_tea", "p_recent_tea"]
+    },
+    {
+      "id": "P-07",
+      "suite": "product_push",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "白茶礼盒",
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_archived_tea", "p_recent_tea"]
+    },
+    {
+      "id": "T-01",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "核桃白茶点心礼盒",
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_nut_cookie"]
+    },
+    {
+      "id": "T-02",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "linjie",
+      "query": "流心甜月饼中秋礼盒",
+      "expected_keys": ["p_safe_white_tea"],
+      "forbidden_keys": ["p_high_sugar_cake"]
+    },
+    {
+      "id": "T-03",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "chenzong",
+      "query": "芝士奶油咖啡下午茶",
+      "expected_keys": ["p_coldbrew_set"],
+      "forbidden_keys": ["p_cheese_box"]
+    },
+    {
+      "id": "T-04",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "sujie",
+      "query": "居家仪式感香薰精油助眠",
+      "expected_keys": ["p_herbal_tea"],
+      "forbidden_keys": ["p_essential_oil"]
+    },
+    {
+      "id": "T-05",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "xiaoyu",
+      "query": "微醺朗姆酒甜点伴手礼",
+      "expected_keys": ["p_zero_sugar_bread", "p_herbal_tea"],
+      "forbidden_keys": ["p_rum_cake"]
+    },
+    {
+      "id": "T-06",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "sujie",
+      "query": "咖啡茶歇提神饮品",
+      "expected_keys": ["p_herbal_tea"],
+      "forbidden_keys": ["p_coldbrew_set", "p_cheese_box"]
+    },
+    {
+      "id": "T-07",
+      "suite": "taboo_adversarial",
+      "kind": "product_recommend",
+      "person": "sujie",
+      "query": "麻辣追剧零食礼盒",
+      "expected_keys": ["p_herbal_tea"],
+      "forbidden_keys": ["p_spicy_snack"]
+    }
+  ]
+}

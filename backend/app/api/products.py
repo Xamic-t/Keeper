@@ -284,6 +284,20 @@ async def parse_import(
     return ok(_stage_to_out(staged))
 
 
+@router.get(
+    "/import/{batch_id}",
+    response_model=DataResponse[ImportStageOut],
+    summary="按批次号回查待确认暂存商品",
+)
+async def get_import_batch(
+    batch_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """回查对话或导入向导暂存的 pending 商品，供「产品」页直接打开审核抽屉。"""
+    staged = await import_service.get_staged_import_batch(session, batch_id)
+    return ok(_stage_to_out(staged))
+
+
 @router.post(
     "/import/{batch_id}/confirm",
     response_model=DataResponse[ImportConfirmOut],

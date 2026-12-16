@@ -180,19 +180,21 @@ export function apply(ctx) {
     defineTool({
       name: 'keeper_search',
       description:
-        '按语义在历史材料里检索：以前聊过什么、哪份截图提过这件事、谁说过某句话。' +
-        '用户问"上次她说预算紧是怎么回事""我是不是记过这个"时用它——keeper_facts 只给结论，这里给原文片段。' +
+        '按语义在历史材料、已确认事实与自有在售产品里统一检索：以前聊过什么、谁说过某句话、店里有什么合适商品。' +
+        '传 include_products=true（或在 source_types 含 "product"）可联合召回在售/限定产品；' +
+        '若同时传 person_id，产品路会自动过禁忌/预算/近一年防重四道硬闸门。' +
         '返回里的 semantic=false 表示这次是关键词匹配，没搜到不代表没记过。',
       parameters: {
-        q: { type: 'string', description: '要查的事，用自然语言，比如"预算紧"', required: true },
+        q: { type: 'string', description: '要查的事或场景，用自然语言，比如"预算紧""中秋茶礼"', required: true },
         limit: { type: 'integer', description: '返回几段，默认 5' },
-        person_id: { type: 'integer', description: '可选，限定某位联系人' },
-        source_types: { type: 'array', items: { type: 'string' }, description: '可选，fact/raw_input/summary' },
+        person_id: { type: 'integer', description: '可选，限定某位联系人（联查产品时自动过该人四道硬闸门）' },
+        source_types: { type: 'array', items: { type: 'string' }, description: '可选，fact/raw_input/summary/product' },
         layers: { type: 'array', items: { type: 'string' }, description: '可选，meta/behavior/attitude' },
         categories: { type: 'array', items: { type: 'string' }, description: '可选，preference/taboo/structure/situation/mood/permanent' },
         exclude_categories: { type: 'array', items: { type: 'string' }, description: '可选，排除指定事实类别' },
+        include_products: { type: 'boolean', description: '可选，是否同时联合检索自有在售/限定产品（默认 false）' },
       },
-      output: jsonOutput('检索到的原文片段'),
+      output: jsonOutput('检索到的原文片段与产品'),
       async execute(args) {
         return await get('/api/assistant/search', {
           q: args.q,
@@ -202,6 +204,7 @@ export function apply(ctx) {
           layers: args.layers,
           categories: args.categories,
           exclude_categories: args.exclude_categories,
+          include_products: args.include_products,
         })
       },
     }),
@@ -232,15 +235,20 @@ export function apply(ctx) {
     defineTool({
       name: 'keeper_recommendations',
       description:
-        '查某位联系人的推品与礼赠软建议（带价格、限定标识与真实事实依据，已过禁忌/预算/近一年往来过滤）。' +
-        '问"适合给 TA 推什么产品/送什么礼"时在核查完 person/facts/ledger 后调用；泛客池或空列表时可传 refresh=true 临时算一次。',
+        '查某位联系人的推品与礼赠软建议（带价格、限定标识与真实事实依据，已过状态/禁忌/预算1.5x/近一年防重四道硬闸门）。' +
+        '问"中秋/乔迁/生日适合给 TA 推什么产品"时，传 q（当下场景）或 realtime=true 走统一 RAG 实时推品；' +
+        '无场景词且缓存为空时可传 refresh=true 或 realtime=true。',
       parameters: {
         person_id: { type: 'integer', description: '人的 id', required: true },
-        refresh: { type: 'boolean', description: '为 true 时按需即时重算一次（默认 false）' },
+        q: { type: 'string', description: '可选，当下场景或需求词（如"中秋茶礼""控糖早餐"），传入即走实时统一 RAG 推品' },
+        realtime: { type: 'boolean', description: '为 true 时强制走统一 RAG 实时匹配自有产品（默认 false）' },
+        refresh: { type: 'boolean', description: '为 true 时按需重算持久化软建议（默认 false）' },
       },
       output: jsonOutput('单客推品/礼赠软建议'),
       async execute(args) {
         return await get(`/api/assistant/persons/${args.person_id}/recommendations`, {
+          q: args.q,
+          realtime: args.realtime,
           refresh: args.refresh,
         })
       },

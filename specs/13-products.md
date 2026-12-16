@@ -28,8 +28,11 @@
 | `product.delete_product` | 删除单品（越权/不存在 404） | `DELETE /api/products/{product_id}` |
 | `product_import.build_template_xlsx` | 生成 3 行示例标准 `.xlsx` 模板 | `GET /api/products/import/template` |
 | `product_import.preview_import` | 校验并读取 `.xlsx`/`.csv` 表头、前 5 行样本与列映射建议 | `POST /api/products/import/preview` |
-| `product_import.parse_and_stage_import` | 解析全表、标注重名冲突、可选 AI 补全并落 `pending` 暂存 | `POST /api/products/import/parse` |
+| `product_import.parse_and_stage_import` | 解析全表、标注重名冲突、可选 AI 补全并落 `pending` 暂存 | `POST /api/products/import/parse`、`conversation` |
+| `product_import.get_staged_import_batch` | 按 `batch_id` 读取当前用户待审核暂存批次并重算重名冲突 | `GET /api/products/import/{batch_id}` |
+| `product_import.stage_products_from_text` | 解析对话中发送的商品清单文本（LLM 抽取 + 正则行降级）并落 `pending` 暂存 | `conversation`、`assistant_stream` |
 | `product_import.confirm_import_batch` | 人工审核确认：支持逐条微调、重名覆盖或跳过、转正并批量向量化 | `POST /api/products/import/{batch_id}/confirm` |
+| `chat_intent.classify_chat_intent` | 显式识别对话输入意图（聊天投喂 / 产品表格 / 商品清单文本 / 查人查品 / 选礼推品 / 写动作 / 纯应答） | `conversation`、`assistant_stream` |
 
 ---
 
@@ -90,3 +93,34 @@
 4) **OUTPUT** —— `{created, updated, skipped}`。
 5) **HAPPY** —— 按 `import_batch_id` 查 `pending` 行 → 逐条应用微调字段 → `confirm` 转正为 `active`/`seasonal`、`overwrite` 覆盖原商品并删 pending 行、`skip` 删 pending 行 → 批量补齐向量 → commit。
 6) **EDGE** —— 批次不存在或非当前用户 → 404；未列入 decisions 的同批次残余 pending 行一并清理，不留脏数据。
+
+#### `product_import.get_staged_import_batch(session, batch_id: str) -> ImportStageResult`
+1) **WHAT** —— 按 `batch_id` 查询当前用户仍处于 `status='pending'` 的暂存商品批次，并实时计算与在售/下架商品的重名冲突。
+2) **WHO** —— `GET /api/products/import/{batch_id}`（供前端从对话待审核卡片一键跳转 `/products?review_batch=<batch_id>` 打开第 3 步审核抽屉）。
+3) **INPUT** —— `session`（带 RLS）、`batch_id`（长度 1..64）。
+4) **OUTPUT** —— `ImportStageResult(batch_id, ai_degraded=False, items[])`（每条含 `conflict_product_id` / `conflict_name`）。
+5) **HAPPY** —— 按 `import_batch_id == batch_id AND status == 'pending'` 升序查行 → 查当前用户所有非 pending 商品名映射 → 组装 `StagedProductItem` 列表返回。
+6) **EDGE** —— 批次不存在、已确认完毕或属于其他用户（RLS 隔离）一律返回 404 `NOT_FOUND`。
+
+#### `product_import.stage_products_from_text(session, user_id: int, text: str, *, ai_enrich: bool = True) -> ImportStageResult`
+1) **WHAT** —— 从用户在对话中发送的商品清单文本抽取商品条目（优先 `v1_product_text_parse.md`，无 Key/超时自动降级正则行解析），可选补全标签并统一暂存为 `products(status='pending')`。
+2) **WHO** —— `services/conversation.py`、`services/assistant_stream.py`（当 `chat_intent` 判为 `ingest_product_text` 时调用）。
+3) **INPUT** —— `session`、`user_id`、用户原始文本、`ai_enrich`。
+4) **OUTPUT** —— `ImportStageResult(batch_id, ai_degraded, items[])`。
+5) **HAPPY** —— 调 `v1_product_text_parse.md` 解析商品名称/分类/价格/状态/卖点/禁忌；失败时走正则行解析兜底 → 若需补全且缺失标签则复用 `_enrich_batch` → 查库重名冲突 → 全部落 `status='pending', import_batch_id=batch_id` → commit。
+6) **EDGE** —— 无法解析出任何有效商品名称时抛 400 `VALIDATION_ERROR`（上层回退或温和提示用户检查格式）；绝不直接落 `active` 跳过人工禁忌核对。
+
+#### `chat_intent.classify_chat_intent(text: str, *, filename: str | None = None, content_type: str | None = None) -> ChatIntentDecision`
+1) **WHAT** —— 对对话入口的文本和可选附件执行确定性显式意图识别，稳定区分四类核心场景及纯应答词。
+2) **WHO** —— `services/conversation.py`、`services/assistant_stream.py`。
+3) **INPUT** —— `text`（用户话术）、可选 `filename` 与 `content_type`。
+4) **OUTPUT** —— `ChatIntentDecision(intent, sub_intent, reason)`：`intent` 取值 `ingest_product_file` / `ingest_product_text` / `ingest_chat_material` / `recommend_product` / `query` / `write_action` / `ack`。
+5) **HAPPY** ——
+   - 附件为 `.xlsx`/`.csv` 或表格 MIME → `ingest_product_file`；
+   - 附件为图片 → `ingest_chat_material`；
+   - 纯应答词（`_ACK_WORDS`）→ `ack`；
+   - 显式导入/上架新品指令或具备多行「品名+价格/卖点」清单结构且不含客户问询/记账词 → `ingest_product_text`；
+   - 含明确聊天记录格式（多行「人名/时间戳：内容」或显式「归档/投喂这段聊天」）→ `ingest_chat_material`；
+   - 含选礼/推品/送什么/推荐产品词 → `recommend_product`；
+   - 含建待办/建事件/记事实/记往来动作词 → `write_action`；其余归 `query`。
+6) **EDGE** —— 陈述客户偏好（如「王姐喜欢无糖核桃欧包」）或记一笔买单往来（如「王姐今天买欧包转了 38 元」）绝不误判为 `ingest_product_text`。

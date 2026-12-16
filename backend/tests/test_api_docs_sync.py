@@ -18,7 +18,12 @@ from scripts.check_api_docs import (
     param_names,
 )
 
-DOCS = pathlib.Path(__file__).resolve().parents[2] / "docs" / "07-后端设计.md"
+DOCS = (
+    pathlib.Path(__file__).resolve().parents[2]
+    / "docs"
+    / "技术架构"
+    / "后端接口设计.md"
+)
 
 
 def test_normalize_collapses_param_names() -> None:
