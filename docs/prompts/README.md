@@ -9,11 +9,11 @@
 
 | prompt | 文件 | 版本常量在哪 | 用途 |
 |---|---|---|---|
-| 抽取 | `v6_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 脱水抽取（剥离日常买卖碎话、小额碎账分层）+ 事实/事件/往来/对话片段 + 归属 + 新人角色（`v5_extract.md` 保留回滚） |
+| 抽取 | `v7_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 脱水抽取 + 多图同批上下文串联 + 报价与个人偏好分离 + 短词 `tag_hint` + 禁止企业产出 `attitude`（`v6_extract.md` / `v5_extract.md` 保留回滚） |
 | 助理（内置 / 降级） | `v3_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作 + 注入过四道闸门的自有推品依据（`v2_assistant.md` 保留回滚） |
 | 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
 | 提醒 | `v3_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 双轨建议文案 + 核心圈高匹配自有产品软建议切入点（区块 A 偏好/推品 vs 区块 B 行为/禁忌；`v2_reminder.md` 保留回滚，Batch M4） |
-| 综述 | `v1_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写 |
+| 综述 | `v2_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写（纳入人工标签、启用自定义字段、累计往来与近期事件；`v1_summary.md` 保留回滚） |
 | 偏好推断 | `v2_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 「以人找货」自有产品优先 + 公共礼赠回落软建议精排（仅落 `inferred_preferences`；`v1_infer_preference.md` 保留回滚，Batch M4） |
 | 产品补全 | `v1_product_enrich.md` | `services/product_import.py::PROMPT_VERSION` | Excel 批量导入时为待确认商品补全 `scene_tags` / `target_audience` / `avoid_taboos`（失败降级不阻断导入，Batch M3） |
 | 对话商品清单抽取 | `v1_product_text_parse.md` | `services/product_import.py::TEXT_PARSE_PROMPT_VERSION` | 对话内发送商品清单文本时抽取标准化商品行（只落 `pending` 待审核；模型不可用自动降级正则行解析） |
@@ -32,7 +32,8 @@
   - v2 → v3：`detected_name`（未命中就建 pending 人，D-11）+ `layer`（三层数据，D-28）
   - v3 → v4：把价格、身体、称呼、情绪四类难判的事实写成判定表（A-1 复测 75.9% → 96.6%）
   - v4 → v5：`detected_role`（哥姐 / 客户，默认客户），只在**新建 pending 人**时使用
-  - v5 → **v6**（Batch M2）：二级语义脱水——混合对话剥离纯日常买卖水话，仅抽跨天记忆价值的偏好、禁忌、生活事件、大单意向与关键日期；金额往来按「欠款账期 / 赠礼 / 大额（默认 ≥200 元）」分层，跳过零散小额碎账；`v5_extract.md` 原封不动保留回滚
+  - v5 → v6（Batch M2）：二级语义脱水——混合对话剥离纯日常买卖水话，仅抽跨天记忆价值的偏好、禁忌、生活事件、大单意向与关键日期；金额往来按「欠款账期 / 赠礼 / 大额（默认 ≥200 元）」分层，跳过零散小额碎账；`v5_extract.md` 原封不动保留回滚
+  - v6 → **v7**（v1.2）：① 支持 `{prior_context}` 多图同批上下文串联；② 将报价/单价记录归类到 `situation`/`structure`，禁止混入 `preference` 污染选礼聚类；③ 为 `structure`/`preference` 增加可选短词 `tag_hint`（≤8 字）；④ 强约束企业档案（`subject_type='company'`）不产出 `attitude` 层事实；`v6_extract.md` 原封不动保留回滚
 - **改动注意**：
   - 「没有 evidence 就丢」是红线，字段表里每一条都要写清取值规则，否则模型给 null 且不报错
   - 改了字段名要同步 `services/extract.py::parse_result`，非法值必须落 None 而不是崩

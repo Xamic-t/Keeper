@@ -482,3 +482,30 @@ async def run_extraction(
     await extract.extract_from_raw_input(
         raw_input_id, user_id, forced_person_id, skip_denoise=skip_denoise
     )
+
+
+async def run_extraction_batch(
+    raw_input_ids: list[int],
+    user_id: int,
+    forced_person_id: int | None = None,
+) -> None:
+    """多图同批顺序串联抽取（v1.2）：将上一张识别出的归属与末尾 3 句传给下一张。"""
+    prior: extract.PriorContext | None = None
+    for raw_input_id in raw_input_ids:
+        res = await extract.extract_from_raw_input(
+            raw_input_id,
+            user_id,
+            forced_person_id,
+            prior_context=prior,
+        )
+        if res.is_chat and (res.person_id is not None or res.detected_name or res.segments):
+            prior = extract.PriorContext(
+                person_id=res.person_id if res.person_id is not None else (
+                    prior.person_id if prior else None
+                ),
+                detected_name=res.detected_name or (prior.detected_name if prior else None),
+                last_segments=[
+                    {"speaker": seg.speaker, "content": seg.content}
+                    for seg in res.segments[-3:]
+                ],
+            )

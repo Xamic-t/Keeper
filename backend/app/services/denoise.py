@@ -330,11 +330,91 @@ async def filter_duplicate_facts(
         return suppressed
 
     cand_vecs = vectors[: len(surviving_texts)]
-    accepted_vecs: list[list[float]] = list(vectors[len(surviving_texts) :])
-    for idx, vec in zip(surviving_indices, cand_vecs, strict=True):
-        if any(cosine_similarity(vec, ref) >= SEMANTIC_DUP_THRESHOLD for ref in accepted_vecs):
+    accepted_pairs: list[tuple[str, list[float]]] = list(
+        zip(existing_clean, vectors[len(surviving_texts) :], strict=True)
+    )
+    for idx, text, vec in zip(surviving_indices, surviving_texts, cand_vecs, strict=True):
+        cand_vals = _extract_value_tokens(text)
+        is_sem_dup = False
+        for ref_text, ref_vec in accepted_pairs:
+            if cosine_similarity(vec, ref_vec) >= SEMANTIC_DUP_THRESHOLD:
+                # 若两条语义极近但关键数值/年级不同（如预算 5000→8000、高二→高三），
+                # 属于状态更新冲突而非重复，放行给冲突提示处理，不静默吞掉。
+                ref_vals = _extract_value_tokens(ref_text)
+                if cand_vals and ref_vals and cand_vals != ref_vals:
+                    continue
+                is_sem_dup = True
+                break
+        if is_sem_dup:
             suppressed[idx] = True
         else:
-            accepted_vecs.append(vec)
+            accepted_pairs.append((text, vec))
 
     return suppressed
+
+
+_VALUE_TOKEN_RE = re.compile(
+    r"\d+(?:\.\d+)?|[小初高大研][一二三四五六]|(?:[一二三四五六七八九十百千万]+)年级"
+)
+
+
+def _extract_value_tokens(text: str) -> tuple[str, ...]:
+    """提取数值与年级等关键变更词元，避免语义查重误杀数值/年级更新。"""
+    return tuple(_VALUE_TOKEN_RE.findall(text or ""))
+
+
+_CONFLICT_CATEGORIES: frozenset[str] = frozenset(
+    {"permanent", "structure", "preference", "situation", "taboo"}
+)
+
+
+def _char_bigrams(norm: str) -> set[str]:
+    if len(norm) < 2:
+        return {norm} if norm else set()
+    return {norm[i : i + 2] for i in range(len(norm) - 1)}
+
+
+def _common_prefix_len(a: str, b: str) -> int:
+    limit = min(len(a), len(b))
+    idx = 0
+    while idx < limit and a[idx] == b[idx]:
+        idx += 1
+    return idx
+
+
+def find_conflicting_fact(
+    candidate_content: str,
+    candidate_category: str,
+    existing_confirmed: Sequence[tuple[int, str, str]],
+) -> int | None:
+    """检测新事实是否可能是同人同类别旧已确认事实的状态更新（如「高二」→「高三」）。
+
+    规则（离线确定性，不额外调模型）：
+      - 仅对比同 category 且在可更新类目内（permanent/structure/preference/situation/taboo）
+      - 文本完全相同不是冲突（应由查重压制），跳过
+      - 若共享前缀 >= 3 字且文本不同，或字符二元文法 Jaccard >= 0.45，视为潜在旧记录更新
+    """
+    if candidate_category not in _CONFLICT_CATEGORIES:
+        return None
+    cand_norm = normalize_fact_text(candidate_content)
+    if len(cand_norm) < 3:
+        return None
+    cand_bi = _char_bigrams(cand_norm)
+
+    best_id: int | None = None
+    best_score = 0.0
+    for fact_id, category, content in existing_confirmed:
+        if category != candidate_category:
+            continue
+        ref_norm = normalize_fact_text(content)
+        if not ref_norm or ref_norm == cand_norm:
+            continue
+        prefix_len = _common_prefix_len(cand_norm, ref_norm)
+        ref_bi = _char_bigrams(ref_norm)
+        union = len(cand_bi | ref_bi)
+        jaccard = (len(cand_bi & ref_bi) / union) if union else 0.0
+        score = max(jaccard, 0.55 if prefix_len >= 3 else 0.0)
+        if score >= 0.45 and score > best_score:
+            best_score = score
+            best_id = fact_id
+    return best_id

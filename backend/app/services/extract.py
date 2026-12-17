@@ -40,7 +40,7 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v6"
+PROMPT_VERSION = "v7"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -62,6 +62,15 @@ MAX_SEGMENTS = 60
 
 
 @dataclass(slots=True)
+class PriorContext:
+    """同批多图串联时，上一张截图传递给下一张的上下文（仅辅助判断延续，不强制覆盖）。"""
+
+    person_id: int | None = None
+    detected_name: str | None = None
+    last_segments: list[dict[str, str]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class FactDraft:
     content: str
     category: str
@@ -70,6 +79,8 @@ class FactDraft:
     half_life_days: int | None
     # D-28：三层数据；模型没给就留 null（确认页可以补）
     layer: str | None = None
+    # v7：仅 structure/preference 可选短词标签提示（≤8 字）
+    tag_hint: str | None = None
 
 
 @dataclass(slots=True)
@@ -117,8 +128,13 @@ class ExtractionResult:
     ledgers: list[LedgerDraft] = field(default_factory=list)
 
 
-def build_prompt(candidates: list[dict[str, Any]], kind: str) -> str:
-    """把候选人和材料类型塞进模板。模板缺失是部署错误，直接 500。"""
+def build_prompt(
+    candidates: list[dict[str, Any]],
+    kind: str,
+    *,
+    prior_context: PriorContext | None = None,
+) -> str:
+    """把候选人、可选同批前图上下文和材料类型塞进模板。模板缺失是部署错误，直接 500。"""
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_extract.md"
     try:
         template = template_path.read_text(encoding="utf-8")
@@ -129,8 +145,27 @@ def build_prompt(candidates: list[dict[str, Any]], kind: str) -> str:
         ) from exc
 
     candidates_json = json.dumps(candidates, ensure_ascii=False, indent=2)
+    prior_block = ""
+    if prior_context and (
+        prior_context.person_id is not None
+        or prior_context.detected_name
+        or prior_context.last_segments
+    ):
+        prior_payload = {
+            "person_id": prior_context.person_id,
+            "detected_name": prior_context.detected_name,
+            "last_segments": prior_context.last_segments[-3:],
+        }
+        prior_block = (
+            "## 上一张同批截图的上下文（仅用于判断是否为同一对话翻页延续，"
+            "不确定的话 person_id 仍填 null）\n\n"
+            f"```json\n{json.dumps(prior_payload, ensure_ascii=False, indent=2)}\n```\n"
+        )
     extra = "候选列表为空——这是第一个联系人，person_id 请返回 null。" if not candidates else ""
-    return template.replace("{candidates}", candidates_json) + f"\n\n材料类型：{kind}。{extra}\n"
+    rendered = template.replace("{candidates}", candidates_json).replace(
+        "{prior_context}", prior_block
+    )
+    return rendered + f"\n\n材料类型：{kind}。{extra}\n"
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
@@ -227,6 +262,12 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
         layer = str(item.get("layer") or "").strip() or None
         if layer not in FACT_LAYERS:
             layer = None
+        raw_hint = item.get("tag_hint")
+        tag_hint: str | None = None
+        if category in {"structure", "preference"} and isinstance(raw_hint, str):
+            cleaned_hint = raw_hint.strip()
+            if 1 <= len(cleaned_hint) <= 12:
+                tag_hint = cleaned_hint[:12]
         result.facts.append(
             FactDraft(
                 content=content,
@@ -235,6 +276,7 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
                 evidence=evidence,
                 half_life_days=half_life,
                 layer=layer,
+                tag_hint=tag_hint,
             )
         )
 
@@ -293,7 +335,7 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
 async def _candidates(session: AsyncSession) -> list[dict[str, Any]]:
     """最近活跃的 20 个人（核心圈优先，Batch M1）。名单进 prompt，用来判归属。"""
     stmt = (
-        select(Person.id, Person.nickname, Person.aliases)
+        select(Person.id, Person.nickname, Person.aliases, Person.subject_type)
         .join(Relationship, Relationship.person_id == Person.id)
         .where(Person.status == "confirmed")
         .order_by(
@@ -304,7 +346,15 @@ async def _candidates(session: AsyncSession) -> list[dict[str, Any]]:
         .limit(20)
     )
     rows = (await session.execute(stmt)).all()
-    return [{"id": row[0], "nickname": row[1], "aliases": row[2] or []} for row in rows]
+    return [
+        {
+            "id": row[0],
+            "nickname": row[1],
+            "aliases": row[2] or [],
+            "subject_type": row[3] or "person",
+        }
+        for row in rows
+    ]
 
 
 async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
@@ -434,20 +484,25 @@ async def persist_candidates(
             update(RawInput).where(RawInput.id == raw_input_id).values(person_id=person_id)
         )
 
-    # D-34 B + Batch M2：落库按规范化文本 + 向量余弦(>=0.88) 同义防重压制，
-    # 仅与 pending / confirmed 去重；rejected 允许后续新材料再次提取。
-    existing_contents = list(
-        (
-            await session.execute(
-                select(Fact.content).where(
-                    Fact.person_id == person_id,
-                    Fact.status.in_(("pending", "confirmed")),
-                )
+    person = await session.get(Person, person_id)
+    is_company = person is not None and person.subject_type == "company"
+
+    # D-34 B + Batch M2 + v1.2：落库按规范化文本 + 向量余弦(>=0.88) 同义防重压制，
+    # 同时对比同人同类别已有 confirmed 事实，标出潜在状态更新 conflicts_with_fact_id。
+    existing_fact_rows = (
+        await session.execute(
+            select(Fact.id, Fact.status, Fact.category, Fact.content).where(
+                Fact.person_id == person_id,
+                Fact.status.in_(("pending", "confirmed")),
             )
         )
-        .scalars()
-        .all()
-    )
+    ).all()
+    existing_contents = [row[3] for row in existing_fact_rows]
+    existing_confirmed = [
+        (int(row[0]), str(row[2]), str(row[3]))
+        for row in existing_fact_rows
+        if row[0] is not None and row[1] == "confirmed"
+    ]
     suppressed = await denoise.filter_duplicate_facts(
         [fact.content for fact in result.facts], existing_contents
     )
@@ -456,6 +511,11 @@ async def persist_candidates(
         normalized_content = fact.content.strip()
         if not normalized_content or is_dup:
             continue
+        # v7 硬约束：企业档案不产出 attitude 层事实
+        resolved_layer = "behavior" if (is_company and fact.layer == "attitude") else fact.layer
+        conflict_id = denoise.find_conflicting_fact(
+            normalized_content, fact.category, existing_confirmed
+        )
         session.add(
             Fact(
                 user_id=user_id,
@@ -470,13 +530,31 @@ async def persist_candidates(
                 evidence=fact.evidence,
                 status="pending",
                 # D-28：三层数据；态度层必须能回答「谁在什么时候采到的」
-                layer=fact.layer,
+                layer=resolved_layer,
                 captured_by="ai_pending",
-                captured_at=datetime.now(UTC) if fact.layer == "attitude" else None,
+                captured_at=datetime.now(UTC) if resolved_layer == "attitude" else None,
+                tag_hint=fact.tag_hint,
+                conflicts_with_fact_id=conflict_id,
             )
         )
 
+    # v1.2 事件防重：同人 + 同类型 + 同日期（pending/confirmed）不重复写入
+    existing_event_keys = {
+        (row[0], row[1])
+        for row in (
+            await session.execute(
+                select(Event.type, Event.occurs_on).where(
+                    Event.person_id == person_id,
+                    Event.status.in_(("pending", "confirmed")),
+                )
+            )
+        ).all()
+    }
     for event in result.events:
+        ev_key = (event.type, event.occurs_on)
+        if ev_key in existing_event_keys:
+            continue
+        existing_event_keys.add(ev_key)
         session.add(
             Event(
                 user_id=user_id,
@@ -497,7 +575,19 @@ async def persist_candidates(
             )
         )
 
-    # 往来同样只写 pending（D-16），并按 Batch M2 金额分层跳过零散小额碎账
+    # 往来同样只写 pending（D-16），按 Batch M2 过滤小额碎账，
+    # 并按 (direction, amount, occurred_at) 防重
+    existing_ledger_keys = {
+        (row[0], Decimal(row[1]).quantize(Decimal("0.01")), row[2])
+        for row in (
+            await session.execute(
+                select(Ledger.direction, Ledger.amount, Ledger.occurred_at).where(
+                    Ledger.person_id == person_id,
+                    Ledger.status.in_(("pending", "confirmed")),
+                )
+            )
+        ).all()
+    }
     for ledger in result.ledgers:
         if not skip_denoise and denoise.should_skip_ledger(
             kind=ledger.kind,
@@ -507,6 +597,10 @@ async def persist_candidates(
             small_ledger_threshold=small_ledger_threshold,
         ):
             continue
+        led_key = (ledger.direction, ledger.amount.quantize(Decimal("0.01")), ledger.occurred_at)
+        if led_key in existing_ledger_keys:
+            continue
+        existing_ledger_keys.add(led_key)
         session.add(
             Ledger(
                 user_id=user_id,
@@ -523,7 +617,6 @@ async def persist_candidates(
         )
 
     # 有事被确认后综述会过期，这里先标记，等 W7 懒生成
-    person = await session.get(Person, person_id)
     if person is not None and (result.facts or result.events):
         person.summary_stale = True
         session.add(person)
@@ -551,6 +644,7 @@ async def extract_from_raw_input(
     forced_person_id: int | None = None,
     *,
     skip_denoise: bool = False,
+    prior_context: PriorContext | None = None,
 ) -> ExtractionResult:
     """编排整个抽取流程。**自己开 session**，绝不复用请求的。
 
@@ -655,14 +749,15 @@ async def extract_from_raw_input(
                         )
                     return ExtractionResult(person_id=resolved_pid)
 
-            prompt = build_prompt(await _candidates(session), prompt_kind)
+            candidates = await _candidates(session)
+            prompt = build_prompt(candidates, prompt_kind, prior_context=prior_context)
             reply = await vision.extract(
                 prompt=prompt,
                 image=image,
                 text=raw_input.raw_text or raw_input.ocr_text,
                 schema={"type": "object"},
             )
-            result = parse_result(reply.parsed, await _candidates(session))
+            result = parse_result(reply.parsed, candidates)
             if forced_person_id is not None:
                 result.person_id = forced_person_id
 
@@ -697,6 +792,7 @@ async def extract_from_raw_input(
 
             # 用 persist 的返回值（可能是由 detected_name 新建的 pending 人），
             # 不能用 result.person_id —— 那是模型原始判断，会把归属覆盖回 NULL
+            result.person_id = resolved_person_id
             raw_input.person_id = resolved_person_id
             raw_input.status = "done"
             raw_input.denoise_status = (

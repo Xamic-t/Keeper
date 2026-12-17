@@ -29,11 +29,12 @@ def _unit_vec(slot: int) -> list[float]:
 
 
 def test_v5_prompt_untouched_and_v6_active() -> None:
-    """红线：改 Prompt 必须新建 v6_extract.md 并升 PROMPT_VERSION，v5_extract.md 原封不动。"""
+    """红线：改 Prompt 必须新建 vN_extract.md 并升 PROMPT_VERSION，旧版本原封不动保留回滚。"""
     prompts_dir = Path(__file__).resolve().parents[2] / "prompts"
     assert (prompts_dir / "v5_extract.md").exists()
     assert (prompts_dir / "v6_extract.md").exists()
-    assert extract_service.PROMPT_VERSION == "v6"
+    assert (prompts_dir / "v7_extract.md").exists()
+    assert extract_service.PROMPT_VERSION == "v7"
 
 
 def test_ten_bakery_noise_messages_intercepted_and_mixed_messages_pass() -> None:

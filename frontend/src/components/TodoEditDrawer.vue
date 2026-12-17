@@ -6,7 +6,13 @@
 import { computed, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
-import type { PersonListItem, RemindPolicy, TaskItem, TodoOut } from '@/api/types'
+import type {
+  PersonListItem,
+  RemindPolicy,
+  TaskItem,
+  TodoOut,
+  TodoReminderOut,
+} from '@/api/types'
 import {
   KButton,
   KChip,
@@ -46,6 +52,8 @@ const deleting = ref(false)
 const error = ref('')
 
 const persons = ref<PersonListItem[]>([])
+const plannedReminders = ref<TodoReminderOut[]>([])
+const loadingReminders = ref(false)
 const personOptions = computed(() => [
   { label: '不归属任何人', value: 0 },
   ...persons.value.map((item) => ({ label: item.nickname, value: item.id })),
@@ -104,12 +112,30 @@ async function loadPersons() {
   }
 }
 
+async function loadReminders() {
+  if (!isEdit.value || !props.task?.source_id) {
+    plannedReminders.value = []
+    return
+  }
+  loadingReminders.value = true
+  try {
+    plannedReminders.value = await api.get<TodoReminderOut[]>(
+      `/todos/${props.task.source_id}/reminders`,
+    )
+  } catch {
+    plannedReminders.value = []
+  } finally {
+    loadingReminders.value = false
+  }
+}
+
 watch(
   () => props.show,
   (open) => {
     if (!open) return
     reset()
     void loadPersons()
+    void loadReminders()
   },
 )
 
@@ -273,6 +299,28 @@ async function askRemove() {
             class="num h-8 w-20 rounded-[8px] border border-line-2 bg-surface px-2.5 text-[13px] text-ink outline-none focus:border-ink"
           />
           <span>天</span>
+        </div>
+      </div>
+
+      <div
+        v-if="isEdit && (loadingReminders || plannedReminders.length)"
+        data-testid="todo-reminder-plan"
+        class="rounded-[10px] border border-line bg-bg-2/70 px-3 py-2.5 text-[12.5px]"
+      >
+        <div class="mb-1.5 font-medium text-ink-2">已排提醒计划</div>
+        <div v-if="loadingReminders" class="text-ink-3">加载计划中…</div>
+        <div v-else class="flex flex-wrap gap-1.5">
+          <span
+            v-for="item in plannedReminders"
+            :key="item.id"
+            class="num inline-flex items-center gap-1 rounded-[6px] border border-line bg-surface px-2 py-0.5 text-[12px]"
+            :class="item.status === 'sent' ? 'text-ink-3 line-through' : 'text-ink'"
+          >
+            <span>{{ item.remind_on }}</span>
+            <span class="text-ink-3">
+              {{ item.status === 'sent' ? '已发' : item.status === 'skipped' ? '跳过' : '待发' }}
+            </span>
+          </span>
         </div>
       </div>
 

@@ -3,7 +3,8 @@
 对应文档：specs/05-confirm.md 5.6
 """
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, status
@@ -30,6 +31,13 @@ class ConfirmationItemOut(BaseModel):
     raw_input_id: int | None = None
     thumb_url: str | None = Field(default=None, description="有原图时给缩略图地址")
     kind: str = "fact"
+    layer: str | None = Field(default=None, description="事实分层（meta/behavior/attitude）")
+    conflicts_with_fact_id: int | None = Field(
+        default=None, description="若可能更新已有已确认事实，指向旧事实 ID"
+    )
+    conflicts_with_content: str | None = Field(
+        default=None, description="可能被更新的旧事实正文"
+    )
     extra: dict[str, Any] | None = Field(
         default=None, description="事件 / 往来的结构化细节（D-16）"
     )
@@ -50,6 +58,16 @@ class ConfirmPersonIn(BaseModel):
 
 class MergePersonIn(BaseModel):
     target_person_id: int = Field(ge=1)
+
+
+class ConfirmEventIn(BaseModel):
+    occurs_on: date | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ConfirmLedgerIn(BaseModel):
+    amount: Decimal | None = Field(default=None, gt=0, le=100_000_000)
+    note: str | None = Field(default=None, max_length=500)
 
 
 class ConfirmResultOut(BaseModel):
@@ -76,6 +94,7 @@ class ReassignIn(BaseModel):
     category: (
         Literal["permanent", "taboo", "structure", "preference", "situation", "mood"] | None
     ) = None
+    layer: Literal["meta", "behavior", "attitude"] | None = None
 
 
 def _group_out(group: Any) -> ConfirmationGroupOut:
@@ -93,8 +112,11 @@ def _group_out(group: Any) -> ConfirmationGroupOut:
                 confidence=item.confidence,
                 evidence=item.evidence,
                 raw_input_id=item.raw_input_id,
-                thumb_url=_thumb(item.raw_input_id),
+                thumb_url=_thumb(item.raw_input_id) if item.has_image else None,
                 kind=item.kind,
+                layer=item.layer,
+                conflicts_with_fact_id=item.conflicts_with_fact_id,
+                conflicts_with_content=item.conflicts_with_content,
                 extra=item.extra,
                 created_at=item.created_at,
             )
@@ -193,9 +215,15 @@ async def reject_person(
 async def confirm_event(
     event_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
+    payload: Annotated[ConfirmEventIn | None, Body()] = None,
 ) -> dict[str, Any]:
-    """D-16：确认后事件才参与提醒 / 日历 / 今日清单。"""
-    result = await confirm_service.confirm_event(session, event_id)
+    """D-16：确认后事件才参与提醒 / 日历 / 今日清单；支持确认前行内微调日期/标题。"""
+    result = await confirm_service.confirm_event(
+        session,
+        event_id,
+        occurs_on=payload.occurs_on if payload else None,
+        title=payload.title if payload else None,
+    )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
     )
@@ -226,9 +254,15 @@ async def reject_event(
 async def confirm_ledger(
     ledger_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
+    payload: Annotated[ConfirmLedgerIn | None, Body()] = None,
 ) -> dict[str, Any]:
-    """D-16：确认后重算累计，并把结款事件同步成已确认。"""
-    result = await confirm_service.confirm_ledger(session, ledger_id)
+    """D-16：确认后重算累计，并把结款事件同步成已确认；支持确认前行内微调金额/备注。"""
+    result = await confirm_service.confirm_ledger(
+        session,
+        ledger_id,
+        amount=payload.amount if payload else None,
+        note=payload.note if payload else None,
+    )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
     )
@@ -305,6 +339,7 @@ async def reassign(
         person_id=payload.person_id,
         content=payload.content,
         category=payload.category,
+        layer=payload.layer,
     )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)

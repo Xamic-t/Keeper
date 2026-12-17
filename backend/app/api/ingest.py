@@ -109,10 +109,12 @@ async def upload_images(
     ]
 
     results = await ingest_service.ingest_images(session, user.id, items, person_id)
-    # D-22②：哪些材料要排队由 service 判断，路由只负责派任务
+    # D-22② + v1.2：多图同批顺序串联上下文，单张保持单任务派发
     targets = ingest_service.extraction_targets(results)
-    for raw_input_id in targets:
-        background.add_task(ingest_service.run_extraction, raw_input_id, user.id, person_id)
+    if len(targets) > 1:
+        background.add_task(ingest_service.run_extraction_batch, targets, user.id, person_id)
+    elif len(targets) == 1:
+        background.add_task(ingest_service.run_extraction, targets[0], user.id, person_id)
     queued = len(targets)
 
     return ok(

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.models.fact import Fact, Tag
+from app.models.input import RawInput
 from app.models.person import Person
 from app.models.vector import VectorChunk
 from app.services import preference_inference as pref_service
@@ -138,6 +139,14 @@ async def delete_fact(session: AsyncSession, fact_id: int) -> None:
     await session.commit()
     if was_confirmed:
         profile_service.mark_summary_dirty(owner_user_id, owner_person_id)
+
+
+async def raw_inputs_by_id(session: AsyncSession, raw_ids: set[int]) -> dict[int, RawInput]:
+    """批量查出事实关联的原始材料，供档案页一键溯源原图或文字/语音转写。"""
+    if not raw_ids:
+        return {}
+    rows = (await session.execute(select(RawInput).where(RawInput.id.in_(raw_ids)))).scalars().all()
+    return {row.id: row for row in rows if row.id is not None}
 
 
 async def list_tags(session: AsyncSession, *, key: str | None, person_id: int | None) -> list[Tag]:

@@ -67,6 +67,7 @@ POST /api/ingest/image  (multipart, 1-10 张)
 | `retry_raw_input` | 重置失败材料为 pending 等待重跑 | `POST /api/raw-inputs/{id}/retry` |
 | `get_raw_input` | 查处理状态 | `GET /api/raw-inputs/{id}` |
 | `run_extraction` | 异步抽取入口（音频先调 ASR 转写落 `raw_text`） | `BackgroundTasks` |
+| `run_extraction_batch` | 多图同批顺序抽取，把前一张归属与末尾 3 句传给后一张 | `POST /api/ingest/image` |
 
 ---
 

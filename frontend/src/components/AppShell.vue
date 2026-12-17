@@ -6,7 +6,7 @@ import IngestPanel from '@/components/IngestPanel.vue'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
-import { KButton, KIcon, KIconButton, KSheet, type IconName } from '@/ui'
+import { KButton, KIcon, KSheet, type IconName } from '@/ui'
 
 const route = useRoute()
 const router = useRouter()
@@ -199,10 +199,13 @@ onUnmounted(() => {
           >
             管理后台
           </RouterLink>
-          <RouterLink :to="{ name: 'settings' }" aria-label="设置">
-            <KIconButton label="设置" size="sm">
-              <KIcon name="gear" :size="18" />
-            </KIconButton>
+          <RouterLink
+            :to="{ name: 'settings' }"
+            aria-label="设置"
+            title="设置"
+            class="relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-1.5 before:content-[''] @[900px]/app:before:hidden"
+          >
+            <KIcon name="gear" :size="18" />
           </RouterLink>
         </div>
       </header>

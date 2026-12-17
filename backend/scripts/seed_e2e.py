@@ -27,16 +27,26 @@ from sqlalchemy import delete, select  # noqa: E402
 
 from app.core.clock import local_today  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
-from app.db import SessionLocal, engine  # noqa: E402
+from app.db import SessionLocal, engine, scoped_session  # noqa: E402
 from app.models.agent_run import AgentRun  # noqa: E402
 from app.models.chat import ChatMessage  # noqa: E402
 from app.models.event import Event, Reminder  # noqa: E402
 from app.models.fact import Fact, Tag  # noqa: E402
 from app.models.input import ChatSegment, RawInput  # noqa: E402
 from app.models.ledger import Ledger  # noqa: E402
+from app.models.log import ExtractionLog  # noqa: E402
+from app.models.notification import NotificationChannel  # noqa: E402
 from app.models.person import Person  # noqa: E402
+from app.models.person_tag import PersonTag  # noqa: E402
+from app.models.preference import InferredPreference  # noqa: E402
+from app.models.product import Product  # noqa: E402
+from app.models.profile_field import ProfileField  # noqa: E402
 from app.models.relationship import Relationship  # noqa: E402
+from app.models.sync_device import SyncDevice  # noqa: E402
+from app.models.temperature import TemperatureSnapshot  # noqa: E402
 from app.models.todo import Todo  # noqa: E402
+from app.models.todo_reminder import TodoReminder  # noqa: E402
+from app.models.todo_template import TodoTemplate  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.vector import VectorChunk  # noqa: E402
 
@@ -101,34 +111,42 @@ async def purge_business_data(user_id: int) -> None:
     必须排在 Person 前面）和 `agent_runs`（每轮助理审计）。不清的话重复跑验收会在
     隔离账号下越堆越多，seed 就不算真幂等了。
     """
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
         for model in (
             VectorChunk,  # 有 person_id 外键，先删
+            InferredPreference,
+            TemperatureSnapshot,
+            TodoReminder,
+            TodoTemplate,
             AgentRun,
             ChatMessage,
             Todo,
             Reminder,
-            Fact,
             Tag,
+            PersonTag,
+            Fact,
             Ledger,
+            ExtractionLog,
             ChatSegment,
             RawInput,
             Event,
+            Product,
+            ProfileField,
+            SyncDevice,
+            NotificationChannel,
             Relationship,
             Person,
         ):
-            await session.execute(delete(model).where(model.user_id == user_id))  # type: ignore[attr-defined]
+            await session.execute(delete(model))
         await session.commit()
 
 
 async def seed(user_id: int) -> dict[str, int]:
-    """建人 + 关系 + 待办 + 事件 + 标签。日期全部相对"今天"算，跨天跑不会失效。"""
+    """建人 + 关系 + 待办 + 事件 + 标签 + 待确认样本。日期全部相对"今天"算，跨天跑不会失效。"""
     today = local_today()
-    counts = {"persons": 0, "todos": 0, "events": 0, "tags": 0}
+    counts = {"persons": 0, "todos": 0, "events": 0, "tags": 0, "pending_facts": 0}
 
-    async with SessionLocal() as session:
-        session.info["rls_user_id"] = user_id
+    async with scoped_session(user_id) as session:
 
         person_ids: list[int] = []
         for nickname, stage, roles in PERSONS:
@@ -176,6 +194,58 @@ async def seed(user_id: int) -> dict[str, int]:
                 )
             )
             counts["events"] += 1
+
+        # 确认队列 E2E 种子：两条待确认事实（测试甲）+ 一个待确认新人壳（不污染 /persons 列表）
+        for content, category, layer in (
+            ("平时喜欢喝手冲浅烘咖啡", "preference", "attitude"),
+            ("对芒果过敏，送礼避开", "taboo", "attitude"),
+        ):
+            session.add(
+                Fact(
+                    user_id=user_id,
+                    person_id=person_ids[0],
+                    layer=layer,
+                    category=category,
+                    content=content,
+                    confidence=0.88,
+                    evidence="聊天原话：平时爱喝浅烘，芒果不能吃",
+                    status="pending",
+                    source_type="text",
+                )
+            )
+            counts["pending_facts"] += 1
+
+        pending_person = Person(
+            user_id=user_id,
+            nickname="测试甲小号",
+            status="pending",
+            detected_name_confidence=0.72,
+        )
+        session.add(pending_person)
+        await session.flush()
+        session.add(
+            Relationship(
+                user_id=user_id,
+                person_id=pending_person.id,
+                stage="new",
+                circle="pool",
+                roles=["customer"],
+            )
+        )
+        session.add(
+            Fact(
+                user_id=user_id,
+                person_id=pending_person.id,
+                layer="attitude",
+                category="preference",
+                content="喜欢茉莉花香薰",
+                confidence=0.82,
+                evidence="聊天原话：家里刚换了茉莉香薰",
+                status="pending",
+                source_type="text",
+            )
+        )
+        counts["pending_facts"] += 1
 
         await session.commit()
 

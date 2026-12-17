@@ -115,6 +115,10 @@ export interface FactOut {
   weight: number
   confidence: number
   evidence: string | null
+  source_type?: 'screenshot' | 'text' | 'manual' | string
+  raw_input_id?: number | null
+  thumb_url?: string | null
+  raw_text?: string | null
   status: string
   layer?: 'meta' | 'behavior' | 'attitude' | null
   captured_by?: string | null
@@ -208,6 +212,14 @@ export interface TaskItem {
 /** 待办提醒策略（docs/50 E2/E3）：none 不提醒；daily 每天；weekly 每周最多 4 次 */
 export type RemindPolicy = 'none' | 'once' | 'daily' | 'weekly' | 'custom'
 
+export interface TodoReminderOut {
+  id: number
+  remind_on: string
+  offset_days: number
+  status: 'pending' | 'sent' | 'skipped' | string
+  sent_at: string | null
+}
+
 export interface TodoTemplateOut {
   id: number
   title: string
@@ -236,6 +248,10 @@ export interface ConfirmationItem {
   raw_input_id: number | null
   thumb_url: string | null
   kind: string
+  layer?: 'meta' | 'behavior' | 'attitude' | null
+  conflicts_with_fact_id?: number | null
+  conflicts_with_content?: string | null
+  extra?: Record<string, unknown> | null
   created_at: string
 }
 
@@ -315,7 +331,13 @@ export interface AdminAuditLog {
 
 export interface SettingsOut {
   keep_original_images: boolean
-  prompt_versions?: { extract: string; assistant: string; reminder: string; summary: string }
+  prompt_versions?: {
+    extract: string
+    assistant: string
+    reminder: string
+    summary: string
+    infer_preference?: string
+  }
   models?: { vision: string; fallback: string }
   channels: {
     id: number

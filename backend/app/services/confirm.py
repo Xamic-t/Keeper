@@ -10,7 +10,8 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import or_, select, update
@@ -22,6 +23,7 @@ from app.models.event import Event
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
+from app.models.log import ExtractionLog
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
@@ -76,6 +78,13 @@ class ConfirmationItem:
     kind: str = "fact"
     # 事件 / 往来的结构化细节（occurs_on、amount、direction…），前端直接渲染
     extra: dict[str, Any] | None = None
+    # 事实分层（meta / behavior / attitude），仅 kind=='fact' 有值
+    layer: str | None = None
+    # 是否存在可展示原图（仅 screenshot 为 True，避免 text/audio 拼出失效 thumb_url）
+    has_image: bool = False
+    # v1.2：与同人同类别旧已确认事实冲突提示
+    conflicts_with_fact_id: int | None = None
+    conflicts_with_content: str | None = None
 
 
 @dataclass(slots=True)
@@ -112,7 +121,8 @@ async def derive_tags(session: AsyncSession, fact: Fact, user_id: int) -> int:
         # 生日进关系表，禁忌单独存，短期状态与情绪不值得沉淀
         return 0
 
-    value = _tag_value(fact.content)
+    hint = (getattr(fact, "tag_hint", None) or "").strip()
+    value = hint[:MAX_TAG_LENGTH] if len(hint) >= 1 else _tag_value(fact.content)
     if value is None:
         return 0
 
@@ -139,6 +149,36 @@ async def derive_tags(session: AsyncSession, fact: Fact, user_id: int) -> int:
         .on_conflict_do_nothing(index_elements=["person_id", "key", "value"])
     )
     return 1
+
+
+async def record_extraction_feedback(
+    session: AsyncSession,
+    raw_input_id: int | None,
+    action: str,
+    *,
+    edits: dict[str, Any] | None = None,
+) -> None:
+    """回写最新一条 extraction_logs 的用户处置（confirmed/rejected/edited），不写原文/姓名。"""
+    if not raw_input_id:
+        return
+    log_row = (
+        await session.execute(
+            select(ExtractionLog)
+            .where(ExtractionLog.raw_input_id == raw_input_id)
+            .order_by(ExtractionLog.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if log_row is None:
+        return
+    log_row.user_action = action
+    if edits:
+        prev = dict(log_row.user_edits) if isinstance(log_row.user_edits, dict) else {}
+        events_list = list(prev.get("events", []))
+        events_list.append(edits)
+        prev["events"] = events_list[-20:]
+        log_row.user_edits = prev
+    session.add(log_row)
 
 
 async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> ConfirmResult:
@@ -172,6 +212,9 @@ async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> Con
         person.summary_stale = True
         session.add(person)
         summary_stale = True
+
+    if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
+        await record_extraction_feedback(session, fact.source_id, "confirmed")
 
     await session.commit()
 
@@ -208,6 +251,8 @@ async def reject_fact(session: AsyncSession, fact_id: int) -> ConfirmResult:
 
     fact.status = "rejected"
     session.add(fact)
+    if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
+        await record_extraction_feedback(session, fact.source_id, "rejected")
     await session.commit()
     return ConfirmResult(fact_id=fact_id, status="rejected", cascaded={})
 
@@ -220,21 +265,33 @@ async def reassign_fact(
     person_id: int | None = None,
     content: str | None = None,
     category: str | None = None,
+    layer: str | None = None,
 ) -> ConfirmResult:
-    """改归属 / 改内容后确认。改归属要重新派生标签。"""
+    """改归属 / 改内容 / 改分类或层级后确认。改归属要重新派生标签。"""
     fact = await session.get(Fact, fact_id)
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
 
     original_person_id = fact.person_id
+    changed_fields: list[str] = []
     if person_id is not None:
         if await session.get(Person, person_id) is None:
             raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+        if person_id != fact.person_id:
+            changed_fields.append("person_id")
         fact.person_id = person_id
     if content is not None:
+        if content != fact.content:
+            changed_fields.append("content")
         fact.content = content
     if category is not None:
+        if category != fact.category:
+            changed_fields.append("category")
         fact.category = category
+    if layer is not None:
+        if layer != fact.layer:
+            changed_fields.append("layer")
+        fact.layer = layer
 
     fact.status = "confirmed"
     fact.last_confirmed_at = datetime.now(UTC)
@@ -250,6 +307,16 @@ async def reassign_fact(
     if person_id is not None and person_id != original_person_id:
         await profile_service.rebuild_tags(session, person_id, user_id)
         await profile_service.rebuild_tags(session, original_person_id, user_id)
+
+    if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
+        await record_extraction_feedback(
+            session,
+            fact.source_id,
+            "edited" if changed_fields else "confirmed",
+            edits={"fact_id": fact_id, "changed_fields": changed_fields}
+            if changed_fields
+            else None,
+        )
 
     await session.commit()
 
@@ -275,8 +342,14 @@ async def reassign_fact(
     )
 
 
-async def confirm_event(session: AsyncSession, event_id: int) -> ConfirmResult:
-    """确认一条抽取出来的事件（D-16）。
+async def confirm_event(
+    session: AsyncSession,
+    event_id: int,
+    *,
+    occurs_on: date | None = None,
+    title: str | None = None,
+) -> ConfirmResult:
+    """确认一条抽取出来的事件（D-16），支持确认前行内微调日期/标题。
 
     确认前它只是 AI 的猜测：reminder / 日历 / 今日都不会看到它。
     确认后立刻生效，下一轮定时任务就会按它生成提醒。
@@ -292,6 +365,10 @@ async def confirm_event(session: AsyncSession, event_id: int) -> ConfirmResult:
             detail={"status": event.status},
         )
 
+    if occurs_on is not None:
+        event.occurs_on = occurs_on
+    if title is not None and title.strip():
+        event.title = title.strip()
     event.status = "confirmed"
     event.confirmed_at = datetime.now(UTC)
     session.add(event)
@@ -324,8 +401,14 @@ async def reject_event(session: AsyncSession, event_id: int) -> ConfirmResult:
     return ConfirmResult(fact_id=event_id, status="rejected", cascaded={"kind": "event"})
 
 
-async def confirm_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
-    """确认一笔往来（D-16）。级联：重算累计 + 同步结款事件（事件继承确认态）。"""
+async def confirm_ledger(
+    session: AsyncSession,
+    ledger_id: int,
+    *,
+    amount: Decimal | None = None,
+    note: str | None = None,
+) -> ConfirmResult:
+    """确认一笔往来（D-16），支持确认前行内微调金额/备注。级联：重算累计 + 同步结款事件。"""
     entry = await session.get(Ledger, ledger_id)
     if entry is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
@@ -337,6 +420,10 @@ async def confirm_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult
             detail={"status": entry.status},
         )
 
+    if amount is not None:
+        entry.amount = amount
+    if note is not None:
+        entry.note = note.strip() or None
     entry.status = "confirmed"
     entry.confirmed_at = datetime.now(UTC)
     session.add(entry)
@@ -572,6 +659,21 @@ async def list_confirmations(
         )
     rows = (await session.execute(stmt)).all()
 
+    # 批量查出冲突旧事实正文，避免 N+1
+    conflict_ids = {
+        fact.conflicts_with_fact_id
+        for fact, _, _, _ in rows
+        if fact.conflicts_with_fact_id is not None
+    }
+    conflict_map: dict[int, str] = {}
+    if conflict_ids:
+        conflict_rows = (
+            await session.execute(
+                select(Fact.id, Fact.content).where(Fact.id.in_(conflict_ids))
+            )
+        ).all()
+        conflict_map = {int(fid): str(fcontent) for fid, fcontent in conflict_rows if fid}
+
     grouped: dict[int | None, ConfirmationGroup] = {}
     for fact, nickname, person_status, person_circle in rows:
         group = grouped.setdefault(
@@ -593,6 +695,14 @@ async def list_confirmations(
                 evidence=fact.evidence,
                 raw_input_id=fact.source_id,
                 created_at=fact.created_at,
+                layer=fact.layer,
+                has_image=fact.source_type == "screenshot" and fact.source_id is not None,
+                conflicts_with_fact_id=fact.conflicts_with_fact_id,
+                conflicts_with_content=(
+                    conflict_map.get(fact.conflicts_with_fact_id)
+                    if fact.conflicts_with_fact_id is not None
+                    else None
+                ),
             )
         )
 
@@ -633,10 +743,12 @@ async def list_confirmations(
                 kind="event",
                 extra={
                     "type": event.type,
+                    "title": event.title,
                     "occurs_on": event.occurs_on.isoformat(),
                     "rrule": event.rrule,
                     "lunar": event.lunar,
                 },
+                has_image=event.source_type == "screenshot" and event.source_id is not None,
             )
         )
 
@@ -681,7 +793,9 @@ async def list_confirmations(
                     "amount": str(entry.amount),
                     "occurred_at": entry.occurred_at.isoformat(),
                     "due_date": entry.due_date.isoformat() if entry.due_date else None,
+                    "note": entry.note,
                 },
+                has_image=entry.source_type == "screenshot" and entry.source_id is not None,
             )
         )
 
@@ -779,6 +893,7 @@ async def list_confirmations(
                     raw_input_id=raw_input.id,
                     created_at=raw_input.created_at,
                     kind="unassigned",
+                    has_image=raw_input.kind == "screenshot",
                 )
             )
         grouped[0] = ConfirmationGroup(person_id=None, nickname="归属待定", items=items)
