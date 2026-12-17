@@ -35,7 +35,9 @@
 |---|---|---|
 | `rag.index_source` | 幂等写入/补齐来源切片（含 `layer`/`category`） | `index_fact`、`index_raw_input`、`index_summary` |
 | `rag.index_fact` | 透传 `layer`/`category` 索引已确认事实 | `confirm`、`facts`、`scripts/reindex.py` |
-| `rag.search` | 全链路分层过滤混合检索（支持 `facts`/`raw_inputs`/`summary`/`products` 多源融合、中文 2-gram/同义词扩展、事实权重加权与可选 Rerank） | `api/assistant.py`、`preference_inference.py` |
+| `rag.search` | 全链路分层过滤混合检索（支持 `facts`/`raw_inputs`/`summary`/`products` 多源融合、中文 2-gram/同义词扩展、事实权重加权与可选 Rerank） | `api/assistant.py`、`api/search.py`、`preference_inference.py` |
+| `preference_inference.strip_preference_template` | 聚类前剥离「平时/经常/喜欢/爱吃/爱喝/常用/偏好」等高频模板前缀（仅用于聚类向量化，解决跨类句式前缀拉近问题） | `preference_inference.refresh_inferred_preferences`、`scripts/calibrate_cluster_tau.py` |
+| `preference_inference.apply_seasonal_and_feedback_adjustments` | 按近 30 天临近节令窗口与同类簇级忽略记录对候选打分做确定性轻加权/轻降权 | `preference_inference.refresh_inferred_preferences` |
 | `rag.expand_query_terms` | 中文 2-gram 切分、停用词清理与私域同义词扩展 | `rag._keyword_search`、`rag._keyword_score`、`rag._product_text_overlap_score` |
 | `rerank.rerank_documents` | 可选轻量 Cross-Encoder 重排（`RERANK_ENABLED=True` 时生效，失败/超时静默回退） | `rag.search`、`scripts/eval_rag.py` |
 | `rag.search_products` | 自有在售/限定 `products` 语义+关键词混合检索（带 `person_id` 时自动过四道硬拦截闸门） | `rag.search`、`api/assistant.py::assistant_products` |

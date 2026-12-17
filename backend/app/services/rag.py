@@ -1239,3 +1239,104 @@ async def recommend_products_for_person(
         "items": items,
         "guard_stats": guard_stats,
     }
+
+
+async def search_for_user(
+    session: AsyncSession,
+    query: str,
+    *,
+    limit: int = 10,
+    person_id: int | None = None,
+    source_types: Sequence[str] | None = None,
+    layers: Sequence[str] | None = None,
+    categories: Sequence[str] | None = None,
+    exclude_categories: Sequence[str] | None = None,
+    include_products: bool = True,
+) -> list[dict[str, Any]]:
+    """用户侧全局分层检索：在 `rag.search` 基础上批量补全人物昵称与原图/事实溯源锚点（零 N+1）。"""
+    hits = await search(
+        session,
+        query,
+        limit=limit,
+        person_id=person_id,
+        source_types=source_types,
+        layers=layers,
+        categories=categories,
+        exclude_categories=exclude_categories,
+        include_products=include_products,
+    )
+    if not hits:
+        return []
+
+    person_ids = {int(h["person_id"]) for h in hits if h.get("person_id") is not None}
+    fact_ids = {
+        int(h["source_id"])
+        for h in hits
+        if h.get("source_type") == "fact" and h.get("source_id") is not None
+    }
+    direct_raw_ids = {
+        int(h["source_id"])
+        for h in hits
+        if h.get("source_type") == "raw_input" and h.get("source_id") is not None
+    }
+
+    nick_map: dict[int, str] = {}
+    if person_ids:
+        rows = (
+            await session.execute(
+                select(Person.id, Person.nickname).where(Person.id.in_(person_ids))
+            )
+        ).all()
+        nick_map = {int(pid): str(nick) for pid, nick in rows if pid is not None}
+
+    fact_source_map: dict[int, tuple[str, int | None]] = {}
+    if fact_ids:
+        frows = (
+            await session.execute(
+                select(Fact.id, Fact.source_type, Fact.source_id).where(Fact.id.in_(fact_ids))
+            )
+        ).all()
+        for fid, fst, fsid in frows:
+            if fid is not None:
+                fact_source_map[int(fid)] = (str(fst), int(fsid) if fsid is not None else None)
+                if fst == "screenshot" and fsid is not None:
+                    direct_raw_ids.add(int(fsid))
+
+    raw_has_image: set[int] = set()
+    if direct_raw_ids:
+        rrows = (
+            await session.execute(
+                select(RawInput.id, RawInput.kind, RawInput.file_path).where(
+                    RawInput.id.in_(direct_raw_ids)
+                )
+            )
+        ).all()
+        raw_has_image = {
+            int(rid)
+            for rid, rkind, rpath in rrows
+            if rid is not None and rkind == "screenshot" and bool(rpath)
+        }
+
+    enriched: list[dict[str, Any]] = []
+    for item in hits:
+        out = dict(item)
+        pid = out.get("person_id")
+        stype = out.get("source_type")
+        sid = out.get("source_id")
+        out["person_nickname"] = nick_map.get(int(pid)) if pid is not None else None
+        out["fact_id"] = int(sid) if stype == "fact" and sid is not None else None
+        raw_id: int | None = None
+        if stype == "raw_input" and sid is not None:
+            raw_id = int(sid)
+        elif stype == "fact" and sid is not None:
+            fst, fsid = fact_source_map.get(int(sid), ("manual", None))
+            if fst in ("screenshot", "text") and fsid is not None:
+                raw_id = fsid
+        out["raw_input_id"] = raw_id
+        out["thumb_url"] = (
+            f"/api/raw-inputs/{raw_id}/file"
+            if (raw_id is not None and raw_id in raw_has_image)
+            else None
+        )
+        enriched.append(out)
+    return enriched

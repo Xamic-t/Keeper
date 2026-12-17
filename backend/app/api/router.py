@@ -19,6 +19,7 @@ from app.api import (
     products,
     profile_fields,
     reminders,
+    search,
     settings,
     sync,
     today,
@@ -48,6 +49,7 @@ api_router.include_router(events.router)
 api_router.include_router(todos.router)
 api_router.include_router(todo_templates.router)
 api_router.include_router(reminders.router)
+api_router.include_router(search.router)
 api_router.include_router(today.router)
 api_router.include_router(settings.router)
 api_router.include_router(sync.router)
