@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -181,8 +181,18 @@ async def record_extraction_feedback(
     session.add(log_row)
 
 
-async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> ConfirmResult:
-    """确认一条事实并触发级联。已确认过的再点一次报 400，防止误点。"""
+async def confirm_fact(
+    session: AsyncSession,
+    fact_id: int,
+    user_id: int,
+    *,
+    replace_conflict: bool = False,
+) -> ConfirmResult:
+    """确认一条事实并触发级联。已确认过的再点一次报 400，防止误点。
+
+    `replace_conflict=True` 且存在同人已确认冲突旧事实时，原子把旧事实置为 `rejected`
+    并清理其 `vector_chunks`、重算派生标签，避免新旧冲突事实并存档案。
+    """
     fact = await session.get(Fact, fact_id)
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
@@ -198,7 +208,30 @@ async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> Con
     fact.last_confirmed_at = datetime.now(UTC)
     session.add(fact)
 
-    tags_derived = await derive_tags(session, fact, user_id)
+    replaced_fact_id: int | None = None
+    if replace_conflict and fact.conflicts_with_fact_id is not None:
+        old_fact = await session.get(Fact, fact.conflicts_with_fact_id)
+        if (
+            old_fact is not None
+            and old_fact.id != fact.id
+            and old_fact.person_id == fact.person_id
+            and old_fact.status == "confirmed"
+        ):
+            old_fact.status = "rejected"
+            session.add(old_fact)
+            await session.execute(
+                delete(VectorChunk).where(
+                    VectorChunk.source_type == "fact",
+                    VectorChunk.source_id == old_fact.id,
+                )
+            )
+            replaced_fact_id = old_fact.id
+
+    await session.flush()
+    if replaced_fact_id is not None:
+        tags_derived = await profile_service.rebuild_tags(session, fact.person_id, user_id)
+    else:
+        tags_derived = await derive_tags(session, fact, user_id)
 
     # 涉及金额的事实（极少见）顺手重算一次累计，保证 total_* 不会落后
     totals_recalculated = False
@@ -237,6 +270,7 @@ async def confirm_fact(session: AsyncSession, fact_id: int, user_id: int) -> Con
             "tags_derived": tags_derived,
             "totals_recalculated": totals_recalculated,
             "summary_stale": summary_stale,
+            "replaced_fact_id": replaced_fact_id,
         },
     )
 

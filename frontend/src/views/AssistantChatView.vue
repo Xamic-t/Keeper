@@ -64,6 +64,10 @@ async function loadPersons() {
 
 const openSteps = ref<Record<string, boolean>>({})
 
+function openGlobalSearch() {
+  window.dispatchEvent(new CustomEvent('keeper:open-search'))
+}
+
 function stepsOpen(bubble: Bubble): boolean {
   return bubble.streaming === true || openSteps.value[bubble.key] === true
 }
@@ -643,6 +647,9 @@ onMounted(() => {
         >
           <span class="font-serif text-[20px] font-bold text-ink">Keeper</span>
           <div class="flex items-center gap-1">
+            <KIconButton label="全局检索" @click="openGlobalSearch">
+              <KIcon name="search" :size="18" />
+            </KIconButton>
             <KIconButton
               v-if="messages.length"
               label="清空对话"

@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.2.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.2.1`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **[`v1.2.1`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.1)** | 2026-12-17 | **体验闭环与安全自检迭代**：确认队列冲突事实新增「一键替换旧记录并记下」（原子驳回同人旧事实 + 清理旧 `vector_chunks` + 重算派生标签）；修复全局搜索 `⌘K` 点击命中后跳档案页自动切至「事实」页签、展开出处并滚动高亮 `fact_id`；`SearchSheet` 打开自动聚焦 + 手机对话顶栏补齐一键检索入口；新增一键应用层安全与渗透自检脚本 `backend/scripts/security_audit.py`（未登录 401 / 缺 CSRF 403 / 5 次锁号 / 企微 SSRF 拦截 / ZIP 零路径穿越 / 双账号越权全 404，6/6 全过） | Migration `0028` · **120 端点**无漂移 · 后端 **`739 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · 安全自检 **`6/6`** · Playwright E2E **`16/16`** |
 | **[`v1.2.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.0)** | 2026-12-17 | **RAG 精度与移动端/PWA 体验升级**：偏好聚类「去句式模板前缀」向量化与 `BAAI/bge-m3` 实测重校准（`τ=0.46`，正负中位数间隔 `0.133→0.181`、`F1: 0.824→0.957`、桥接场景彻底隔离跨类噪点）；`catalog_chunks` 接入可选 Cross-Encoder 重排回退；新增用户侧全局分层检索 `GET /api/search` 与 `⌘K` 全局检索抽屉（点击直达人物高亮事实或原图灯箱）；新增簇级负反馈轻降权与节令窗口轻加权；移动端 `KSheet` 下拉关闭 + `ImageLightbox` 双击/双指缩放与左右滑切图；PWA 离线草稿保护（不缓存 `/api/`）与 Web `share_target`；同步登记 `D-36～D-39` 需求感知暂缓开发 | Migration `0028` · 26 表（24 强制 RLS）· **120 端点**无漂移 · 后端 **`737 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · Playwright E2E **`16/16`** |
 | **[`v1.1.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | 前端 v6「档案」全量重写（移除 Naive UI，改用 `src/ui/` + `reka-ui` + 纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；对话意图路由 + 拖入 Excel/CSV 暂存审核；抽取 `v7`（多图同批上下文串联 / 报价与偏好隔离 / `tag_hint` / 企业态度隔离）、综述 `v2`、状态更新冲突提示、一键原图灯箱/转写溯源、待办提醒计划预览与需求感知 v2 离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点无漂移 · 后端 `731 passed` · 前端 `83 passed` · `desktop-sync` `7 passed` · Playwright E2E `15/15`（含移动端）· RAG 离线评测 `Recall@1=92.6%` / 禁忌误推 `0%` |
 | **[`v1.0.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.0.0)** | 2026-12-11 | 私域核心闭环 V1 全模块（投喂/抽取/确认/人/往来/日历/提醒/待办/今日/设置/导出/Owner 后台/助理 Harness）；硅基流动 `BAAI/bge-m3` 混合检索 + 分层元数据过滤 + Average Linkage 分簇质心偏好软建议；语音后端 `FunAudioLLM/SenseVoiceSmall`；五维关系温度与 2×2 落点只读展示 | Migration `0022` · 97 端点 · 后端 `661 passed` · 96 条礼赠知识卡 `catalog_chunks` |
@@ -108,9 +109,9 @@ cd ../frontend && pnpm install && pnpm dev
 # 后端规范、文档契约与全量单测
 cd backend && uv run ruff check . && uv run python scripts/check_api_docs.py && uv run pytest -q
 
-# 离线评测：RAG 检索与需求感知回放
+# 离线评测与安全自检：RAG 检索 / 安全渗透自检
 cd backend && uv run python scripts/eval_rag.py --mode hybrid --synthetic-vectors --compare-baseline
-cd backend && uv run python scripts/replay_sensing.py
+cd backend && APP_ENV=test uv run python scripts/security_audit.py
 
 # 桌面同步助手单测
 cd desktop-sync && uv run pytest -q && uv run ruff check .

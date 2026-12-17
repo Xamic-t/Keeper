@@ -70,6 +70,10 @@ class ConfirmLedgerIn(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+class ConfirmFactIn(BaseModel):
+    replace_conflict: bool = False
+
+
 class ConfirmResultOut(BaseModel):
     fact_id: int
     status: str
@@ -294,9 +298,15 @@ async def confirm(
     fact_id: int,
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    payload: Annotated[ConfirmFactIn | None, Body()] = None,
 ) -> dict[str, Any]:
-    """确认并级联：派生标签 → 重算累计 → 标记综述过期。重复确认报 400。"""
-    result = await confirm_service.confirm_fact(session, fact_id, user.id)
+    """确认并级联：派生标签 → 重算累计 → 标记综述过期。可选一键替换冲突旧事实。"""
+    result = await confirm_service.confirm_fact(
+        session,
+        fact_id,
+        user.id,
+        replace_conflict=bool(payload.replace_conflict) if payload else False,
+    )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
     )

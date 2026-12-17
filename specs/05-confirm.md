@@ -61,7 +61,7 @@ GET /api/confirmations
 | `list_confirmations` | 待确认条目按人分组（支持 `raw_input_id` / `circle` 筛选，核心圈排泛客池前） | `GET /api/confirmations` |
 | `confirm_person` | 确认 AI 新人（`pending → confirmed`，可选指定落入 `core`/`pool`） | `POST .../persons/{id}/confirm` |
 | `merge_pending_person` | 把待确认新人合并到已有联系人（迁移材料/事实/事件/往来并追加别名） | `POST .../persons/{id}/merge` |
-| `confirm_fact` | 确认一条事实并级联 | `POST .../confirm` |
+| `confirm_fact` | 确认一条事实并级联（支持 `replace_conflict=True` 原子替换同人冲突旧事实并清理其旧向量切片） | `POST .../confirm` |
 | `reject_fact` | 驳回一条 | `POST .../reject` |
 | `reassign_fact` | 改归属/内容/分类/层级后确认 | `PATCH .../{id}` |
 | `confirm_event` | 确认抽取事件（支持行内微调 `occurs_on`/`title`） | `POST .../events/{id}/confirm` |
