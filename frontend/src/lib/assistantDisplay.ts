@@ -190,6 +190,7 @@ const STEP_VERBS: Record<string, string> = {
   keeper_search: '在检索资料',
   keeper_products: '在查在售产品',
   keeper_recommendations: '在查推品建议',
+  keeper_temperature: '在查关系温度',
   product_import_stage: '在解析商品清单',
   chat_ingest: '在抽取聊天材料',
   keeper_create_todo: '在建待办',

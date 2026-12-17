@@ -47,6 +47,9 @@ async def create_manual_fact(
         last_confirmed_at=datetime.now(UTC),
     )
     session.add(fact)
+    await session.flush()
+    # B-08：手填事实直接 confirmed，必须同步重算派生标签并标综述过期
+    await profile_service.rebuild_tags(session, person_id, user_id)
     person.summary_stale = True
     session.add(person)
     await session.commit()
@@ -87,15 +90,18 @@ async def update_fact(
 
     if content_changed:
         # 检索索引与综述都吃内容：改了内容不重算的话，RAG 会继续拿旧内容当依据，
-        # 综述也不会重写（2026-12-07，R1-44）。
+        # 综述也不会重写（2026-12-07，R1-44）；同步重算派生标签（B-08）。
         person = await session.get(Person, fact.person_id)
         if person is not None:
             person.summary_stale = True
             session.add(person)
+        if fact.status == "confirmed":
+            await profile_service.rebuild_tags(session, fact.person_id, fact.user_id)
 
     await session.commit()
 
     if content_changed:
+        profile_service.mark_summary_dirty(fact.user_id, fact.person_id)
         try:
             await rag.index_fact(session, fact)
         except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮改事实
@@ -112,13 +118,26 @@ async def delete_fact(session: AsyncSession, fact_id: int) -> None:
     fact = await session.get(Fact, fact_id)
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
+    was_confirmed = fact.status == "confirmed"
+    owner_user_id = fact.user_id
+    owner_person_id = fact.person_id
     await session.execute(
         delete(VectorChunk).where(
             VectorChunk.source_type == "fact", VectorChunk.source_id == fact_id
         )
     )
     await session.delete(fact)
+    await session.flush()
+    if was_confirmed:
+        # B-08：删除已确认事实后必须重算派生标签并标综述过期
+        await profile_service.rebuild_tags(session, owner_person_id, owner_user_id)
+        person = await session.get(Person, owner_person_id)
+        if person is not None:
+            person.summary_stale = True
+            session.add(person)
     await session.commit()
+    if was_confirmed:
+        profile_service.mark_summary_dirty(owner_user_id, owner_person_id)
 
 
 async def list_tags(session: AsyncSession, *, key: str | None, person_id: int | None) -> list[Tag]:

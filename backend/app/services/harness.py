@@ -45,6 +45,7 @@ TOOL_LABELS = {
     "keeper_search": "检索资料",
     "keeper_products": "查在售产品",
     "keeper_recommendations": "查推品建议",
+    "keeper_temperature": "查关系温度",
     "keeper_create_todo": "建待办",
     "keeper_create_event": "建事件",
     "keeper_add_fact": "记事实",
@@ -209,6 +210,10 @@ def _summary(tool: str, result: Any, limit: int = 80) -> str:
             return f"{data.get('nickname', '')} 的档案"
         if tool == "keeper_search":
             return f"检索到 {len(data.get('items') or [])} 段资料"
+        if tool == "keeper_temperature":
+            score = data.get("score")
+            label = str(data.get("quadrant_label") or "").split("：")[0]
+            return f"关系温度 {score} 分（{label}）" if score is not None else "关系温度：暂无基线"
 
     text = json.dumps(data, ensure_ascii=False) if data is not None else str(result)
     text = " ".join(text.split())
@@ -594,12 +599,33 @@ _runtimes: dict[int, _Runtime] = {}
 _pool_lock = asyncio.Lock()
 
 
+async def _evict_lru_if_needed(incoming_user_id: int) -> None:
+    """进程池达到 HARNESS_MAX_PROCS 时，按 LRU 回收最久未用的空闲进程，防生产机 OOM。"""
+    max_procs = max(1, int(settings.harness_max_procs))
+    while len(_runtimes) >= max_procs:
+        candidates = [
+            (uid, rt)
+            for uid, rt in _runtimes.items()
+            if uid != incoming_user_id and not rt._turn_lock.locked()
+        ]
+        if not candidates:
+            break
+        evict_uid, evict_rt = min(candidates, key=lambda item: (item[1].last_used, item[0]))
+        await evict_rt._stop()
+        _runtimes.pop(evict_uid, None)
+        logger.info(
+            "harness evicted lru user_id=%s max_procs=%s",
+            evict_uid,
+            max_procs,
+        )
+
+
 async def _get(user_id: int) -> _Runtime:
-    """取（必要时创建）这个用户的运行时。顺手回收别人的闲置进程。"""
+    """取（必要时创建）这个用户的运行时。顺手回收别人的闲置进程并守住池上限。"""
     async with _pool_lock:
         now = time.monotonic()
         for other_id, runtime in list(_runtimes.items()):
-            if other_id != user_id and runtime.stale(now):
+            if other_id != user_id and runtime.stale(now) and not runtime._turn_lock.locked():
                 await runtime._stop()
                 _runtimes.pop(other_id, None)
 
@@ -607,6 +633,8 @@ async def _get(user_id: int) -> _Runtime:
         if runtime is None or runtime.stale(now):
             if runtime is not None:
                 await runtime._stop()
+                _runtimes.pop(user_id, None)
+            await _evict_lru_if_needed(user_id)
             runtime = _Runtime(user_id)
             _runtimes[user_id] = runtime
         return runtime

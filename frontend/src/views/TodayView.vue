@@ -34,6 +34,7 @@ const error = ref('')
 /** 本地记录本次勾掉的项，勾完本地更新视图不抖动 */
 const doneKeys = ref<Set<string>>(new Set())
 const convertedIds = ref<Set<number>>(new Set())
+const regeneratingId = ref<number | null>(null)
 const busyKey = ref<string | null>(null)
 const showDone = ref(false)
 const weekLoaded = ref(false)
@@ -241,6 +242,21 @@ async function toTodo(sourceId: number | null) {
   }
 }
 
+async function regenerateReminder(sourceId: number | null) {
+  if (!sourceId || regeneratingId.value !== null) return
+  regeneratingId.value = sourceId
+  error.value = ''
+  try {
+    await api.post(`/reminders/${sourceId}/regenerate`, undefined, { timeoutMs: 60_000 })
+    toast.success('已换一句建议')
+    await load()
+  } catch (err) {
+    showError(err, '换一句失败，稍后试试')
+  } finally {
+    regeneratingId.value = null
+  }
+}
+
 onMounted(() => {
   void load()
   void loadWeek()
@@ -310,6 +326,15 @@ onMounted(() => {
                 >
                   看档案
                 </RouterLink>
+                <KButton
+                  variant="text"
+                  size="sm"
+                  :loading="regeneratingId === task.source_id"
+                  :disabled="busyKey !== null || regeneratingId !== null"
+                  @click="regenerateReminder(task.source_id)"
+                >
+                  换一句
+                </KButton>
                 <KButton
                   variant="text"
                   size="sm"
@@ -482,7 +507,7 @@ onMounted(() => {
               :key="day.iso"
               type="button"
               class="flex flex-col items-center gap-1 rounded-[10px] py-1.5 transition-colors hover:bg-line"
-              @click="router.push({ name: 'calendar' })"
+              @click="router.push({ name: 'calendar', query: { date: day.iso } })"
             >
               <span class="text-[11px] text-ink-3">{{ day.wd }}</span>
               <span

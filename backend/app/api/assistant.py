@@ -38,6 +38,7 @@ from app.services import preference_inference as pref_service
 from app.services import product as product_service
 from app.services import profile as profile_service
 from app.services import rag as rag_service
+from app.services import temperature as temperature_service
 from app.services import today as today_service
 from app.services.person import PersonDetailData
 
@@ -575,6 +576,45 @@ async def assistant_person_recommendations(
     return ok(out)
 
 
+class AssistantTemperatureOut(BaseModel):
+    person_id: int
+    score: int | None = None
+    insufficient: bool = True
+    trend: int | None = None
+    direction: str = "unknown"
+    scenario: bool = False
+    quadrant: str = "unknown"
+    quadrant_label: str = ""
+    declining_factors: int = 0
+    alert_allowed: bool = False
+    factors: dict[str, Any] = {}
+
+
+@router.get(
+    "/persons/{person_id}/temperature",
+    response_model=DataResponse[AssistantTemperatureOut],
+    summary="查某人的关系温度与 2×2 落点",
+)
+async def assistant_person_temperature(session: Session, person_id: int) -> dict[str, Any]:
+    """返回关系温度分、五维因子、趋势与 2×2 行动落点（泛客池或冷启动返回 insufficient=true）。"""
+    data = await temperature_service.read(session, person_id)
+    return ok(
+        AssistantTemperatureOut(
+            person_id=person_id,
+            score=data.get("score"),
+            insufficient=bool(data.get("insufficient", True)),
+            trend=data.get("trend"),
+            direction=str(data.get("direction") or "unknown"),
+            scenario=bool(data.get("scenario", False)),
+            quadrant=str(data.get("quadrant") or "unknown"),
+            quadrant_label=str(data.get("quadrant_label") or ""),
+            declining_factors=int(data.get("declining_factors") or 0),
+            alert_allowed=bool(data.get("alert_allowed", False)),
+            factors=dict(data.get("factors") or {}),
+        )
+    )
+
+
 # ── 写操作（2026-11-04：Harness 这条路上模型也要能建东西）──────
 # 为什么只有一个端点、不按动作分三个：
 # 写操作的校验（人名解析、日期解析、类型白名单、上限）全在
@@ -591,6 +631,9 @@ class ActionIn(BaseModel):
     occurs_on: str | None = None
     content: str | None = None
     category: str | None = None
+    layer: Literal["meta", "behavior", "attitude"] | None = Field(
+        default=None, description="add_fact 可选三层：meta / behavior / attitude"
+    )
     # create_ledger 专用（docs/38 A3 的第 4 个写工具，2026-11-05 补齐）
     direction: str | None = Field(default=None, description="in 对方给我 / out 我给对方")
     amount: float | str | None = Field(default=None, description="金额，必须为正数")

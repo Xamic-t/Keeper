@@ -44,27 +44,38 @@ async def list_channels(session: AsyncSession, user_id: int) -> list[Notificatio
     return list((await session.execute(stmt)).scalars().all())
 
 
-def _fallback_channel(user_id: int) -> NotificationChannel | None:
-    """库表为空时退回 .env 配置，保证单人自用时不用先建通道。"""
+def _fallback_channels(user_id: int) -> list[NotificationChannel]:
+    """库表为空时退回 .env 配置，支持企微 → PushPlus 顺序链式降级（B-07）。"""
+    channels: list[NotificationChannel] = []
     if settings.wecom_webhook:
-        return NotificationChannel(
-            id=0,
-            user_id=user_id,
-            kind="wecom",
-            name="环境变量·企微",
-            config={"webhook": settings.wecom_webhook},
-            priority=1,
+        channels.append(
+            NotificationChannel(
+                id=0,
+                user_id=user_id,
+                kind="wecom",
+                name="环境变量·企微",
+                config={"webhook": settings.wecom_webhook},
+                priority=1,
+            )
         )
     if settings.pushplus_token:
-        return NotificationChannel(
-            id=0,
-            user_id=user_id,
-            kind="pushplus",
-            name="环境变量·PushPlus",
-            config={"token": settings.pushplus_token.get_secret_value()},
-            priority=2,
+        channels.append(
+            NotificationChannel(
+                id=0,
+                user_id=user_id,
+                kind="pushplus",
+                name="环境变量·PushPlus",
+                config={"token": settings.pushplus_token.get_secret_value()},
+                priority=2,
+            )
         )
-    return None
+    return channels
+
+
+def _fallback_channel(user_id: int) -> NotificationChannel | None:
+    """兼容旧调用点：返回首个环境变量兜底通道。"""
+    channels = _fallback_channels(user_id)
+    return channels[0] if channels else None
 
 
 async def _only_one_active_user(session: AsyncSession) -> bool:
@@ -81,12 +92,11 @@ async def _only_one_active_user(session: AsyncSession) -> bool:
 
 
 async def effective_channels(session: AsyncSession, user_id: int) -> list[NotificationChannel]:
-    """实际可用的通道列表：库里的优先，一条都没有才用环境变量。"""
+    """实际可用的通道列表：库里的优先，一条都没有才用环境变量链式兜底。"""
     channels = await list_channels(session, user_id)
     if channels:
         return channels
-    fallback = _fallback_channel(user_id)
-    return [fallback] if fallback else []
+    return _fallback_channels(user_id)
 
 
 def _redacted() -> Outgoing:

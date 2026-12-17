@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -23,6 +23,7 @@ from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
+from app.models.vector import VectorChunk
 from app.services import extract, storage
 from app.services import person as person_service
 
@@ -435,6 +436,31 @@ async def dismiss(session: AsyncSession, raw_input_id: int) -> RawInput:
             Fact.status == "pending",
         )
         .values(status="rejected")
+    )
+    # B-08：同步驳回同源 pending 事件/往来并清理该材料的检索切片，防止幽灵卡片与死索引残留
+    await session.execute(
+        update(Event)
+        .where(
+            Event.source_type.in_(("screenshot", "text")),
+            Event.source_id == raw_input_id,
+            Event.status == "pending",
+        )
+        .values(status="rejected")
+    )
+    await session.execute(
+        update(Ledger)
+        .where(
+            Ledger.source_type.in_(("screenshot", "text")),
+            Ledger.source_id == raw_input_id,
+            Ledger.status == "pending",
+        )
+        .values(status="rejected")
+    )
+    await session.execute(
+        delete(VectorChunk).where(
+            VectorChunk.source_type == "raw_input",
+            VectorChunk.source_id == raw_input_id,
+        )
     )
     await session.commit()
     return raw_input

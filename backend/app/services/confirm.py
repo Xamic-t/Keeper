@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
 from app.models.person import Person
 from app.models.relationship import Relationship
+from app.models.vector import VectorChunk
 from app.services import ledger as ledger_service
 from app.services import preference_inference as pref_service
 from app.services import profile as profile_service
@@ -424,6 +425,106 @@ async def reject_person(session: AsyncSession, person_id: int) -> ConfirmResult:
     await session.delete(person)
     await session.commit()
     return ConfirmResult(fact_id=person_id, status="rejected", cascaded={"kind": "new_person"})
+
+
+async def merge_pending_person(
+    session: AsyncSession,
+    pending_person_id: int,
+    target_person_id: int,
+) -> ConfirmResult:
+    """将 AI 识别的待确认新人合并到已有联系人（specs/05-confirm.md）。
+
+    迁移全部关联材料/片段/事实/事件/往来/检索切片至目标联系人，
+    追加源昵称为目标别名，删掉 pending 壳；待确认事实保持 pending，不绕过人工确认闸门。
+    """
+    if pending_person_id == target_person_id:
+        raise AppError(ErrorCode.INVALID_STATE, "不能把同一个人合并给自己", status_code=400)
+
+    pending = await session.get(Person, pending_person_id)
+    if pending is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个待确认的人", status_code=404)
+    if pending.status != "pending":
+        raise AppError(ErrorCode.INVALID_STATE, "这个人已经处理过了", status_code=400)
+
+    target = await session.get(Person, target_person_id)
+    if target is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到目标联系人", status_code=404)
+    if target.status != "confirmed":
+        raise AppError(ErrorCode.INVALID_STATE, "只能合并到已确认的联系人", status_code=400)
+
+    moved_raw = (
+        await session.execute(
+            update(RawInput)
+            .where(RawInput.person_id == pending_person_id)
+            .values(person_id=target_person_id)
+        )
+    ).rowcount or 0
+    await session.execute(
+        update(ChatSegment)
+        .where(ChatSegment.person_id == pending_person_id)
+        .values(person_id=target_person_id)
+    )
+    moved_facts = (
+        await session.execute(
+            update(Fact)
+            .where(Fact.person_id == pending_person_id)
+            .values(person_id=target_person_id)
+        )
+    ).rowcount or 0
+    moved_events = (
+        await session.execute(
+            update(Event)
+            .where(Event.person_id == pending_person_id)
+            .values(person_id=target_person_id)
+        )
+    ).rowcount or 0
+    moved_ledgers = (
+        await session.execute(
+            update(Ledger)
+            .where(Ledger.person_id == pending_person_id)
+            .values(person_id=target_person_id)
+        )
+    ).rowcount or 0
+    await session.execute(
+        update(VectorChunk)
+        .where(VectorChunk.person_id == pending_person_id)
+        .values(person_id=target_person_id)
+    )
+
+    existing_aliases = [str(a).strip() for a in (target.aliases or []) if str(a).strip()]
+    candidates = [pending.nickname, *(pending.aliases or [])]
+    alias_added: list[str] = []
+    for raw_name in candidates:
+        name = str(raw_name or "").strip()
+        if not name or name == target.nickname or name in existing_aliases:
+            continue
+        existing_aliases.append(name)
+        alias_added.append(name)
+
+    target.aliases = existing_aliases
+    target.summary_stale = True
+    session.add(target)
+    await session.flush()
+
+    await session.delete(pending)
+    await session.flush()
+    await ledger_service.recalc_totals(session, target_person_id)
+    await session.commit()
+
+    return ConfirmResult(
+        fact_id=target_person_id,
+        status="merged",
+        cascaded={
+            "kind": "new_person_merge",
+            "merged_from": pending_person_id,
+            "target_person_id": target_person_id,
+            "moved_raw_inputs": moved_raw,
+            "moved_facts": moved_facts,
+            "moved_events": moved_events,
+            "moved_ledgers": moved_ledgers,
+            "alias_added": alias_added,
+        },
+    )
 
 
 async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int) -> BatchResult:

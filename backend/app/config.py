@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     # 登录后是否顺手预热 Harness 进程（把 26 秒冷启动挪到用户点页面的时候）。
     # 测试里必须关：每个用例都建号登录，预热会真的去起 dsh 子进程。
     harness_prewarm: bool = True
+    # 常驻 Harness 子进程池上限（每进程约 150-250MB，防 2vCPU/4GB 生产机 OOM；
+    # 满池按 LRU 回收闲置进程）
+    harness_max_procs: int = Field(default=4, ge=1, le=32)
     # 向量模型（OpenAI 兼容，默认硅基流动 BAAI/bge-m3，原生 1024 维，对上 docs/06 的 vector(1024)）
     # 独立使用 EMBEDDING_API_KEY，与视觉备通道解耦；未填时自动降级为关键词检索。
     # 维度由下面的 field_validator 钉死：迁移 0008 的列是 vector(1024)，

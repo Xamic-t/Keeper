@@ -28,10 +28,10 @@ const isDisabled = computed(() => props.disabled || props.loading)
 
 const classes = computed(() => {
   const base =
-    'inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium transition-[background-color,transform,opacity] duration-150 active:scale-[0.97] disabled:opacity-45 disabled:active:scale-100'
+    'relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium transition-[background-color,transform,opacity] duration-150 active:scale-[0.97] disabled:opacity-45 disabled:active:scale-100'
   const sizeCls =
     props.size === 'sm'
-      ? 'h-8 rounded-[8px] px-3 text-[13px]'
+      ? "h-8 rounded-[8px] px-3 text-[13px] before:absolute before:-inset-y-1.5 before:-inset-x-1 before:content-[''] sm:before:hidden"
       : 'h-[42px] rounded-[10px] px-4 text-[14.5px]'
   const variantCls: Record<NonNullable<typeof props.variant>, string> = {
     primary: 'border-transparent bg-ink text-bg hover:opacity-90',

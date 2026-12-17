@@ -1,5 +1,11 @@
-# 三个容器：db（Postgres+pgvector）/ app（FastAPI）/ web（Caddy 托管前端并反代 API）
+# 三个容器 + 定时任务：db（Postgres+pgvector）/ app（FastAPI + 内置 Harness）/ scheduler / web（Caddy）
 # 首次启动前：cp .env.example .env 并填好 DB_PASSWORD 与 APP_DB_PASSWORD
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
 
 services:
   db:
@@ -17,13 +23,16 @@ services:
       # 只绑定本机，供本地开发直连；生产环境删掉这一段
       - "127.0.0.1:5432:5432"
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U keeper -d keeper"]
       interval: 10s
       retries: 5
 
   app:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     depends_on:
       db:
         condition: service_healthy
@@ -37,9 +46,11 @@ services:
       # 迁移走 owner；host 必须是 db，不能沿用 .env 里的 localhost
       DATABASE_URL_MIGRATE: postgresql+psycopg://keeper:${DB_PASSWORD}@db:5432/keeper
       DATA_DIR: /app/data
+      HARNESS_DIR: /harness
     expose:
       - "8000"
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test:
         [
@@ -53,7 +64,9 @@ services:
   # 每日任务（扫事件 → 生成提醒 → 推送 → 权重衰减）。第一价值，必须随部署启动。
   # 单独容器而不是塞进 app：scheduler 崩了不影响 API，app 发布也不打断定时器。
   scheduler:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     depends_on:
       db:
         condition: service_healthy
@@ -64,8 +77,11 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://keeper_app:${APP_DB_PASSWORD}@db:5432/keeper
       DATA_DIR: /app/data
+      HARNESS_ENABLED: "false"
+      HARNESS_PREWARM: "false"
     command: ["uv", "run", "python", "-m", "app.jobs.daily", "--serve"]
     restart: unless-stopped
+    logging: *default-logging
 
   web:
     build: ./frontend
@@ -79,6 +95,7 @@ services:
       - "80:80"
       - "443:443"
     restart: unless-stopped
+    logging: *default-logging
 
 # 2026-11-06 起没有 assistant 侧车容器（docs/40 H1）：
 # Harness 由 app 进程按用户孵化 `dsh --profile sdk` 常驻 stdio 子进程，

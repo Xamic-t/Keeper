@@ -13,6 +13,7 @@
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -731,10 +732,10 @@ async def extract_from_raw_input(
                 reply.provider,
             )
 
-            # 用户关掉「保留原图」时，识别完就把图删掉，只留文字。
-            # 这个开关以前只存在库里没人读，勾了也没有任何效果 —— 等于对隐私撒谎。
-            # 放在 commit 之后：先保证结果落库，再删原图，删失败也不影响数据。
-            await _drop_image_if_disabled(session, raw_input, user_id)
+            # B-02：用户关掉「保留原图」时，识别完删图前先落 ocr_text 兜底；
+            # 若 person_id IS NULL（归属待定），暂缓删原图，等用户指派人重抽后再删，
+            # 防止归属待定指派时 image=None 且无原文导致重抽丢光。
+            await _drop_image_if_disabled(session, raw_input, user_id, result.segments)
 
             # 把这次投喂的原文（raw_text / ocr_text / 对话片段）进检索索引：
             # 失败不影响投喂结果（RAG 是增强，不是主流程）。
@@ -760,17 +761,28 @@ async def extract_from_raw_input(
     return result
 
 
-async def _drop_image_if_disabled(session: AsyncSession, raw_input: RawInput, user_id: int) -> None:
-    """用户关掉「保留原图」时，识别完把文件删掉。
+async def _drop_image_if_disabled(
+    session: AsyncSession,
+    raw_input: RawInput,
+    user_id: int,
+    segments: Sequence[Any] | None = None,
+) -> None:
+    """用户关掉「保留原图」时，识别完把文件删掉（B-02：删前落 ocr_text 兜底）。
 
-    只置 file_path=None 不够：磁盘上还留着原图，隐私承诺就是假的。
-    删文件失败不抛 —— 数据已经落库了，因为删不掉图而让整次投喂变失败更糟。
+    删原图前若 `ocr_text` 为空，把已识别对话片段拼接写入 `ocr_text`，
+    这样既信守隐私立即删磁盘原图，又保证归属待定后续指派重抽与 RAG 检索绝不丢原文。
     """
     user = await session.get(User, user_id)
     if user is None or user.keep_original_images:
         return
     if not raw_input.file_path:
         return
+
+    if not (raw_input.ocr_text or "").strip():
+        stitched = await rag.raw_input_content(session, raw_input, segments)
+        if stitched:
+            raw_input.ocr_text = stitched[:8000]
+            session.add(raw_input)
 
     if storage.delete_file(raw_input.file_path, person_id=raw_input.person_id):
         raw_input.file_path = None

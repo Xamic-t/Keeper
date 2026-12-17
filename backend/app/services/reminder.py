@@ -530,6 +530,8 @@ async def to_todo(session: AsyncSession, reminder_id: int, user_id: int) -> Todo
         )
 
     payload = reminder.payload or {}
+    policy = "once" if reminder.remind_on is not None else "none"
+    offsets = [0] if reminder.remind_on is not None else []
     todo = Todo(
         user_id=user_id,
         person_id=reminder.person_id,
@@ -539,9 +541,16 @@ async def to_todo(session: AsyncSession, reminder_id: int, user_id: int) -> Todo
         source_id=reminder_id,
         ai_reason="；".join(str(item) for item in (payload.get("reasons") or [])) or None,
         due_date=reminder.remind_on,
+        remind_policy=policy,
+        remind_offsets=offsets,
         status="open",
     )
     session.add(todo)
+    await session.flush()
+    # B-05：提醒转出的待办同步生成 todo_reminders 计划，避免调度器漏推
+    from app.services import todo as todo_service
+
+    await todo_service._replace_plans(session, todo, policy, offsets)
     await session.commit()
     return todo
 

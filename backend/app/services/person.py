@@ -636,6 +636,34 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
         .all()
     )
 
+    person_tags = (
+        (
+            await session.execute(
+                select(PersonTag)
+                .where(PersonTag.person_id == person_id)
+                .order_by(PersonTag.category, PersonTag.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    from app.models.preference import InferredPreference
+
+    inferred_prefs = (
+        (
+            await session.execute(
+                select(InferredPreference)
+                .where(
+                    InferredPreference.person_id == person_id,
+                    InferredPreference.status == "active",
+                )
+                .order_by(InferredPreference.confidence.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
     return {
         "person": {
             "id": detail.person.id,
@@ -643,36 +671,76 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
             "aliases": detail.person.aliases,
             "platform_ids": detail.person.platform_ids,
             "contact": detail.person.contact,
+            "subject_type": detail.person.subject_type,
+            "profile": detail.person.profile,
             "note": detail.person.note,
             "summary": detail.person.summary,
             "created_at": detail.person.created_at.isoformat(),
         },
         "relationship": {
+            "circle": detail.relationship.circle,
             "roles": detail.relationship.roles,
             "stage": detail.relationship.stage,
             "stage_source": detail.relationship.stage_source,
+            "birthday_type": detail.relationship.birthday_type,
             "birthday_solar": (
                 detail.relationship.birthday_solar.isoformat()
                 if detail.relationship.birthday_solar
                 else None
             ),
             "birthday_lunar": detail.relationship.birthday_lunar,
+            "gift_budget_min": (
+                str(detail.relationship.gift_budget_min)
+                if detail.relationship.gift_budget_min is not None
+                else None
+            ),
+            "gift_budget_max": (
+                str(detail.relationship.gift_budget_max)
+                if detail.relationship.gift_budget_max is not None
+                else None
+            ),
             "taboo": detail.relationship.taboo,
+            "temp_score": detail.relationship.temp_score,
+            "temp_trend": detail.relationship.temp_trend,
+            "last_interaction_at": (
+                detail.relationship.last_interaction_at.isoformat()
+                if detail.relationship.last_interaction_at
+                else None
+            ),
             "total_in": str(detail.relationship.total_in),
             "total_out": str(detail.relationship.total_out),
         },
         "facts": [
             {
+                "id": fact.id,
                 "content": fact.content,
                 "category": fact.category,
+                "layer": fact.layer,
                 "weight": fact.weight,
                 "confidence": fact.confidence,
                 "evidence": fact.evidence,
+                "captured_by": fact.captured_by,
+                "captured_at": fact.captured_at.isoformat() if fact.captured_at else None,
                 "created_at": fact.created_at.isoformat(),
             }
             for fact in facts
         ],
         "tags": [{"key": tag.key, "value": tag.value} for tag in tags],
+        "person_tags": [
+            {"category": pt.category, "label": pt.label} for pt in person_tags
+        ],
+        "inferred_preferences": [
+            {
+                "kind": ip.kind,
+                "product_id": ip.product_id,
+                "label": ip.label,
+                "price_label": ip.price_label,
+                "reason": ip.reason,
+                "evidence_fact_ids": ip.evidence_fact_ids,
+                "confidence": ip.confidence,
+            }
+            for ip in inferred_prefs
+        ],
         "ledger": [
             {
                 "direction": ledger.direction,
@@ -689,6 +757,7 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
                 "title": event.title,
                 "occurs_on": event.occurs_on.isoformat(),
                 "rrule": event.rrule,
+                "lunar": event.lunar,
             }
             for event in events
         ],

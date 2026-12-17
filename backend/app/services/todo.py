@@ -255,7 +255,7 @@ async def delete_todo(session: AsyncSession, todo_id: int) -> None:
 async def _replace_plans(
     session: AsyncSession, todo: Todo, policy: str, offsets: list[int]
 ) -> None:
-    """删掉未发出的计划，按当前策略重铺。已 sent 的保留（审计）。"""
+    """删掉未发出的计划，按当前策略重铺。已 sent/skipped 的日期跳过防撞唯一约束（B-05）。"""
     if todo.id is None:
         return
     await session.execute(
@@ -263,10 +263,21 @@ async def _replace_plans(
             TodoReminder.todo_id == todo.id, TodoReminder.status == "pending"
         )
     )
+    existing_days = set(
+        (
+            await session.execute(
+                select(TodoReminder.remind_on).where(TodoReminder.todo_id == todo.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     today = local_today()
     for remind_on, offset in plan_reminders(
         policy=policy, offsets=offsets, due_date=todo.due_date, today=today
     ):
+        if remind_on in existing_days:
+            continue
         session.add(
             TodoReminder(
                 user_id=todo.user_id,

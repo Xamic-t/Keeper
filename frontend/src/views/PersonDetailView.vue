@@ -94,15 +94,26 @@ const newField = reactive({ label: '', type: 'text', layer: 'meta' })
 
 const editForm = reactive({
   nickname: '',
+  aliases: '',
   note: '',
   subject_type: 'personal',
   stage: 'familiar',
   roles: [] as string[],
   budget_min: '',
   budget_max: '',
+  birthday_type: 'none' as 'none' | 'solar' | 'lunar',
   birthday_solar: '',
+  birthday_lunar_month: '',
+  birthday_lunar_day: '',
+  birthday_lunar_leap: false,
   taboo: '',
 })
+
+const BIRTHDAY_TYPE_OPTIONS = [
+  { value: 'none', label: '未填' },
+  { value: 'solar', label: '公历' },
+  { value: 'lunar', label: '农历' },
+]
 
 const factForm = reactive({ content: '', weight: 1 })
 const manualFact = reactive({
@@ -206,6 +217,7 @@ const FACT_CAT_LABELS: Record<string, string> = Object.fromEntries(
 const isPool = computed(() => detail.value?.relationship.circle === 'pool')
 
 const moreMenuItems = computed<MenuItem[]>(() => [
+  { key: 'ingest_for_person', label: '给 TA 投喂', icon: 'photos' },
   {
     key: 'toggle_circle',
     label: isPool.value ? '移入核心圈' : '移回泛客池',
@@ -510,13 +522,19 @@ function openEditSheet() {
   if (!detail.value) return
   const rel = detail.value.relationship
   editForm.nickname = detail.value.nickname
+  editForm.aliases = (detail.value.aliases ?? []).join('、')
   editForm.note = detail.value.note ?? ''
   editForm.subject_type = detail.value.subject_type ?? 'personal'
   editForm.stage = rel.stage
   editForm.roles = [...(rel.roles ?? [])]
   editForm.budget_min = rel.gift_budget_min ?? ''
   editForm.budget_max = rel.gift_budget_max ?? ''
+  editForm.birthday_type =
+    rel.birthday_type === 'lunar' ? 'lunar' : rel.birthday_type === 'solar' ? 'solar' : 'none'
   editForm.birthday_solar = rel.birthday_solar ?? ''
+  editForm.birthday_lunar_month = rel.birthday_lunar?.month ? String(rel.birthday_lunar.month) : ''
+  editForm.birthday_lunar_day = rel.birthday_lunar?.day ? String(rel.birthday_lunar.day) : ''
+  editForm.birthday_lunar_leap = Boolean(rel.birthday_lunar?.is_leap)
   editForm.taboo = rel.taboo.join('、')
   customRoleInput.value = ''
   editSheetOpen.value = true
@@ -545,17 +563,41 @@ async function saveArchive() {
     toast.warning('称呼不能为空')
     return
   }
+  if (editForm.birthday_type === 'solar' && !editForm.birthday_solar) {
+    toast.warning('选了公历生日，请填具体日期')
+    return
+  }
+  if (editForm.birthday_type === 'lunar') {
+    const m = Number(editForm.birthday_lunar_month)
+    const d = Number(editForm.birthday_lunar_day)
+    if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(d) || d < 1 || d > 30) {
+      toast.warning('农历生日请填合法的月（1-12）和日（1-30）')
+      return
+    }
+  }
   saving.value = true
   try {
-    const profilePayload: Record<string, unknown> = {}
+    // B-09：以已有 profile 为底合并，保留被停用自定义字段的历史值不丢失
+    const profilePayload: Record<string, unknown> = {
+      ...((detail.value.profile as Record<string, unknown>) ?? {}),
+    }
     for (const field of profileFields.value) {
       const value = profileForm[field.key]
-      if (value === undefined || value === null || value === '') continue
-      profilePayload[field.key] = value
+      if (value === undefined || value === null || value === '') {
+        delete profilePayload[field.key]
+      } else {
+        profilePayload[field.key] = value
+      }
     }
+
+    const aliases = editForm.aliases
+      .split(/[、,，\n]+/)
+      .map((item) => item.trim())
+      .filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx)
 
     await api.patch(`/persons/${personId.value}`, {
       nickname: editForm.nickname.trim(),
+      aliases,
       note: editForm.note.trim(),
       subject_type: editForm.subject_type,
       profile: profilePayload,
@@ -572,16 +614,22 @@ async function saveArchive() {
         .filter(Boolean),
     }
 
-    const originalBirthday = detail.value.relationship.birthday_solar ?? ''
-    if (editForm.birthday_solar !== originalBirthday) {
-      if (editForm.birthday_solar) {
-        relBody.birthday_type = 'solar'
-        relBody.birthday_solar = editForm.birthday_solar
-      } else {
-        relBody.birthday_type = null
-        relBody.birthday_solar = null
-        relBody.birthday_lunar = null
+    if (editForm.birthday_type === 'solar') {
+      relBody.birthday_type = 'solar'
+      relBody.birthday_solar = editForm.birthday_solar
+      relBody.birthday_lunar = null
+    } else if (editForm.birthday_type === 'lunar') {
+      relBody.birthday_type = 'lunar'
+      relBody.birthday_solar = null
+      relBody.birthday_lunar = {
+        month: Number(editForm.birthday_lunar_month),
+        day: Number(editForm.birthday_lunar_day),
+        is_leap: editForm.birthday_lunar_leap,
       }
+    } else {
+      relBody.birthday_type = null
+      relBody.birthday_solar = null
+      relBody.birthday_lunar = null
     }
 
     await api.patch(`/persons/${personId.value}/relationship`, relBody)
@@ -861,7 +909,12 @@ async function toggleCircle() {
   }
 }
 
+function goIngestForPerson() {
+  void router.push({ name: 'ingest', query: { person_id: String(personId.value) } })
+}
+
 function onMoreSelect(key: string) {
+  if (key === 'ingest_for_person') goIngestForPerson()
   if (key === 'toggle_circle') void toggleCircle()
   if (key === 'export') void exportJson()
   if (key === 'delete') void removePerson()
@@ -921,6 +974,7 @@ watch(personId, (next, prev) => {
         <KIcon name="chev" :size="12" />
         <span class="text-ink-2">{{ detail?.nickname ?? '档案' }}</span>
         <div v-if="detail" class="ml-auto flex items-center gap-1.5">
+          <KButton variant="text" size="sm" @click="goIngestForPerson">给 TA 投喂</KButton>
           <KButton variant="line" size="sm" @click="openEditSheet">编辑</KButton>
           <KButton variant="text" size="sm" @click="exportJson">导出 JSON</KButton>
           <KMenu :items="moreMenuItems" @select="onMoreSelect">
@@ -947,6 +1001,9 @@ watch(personId, (next, prev) => {
             <h1 class="font-serif text-[36px] font-bold leading-[1.15] text-ink">
               {{ detail.nickname }}
             </h1>
+            <p v-if="detail.aliases.length" class="mt-1 text-[13px] text-ink-3">
+              又称：{{ detail.aliases.join(' · ') }}
+            </p>
             <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13.5px] text-ink-2">
               <span>{{ subjectLabel }}</span>
               <template v-if="rolesText">
@@ -1619,6 +1676,12 @@ watch(personId, (next, prev) => {
       <div class="space-y-4">
         <KInput v-model="editForm.nickname" label="称呼" maxlength="50" />
 
+        <KInput
+          v-model="editForm.aliases"
+          label="别名 / 微信备注（用顿号或逗号分开）"
+          placeholder="比如：老王、王总、David"
+        />
+
         <div>
           <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">主体</div>
           <KSegmented
@@ -1691,12 +1754,45 @@ watch(personId, (next, prev) => {
           />
         </div>
 
-        <KInput
-          v-model="editForm.birthday_solar"
-          label="生日（公历，可留空）"
-          type="date"
-          tabular
-        />
+        <div>
+          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">生日</div>
+          <KSegmented
+            :model-value="editForm.birthday_type"
+            :options="BIRTHDAY_TYPE_OPTIONS"
+            full-width
+            @update:model-value="(v) => { editForm.birthday_type = (v as 'none' | 'solar' | 'lunar') }"
+          />
+          <div v-if="editForm.birthday_type === 'solar'" class="mt-2.5">
+            <KInput
+              v-model="editForm.birthday_solar"
+              label="公历日期"
+              type="date"
+              tabular
+            />
+          </div>
+          <div v-else-if="editForm.birthday_type === 'lunar'" class="mt-2.5 space-y-2">
+            <div class="grid grid-cols-2 gap-2.5">
+              <KInput
+                v-model="editForm.birthday_lunar_month"
+                label="农历月（1-12）"
+                inputmode="numeric"
+                tabular
+                placeholder="如 8"
+              />
+              <KInput
+                v-model="editForm.birthday_lunar_day"
+                label="农历日（1-30）"
+                inputmode="numeric"
+                tabular
+                placeholder="如 15"
+              />
+            </div>
+            <label class="flex items-center gap-2 text-[13px] text-ink-2">
+              <KCheck v-model="editForm.birthday_lunar_leap" />
+              <span>闰月</span>
+            </label>
+          </div>
+        </div>
 
         <KInput
           v-model="editForm.taboo"

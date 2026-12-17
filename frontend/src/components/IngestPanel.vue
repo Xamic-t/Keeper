@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { RawInputOut, TodayIngestSummary } from '@/api/types'
+import type { PersonListItem, RawInputOut, TodayIngestSummary } from '@/api/types'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import { validateUploadFiles } from '@/lib/uploadLimits'
 import {
   KButton,
   KIcon,
+  KSelect,
   KSpinner,
   KTextarea,
   SectionHeader,
@@ -19,17 +21,187 @@ const emit = defineEmits<{
   navigateConfirm: []
 }>()
 
+const route = useRoute()
 const toast = useToast()
 const confirm = useConfirm()
 
 const items = ref<RawInputOut[]>([])
+const persons = ref<PersonListItem[]>([])
+const selectedPersonId = ref<number | null>(null)
 const todaySummary = ref<TodayIngestSummary | null>(null)
 const busyActionId = ref<number | null>(null)
 const text = ref('')
 const uploading = ref(false)
 const sendingText = ref(false)
+const sendingAudio = ref(false)
 const statusNotice = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const audioInput = ref<HTMLInputElement | null>(null)
+
+// ── 语音录制（≤180s / ≤10MB）─────────────────────────────
+const MAX_AUDIO_SECONDS = 180
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024
+const recording = ref(false)
+const recordSeconds = ref(0)
+let mediaRecorder: MediaRecorder | null = null
+let mediaStream: MediaStream | null = null
+let recordChunks: BlobPart[] = []
+let recordTimer: number | null = null
+let discardRecording = false
+
+const personOptions = computed(() => [
+  { label: '自动识别归属', value: 0 },
+  ...persons.value.map((p) => ({ label: p.nickname, value: p.id })),
+])
+
+const recordClock = computed(() => {
+  const m = Math.floor(recordSeconds.value / 60)
+  const s = recordSeconds.value % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+})
+
+function syncPersonFromRoute() {
+  const raw = route.query.person_id
+  const val = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (Number.isFinite(val) && val > 0) {
+    selectedPersonId.value = val
+  }
+}
+
+async function loadPersons() {
+  try {
+    const payload = await api.raw<{ data: PersonListItem[] }>('/persons?size=100')
+    persons.value = payload.data
+  } catch {
+    // 加载失败不影响正常自动识别投喂
+  }
+}
+
+function cleanupRecorder() {
+  if (recordTimer !== null) {
+    window.clearInterval(recordTimer)
+    recordTimer = null
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach((track) => track.stop())
+    mediaStream = null
+  }
+  mediaRecorder = null
+  recording.value = false
+}
+
+async function uploadAudioFile(file: File, durationS?: number) {
+  if (file.size > MAX_AUDIO_BYTES) {
+    toast.warning('音频不能超过 10MB')
+    return
+  }
+  sendingAudio.value = true
+  try {
+    const body = new FormData()
+    body.append('file', file)
+    if (selectedPersonId.value) {
+      body.append('person_id', String(selectedPersonId.value))
+    }
+    if (durationS && durationS > 0) {
+      body.append('duration_s', String(Math.min(MAX_AUDIO_SECONDS, Math.round(durationS))))
+    }
+    const res = await api.post<{
+      items: { raw_input_id: number | null; duplicate?: boolean }[]
+      queued: number
+    }>('/ingest/audio', body, { timeoutMs: 120_000 })
+    if (res.items?.[0]?.duplicate) {
+      toast.info('这段语音已经投喂过，自动跳过')
+    } else {
+      toast.success('语音已提交，正在转写并提取…')
+    }
+    await load()
+    startPolling()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '语音上传失败')
+  } finally {
+    sendingAudio.value = false
+  }
+}
+
+async function startRecording() {
+  if (recording.value || sendingAudio.value) return
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof MediaRecorder === 'undefined'
+  ) {
+    toast.warning('当前浏览器不支持直接录音，请点右侧选择音频文件')
+    return
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : ''
+    mediaRecorder = mimeType
+      ? new MediaRecorder(mediaStream, { mimeType })
+      : new MediaRecorder(mediaStream)
+    recordChunks = []
+    discardRecording = false
+    recordSeconds.value = 0
+
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) recordChunks.push(ev.data)
+    }
+    mediaRecorder.onstop = () => {
+      const elapsed = recordSeconds.value
+      const type = mediaRecorder?.mimeType || 'audio/webm'
+      const chunks = [...recordChunks]
+      recordChunks = []
+      cleanupRecorder()
+      if (discardRecording || !chunks.length) return
+      const ext = type.includes('ogg') ? 'ogg' : type.includes('mp4') ? 'm4a' : 'webm'
+      const blob = new Blob(chunks, { type })
+      const file = new File([blob], `voice-${Date.now()}.${ext}`, { type })
+      void uploadAudioFile(file, Math.max(1, elapsed))
+    }
+
+    mediaRecorder.start(250)
+    recording.value = true
+    recordTimer = window.setInterval(() => {
+      recordSeconds.value += 1
+      if (recordSeconds.value >= MAX_AUDIO_SECONDS) {
+        stopRecording()
+      }
+    }, 1000)
+  } catch {
+    cleanupRecorder()
+    toast.error('未获取到麦克风权限，可改用上传音频文件')
+  }
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop()
+  }
+}
+
+function cancelRecording() {
+  discardRecording = true
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop()
+  } else {
+    cleanupRecorder()
+  }
+}
+
+function pickAudio() {
+  audioInput.value?.click()
+}
+
+function onAudioInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) void uploadAudioFile(file)
+}
 
 interface QueueItem {
   key: string
@@ -165,13 +337,18 @@ async function uploadOne(item: QueueItem) {
   try {
     const body = new FormData()
     body.append('files', item.file)
-    const result = await api.post<{ items: { raw_input_id: number | null }[]; queued: number }>(
-      '/ingest/image',
-      body,
-      { timeoutMs: 120_000 },
-    )
+    if (selectedPersonId.value) {
+      body.append('person_id', String(selectedPersonId.value))
+    }
+    const result = await api.post<{
+      items: { raw_input_id: number | null; duplicate?: boolean }[]
+      queued: number
+    }>('/ingest/image', body, { timeoutMs: 120_000 })
     item.rawInputId = result.items?.[0]?.raw_input_id ?? null
     item.status = 'done'
+    if (result.items?.[0]?.duplicate) {
+      toast.info(`「${item.file.name}」已经传过，自动跳过`)
+    }
   } catch (err) {
     item.status = 'failed'
     item.error = err instanceof Error ? err.message : '上传失败'
@@ -217,7 +394,10 @@ async function sendText() {
   if (!text.value.trim() || sendingText.value) return
   sendingText.value = true
   try {
-    await api.post('/ingest/text', { text: text.value.trim() })
+    await api.post('/ingest/text', {
+      text: text.value.trim(),
+      person_id: selectedPersonId.value || undefined,
+    })
     text.value = ''
     toast.success('收到，正在后台识别…')
     await load()
@@ -231,6 +411,7 @@ async function sendText() {
 
 function displayName(item: RawInputOut) {
   if (item.original_filename) return item.original_filename
+  if (item.kind === 'audio') return `语音 ${formatTime(item.created_at)}`
   return item.kind === 'text' ? '一句话投喂' : `截图 ${formatTime(item.created_at)}`
 }
 
@@ -292,7 +473,14 @@ async function copyResultLink(rawInputId: number) {
   }
 }
 
+watch(
+  () => route.query.person_id,
+  () => syncPersonFromRoute(),
+)
+
 onMounted(async () => {
+  syncPersonFromRoute()
+  void loadPersons()
   try {
     await load()
   } catch (err) {
@@ -302,11 +490,28 @@ onMounted(async () => {
   if (items.value.some(isBusy)) startPolling()
 })
 
-onUnmounted(stopPolling)
+onUnmounted(() => {
+  stopPolling()
+  cancelRecording()
+})
 </script>
 
 <template>
   <div>
+    <!-- 可选归属联系人 -->
+    <div v-if="persons.length" class="mb-3 flex items-center gap-2.5">
+      <span class="shrink-0 text-[12.5px] text-ink-3">这是谁</span>
+      <div class="w-48">
+        <KSelect
+          :model-value="selectedPersonId ?? 0"
+          :options="personOptions"
+          data-testid="ingest-person-select"
+          @update:model-value="(v) => { const n = Number(v); selectedPersonId = n > 0 ? n : null }"
+        />
+      </div>
+      <span v-if="selectedPersonId" class="text-[12px] text-ink-3">本次投喂直接归到此人</span>
+    </div>
+
     <!-- 大号选截图区 -->
     <button
       type="button"
@@ -392,11 +597,67 @@ onUnmounted(stopPolling)
       </div>
     </div>
 
-    <!-- 分隔线：或者记一句 -->
+    <!-- 分隔线：或者语音 / 记一句 -->
     <div class="my-[18px] flex items-center gap-3 text-[12px] text-ink-3">
       <span class="h-px flex-1 bg-line" />
-      <span>或者记一句</span>
+      <span>语音或记一句</span>
       <span class="h-px flex-1 bg-line" />
+    </div>
+
+    <!-- 语音投喂行（单手录音 ≤180s 或选音频文件） -->
+    <div
+      class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-bg-2/60 px-3.5 py-2.5"
+      data-testid="ingest-audio-bar"
+    >
+      <div class="flex items-center gap-2.5">
+        <KIcon name="mic" :size="18" :class="recording ? 'text-seal' : 'text-ink-2'" />
+        <template v-if="recording">
+          <span class="num text-[13.5px] font-semibold text-seal">
+            录音中 {{ recordClock }} / 03:00
+          </span>
+        </template>
+        <template v-else>
+          <span class="text-[13px] text-ink-2">口述一段聊天要点（≤3 分钟，自动转写抽取）</span>
+        </template>
+      </div>
+      <div class="flex items-center gap-2">
+        <template v-if="recording">
+          <KButton variant="text" size="sm" @click="cancelRecording">取消</KButton>
+          <KButton variant="seal" size="sm" data-testid="audio-stop-btn" @click="stopRecording">
+            完成并提交
+          </KButton>
+        </template>
+        <template v-else>
+          <KButton
+            variant="line"
+            size="sm"
+            :loading="sendingAudio"
+            :disabled="sendingAudio"
+            data-testid="audio-record-btn"
+            @click="startRecording"
+          >
+            <KIcon name="mic" :size="14" />
+            <span>开始录音</span>
+          </KButton>
+          <KButton
+            variant="text"
+            size="sm"
+            :disabled="sendingAudio"
+            data-testid="audio-pick-btn"
+            @click="pickAudio"
+          >
+            选音频
+          </KButton>
+        </template>
+      </div>
+      <input
+        ref="audioInput"
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg,.flac"
+        class="hidden"
+        :disabled="sendingAudio"
+        @change="onAudioInput"
+      />
     </div>
 
     <div class="space-y-3">
@@ -446,11 +707,14 @@ onUnmounted(stopPolling)
             <img :src="thumbUrl(item)" alt="" loading="lazy" class="h-full w-full object-cover" />
           </button>
           <span v-else class="grid h-10 w-10 shrink-0 place-items-center rounded-[7px] bg-bg-2 text-ink-3">
-            <KIcon name="chat" :size="18" />
+            <KIcon :name="item.kind === 'audio' ? 'mic' : 'chat'" :size="18" />
           </span>
 
           <div class="min-w-0 flex-1">
             <div class="truncate text-ink">{{ displayName(item) }}</div>
+            <div v-if="item.raw_text" class="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-ink-2">
+              {{ item.raw_text }}
+            </div>
             <div class="num text-[12px] text-ink-3">{{ formatTime(item.created_at) }}</div>
           </div>
 

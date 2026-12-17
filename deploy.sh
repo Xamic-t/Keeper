@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键部署：拉代码 → 建镜像 → 起容器 → 跑迁移。
+# 一键部署：拉代码 → 建镜像 → 起容器 → 跑迁移 → 初始化知识库 → 健康检查。
 #
 # 用法：
 #   ./deploy.sh          # 正常部署
@@ -34,11 +34,15 @@ done
 echo "==> 跑数据库迁移"
 docker compose exec -T app uv run alembic upgrade head
 
-echo "==> 健康检查"
+echo "==> 幂等同步内置礼赠知识库（catalog_chunks）"
+docker compose exec -T app uv run python scripts/seed_catalog.py
+
+echo "==> 容器内健康检查（避免 Caddy 开启 HTTPS 后 HTTP 308 误判）"
 healthy=0
 for _ in $(seq 1 20); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/health || true)
-  if [ "$code" = "200" ]; then
+  if docker compose exec -T app uv run python -c \
+    "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5); assert r.status == 200" \
+    >/dev/null 2>&1; then
     healthy=1
     break
   fi
@@ -49,9 +53,11 @@ if [ "$healthy" != "1" ]; then
   exit 1
 fi
 
-echo "==> 检查 scheduler 是否在跑"
-if ! docker compose ps --status running --services | grep -qx scheduler; then
-  echo "scheduler 没起来，提醒任务不会触发。看日志：docker compose logs -f scheduler" >&2
-  exit 1
-fi
-echo "部署完成：API + scheduler + web 都在运行。"
+echo "==> 检查 scheduler 与 web 是否在跑"
+for svc in scheduler web; do
+  if ! docker compose ps --status running --services | grep -qx "$svc"; then
+    echo "$svc 没起来。看日志：docker compose logs -f $svc" >&2
+    exit 1
+  fi
+done
+echo "部署完成：API（含 Harness）+ scheduler + web 都在运行。"

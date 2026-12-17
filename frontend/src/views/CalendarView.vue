@@ -8,9 +8,11 @@ import zhCn from '@fullcalendar/core/locales/zh-cn'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { type DateClickArg } from '@fullcalendar/interaction'
 import FullCalendar from '@fullcalendar/vue3'
-import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
+import { api } from '@/api/client'
+import type { PersonListItem } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import { useCalendarStore, type CalendarEvent, type Tone } from '@/stores/calendar'
 import {
@@ -26,10 +28,13 @@ import {
   useToast,
 } from '@/ui'
 
+const route = useRoute()
 const router = useRouter()
 const store = useCalendarStore()
 const toast = useToast()
 const confirm = useConfirm()
+const calendarRef = ref<InstanceType<typeof FullCalendar> | null>(null)
+const persons = ref<PersonListItem[]>([])
 
 const coarsePointer = window.matchMedia('(pointer: coarse)').matches
 
@@ -38,8 +43,29 @@ function dayOf(value: Date): string {
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
 }
 
+function parseQueryDate(raw: unknown): string | null {
+  const text = Array.isArray(raw) ? raw[0] : raw
+  if (typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text)) return text
+  return null
+}
+
 const todayIso = dayOf(new Date())
-const selectedDate = ref(todayIso)
+const initialQueryDate = parseQueryDate(route.query.date)
+const selectedDate = ref(initialQueryDate ?? todayIso)
+
+const personOptions = computed(() => [
+  { label: '不关联特定人', value: 0 },
+  ...persons.value.map((p) => ({ label: p.nickname, value: p.id })),
+])
+
+async function loadPersons() {
+  try {
+    const payload = await api.raw<{ data: PersonListItem[] }>('/persons?size=100')
+    persons.value = payload.data
+  } catch {
+    // 联系人下拉加载失败不阻塞日历
+  }
+}
 
 function isSealEvent(tone: Tone, day: string): boolean {
   return tone === 'danger' || tone === 'deep' || tone === 'warn' || day === todayIso
@@ -142,7 +168,7 @@ function openAgendaItem(ev: CalendarEvent) {
 
 // ── 新建 / 删除事件 ──────────────────────────────────────
 const createOpen = ref(false)
-const createForm = reactive({ title: '', occurs_on: '', type: 'custom' })
+const createForm = reactive({ title: '', occurs_on: '', type: 'custom', person_id: 0 })
 const eventTarget = ref<{ id: number; title: string } | null>(null)
 const eventBusy = ref(false)
 
@@ -155,6 +181,8 @@ function openCreate() {
   createForm.title = ''
   createForm.occurs_on = selectedDate.value || todayIso
   createForm.type = 'custom'
+  createForm.person_id = 0
+  if (!persons.value.length) void loadPersons()
   createOpen.value = true
 }
 
@@ -173,6 +201,7 @@ async function saveCreate() {
       title: createForm.title.trim(),
       occurs_on: createForm.occurs_on,
       type: createForm.type,
+      person_id: createForm.person_id > 0 ? createForm.person_id : null,
     })
     createOpen.value = false
     toast.success('已加上')
@@ -235,6 +264,7 @@ async function saveSheet(clear = false) {
 const calendarOptions = reactive<CalendarOptions>({
   plugins: [dayGridPlugin, interactionPlugin],
   initialView: 'dayGridMonth',
+  initialDate: initialQueryDate ?? undefined,
   locale: zhCn,
   height: 'auto',
   headerToolbar: { left: 'prev,next today', center: 'title', right: '' },
@@ -268,6 +298,20 @@ const selectedDateLabel = computed(() => {
 })
 
 const errorText = computed(() => store.error ?? '')
+
+watch(
+  () => route.query.date,
+  (raw) => {
+    const next = parseQueryDate(raw)
+    if (!next) return
+    selectedDate.value = next
+    calendarRef.value?.getApi().gotoDate(next)
+  },
+)
+
+onMounted(() => {
+  void loadPersons()
+})
 </script>
 
 <template>
@@ -304,7 +348,7 @@ const errorText = computed(() => store.error ?? '')
     >
       <!-- FullCalendar 网格（DOM 结构不改） -->
       <div class="min-w-0">
-        <FullCalendar :options="calendarOptions">
+        <FullCalendar ref="calendarRef" :options="calendarOptions">
           <template #eventContent="arg">
             <span
               v-if="coarsePointer"
@@ -419,6 +463,14 @@ const errorText = computed(() => store.error ?? '')
           label="类型"
           :options="EVENT_TYPES"
           @update:model-value="(v) => { createForm.type = String(v ?? 'custom') }"
+        />
+        <KSelect
+          v-if="persons.length"
+          :model-value="createForm.person_id"
+          label="关联联系人（可选）"
+          :options="personOptions"
+          data-testid="calendar-event-person-select"
+          @update:model-value="(v) => { createForm.person_id = Number(v ?? 0) }"
         />
       </div>
       <template #footer>

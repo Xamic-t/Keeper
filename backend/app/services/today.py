@@ -176,13 +176,23 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
 
 
 async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
-    """最近 3 条动态：事实与往来混排。"""
+    """最近 10 条动态：分别取最新确认事实与最新确认往来合并按时间倒序（B-06 防饿死往来）。"""
     facts = (
         await session.execute(
             select(Fact, Person.nickname)
             .join(Person, Person.id == Fact.person_id)
             .where(Fact.status == "confirmed")
             .order_by(Fact.created_at.desc())
+            .limit(RECENT_LIMIT)
+        )
+    ).all()
+
+    ledgers = (
+        await session.execute(
+            select(Ledger, Person.nickname)
+            .join(Person, Person.id == Ledger.person_id)
+            .where(Ledger.status == "confirmed")
+            .order_by(Ledger.created_at.desc())
             .limit(RECENT_LIMIT)
         )
     ).all()
@@ -197,27 +207,16 @@ async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
         }
         for fact, nickname in facts
     ]
-
-    if len(items) < RECENT_LIMIT:
-        ledgers = (
-            await session.execute(
-                select(Ledger, Person.nickname)
-                .join(Person, Person.id == Ledger.person_id)
-                .where(Ledger.status == "confirmed")
-                .order_by(Ledger.created_at.desc())
-                .limit(RECENT_LIMIT)
-            )
-        ).all()
-        items.extend(
-            {
-                "kind": "ledger",
-                "person_id": ledger.person_id,
-                "nickname": nickname,
-                "content": f"{'收' if ledger.direction == 'in' else '付'} {ledger.amount} 元",
-                "at": ledger.created_at,
-            }
-            for ledger, nickname in ledgers
-        )
+    items.extend(
+        {
+            "kind": "ledger",
+            "person_id": ledger.person_id,
+            "nickname": nickname,
+            "content": f"{'收' if ledger.direction == 'in' else '付'} {ledger.amount} 元",
+            "at": ledger.created_at,
+        }
+        for ledger, nickname in ledgers
+    )
 
     items.sort(key=lambda entry: entry["at"], reverse=True)
     return items[:RECENT_LIMIT]

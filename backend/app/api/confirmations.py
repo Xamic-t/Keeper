@@ -48,6 +48,10 @@ class ConfirmPersonIn(BaseModel):
     circle: Literal["core", "pool"] | None = None
 
 
+class MergePersonIn(BaseModel):
+    target_person_id: int = Field(ge=1)
+
+
 class ConfirmResultOut(BaseModel):
     fact_id: int
     status: str
@@ -137,6 +141,26 @@ async def confirm_person(
     """D-11：确认前这个人不进人列表 / 档案 / 助理找人结果；可一键选落入核心圈/泛客池。"""
     result = await confirm_service.confirm_person(
         session, person_id, circle=payload.circle if payload else None
+    )
+    return ok(
+        ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
+    )
+
+
+@router.post(
+    "/persons/{person_id}/merge",
+    response_model=DataResponse[ConfirmResultOut],
+    summary="把待确认新人合并到已有联系人",
+    dependencies=[Depends(require_csrf)],
+)
+async def merge_person(
+    person_id: int,
+    payload: MergePersonIn,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """把 AI 抽出来的新人合并进已有联系人：迁移材料/事实/事件/往来并追加别名。"""
+    result = await confirm_service.merge_pending_person(
+        session, person_id, payload.target_person_id
     )
     return ok(
         ConfirmResultOut(fact_id=result.fact_id, status=result.status, cascaded=result.cascaded)
