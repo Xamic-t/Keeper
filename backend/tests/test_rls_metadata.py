@@ -42,6 +42,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
     {
         "admin_audit_logs",
         "agent_runs",
+        "background_jobs",
         "chat_messages",
         "chat_segments",
         "events",
@@ -165,7 +166,7 @@ def test_business_table_count_matches_architecture() -> None:
     2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）、
     `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）。
     """
-    assert len(_business_tables()) == 24
+    assert len(_business_tables()) == 25
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 

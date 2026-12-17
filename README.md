@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.2.1`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.3.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **[`v1.3.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.3.0)** | 2026-12-17 | **生产级可靠性与运维治理升级**：新增基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的持久化后台任务队列 `background_jobs`（Migration `0029`/`0030`，活跃 `dedup_key` 幂等防重 + 10 分钟崩溃锁自动回收 + 指数退避重试，接入全部 6 个投喂异步入口与 `scheduler` 30s 巡检，重启不丢任务）；新增 Owner 系统健康与队列治理接口 `GET /api/admin/system-health`、`POST /api/admin/jobs/retry-failed`（含 `admin_audit_logs` 审计闭环）及管理后台「系统」页签队列/RAG 监控与一键重试失败任务；`backup.sh` 支持可选 `BACKUP_PASSPHRASE`（OpenSSL AES-256-CBC + PBKDF2 加密归档）；新增 `desktop-sync/build_package.py` Win/Mac PyInstaller 跨平台打包脚本与构建单测 | Migration `0030` · 27 表（25 强制 RLS）· **122 端点**无漂移 · 后端 **`745 passed`** · 前端 **`84 passed`** · `desktop-sync` **`8 passed`** · 安全自检 **`6/6`** · 备份恢复演练（27 表 / 25 RLS + 加密解密）通过 · Playwright E2E **`16/16`** |
 | **[`v1.2.1`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.1)** | 2026-12-17 | **体验闭环与安全自检迭代**：确认队列冲突事实新增「一键替换旧记录并记下」（原子驳回同人旧事实 + 清理旧 `vector_chunks` + 重算派生标签）；修复全局搜索 `⌘K` 点击命中后跳档案页自动切至「事实」页签、展开出处并滚动高亮 `fact_id`；`SearchSheet` 打开自动聚焦 + 手机对话顶栏补齐一键检索入口；新增一键应用层安全与渗透自检脚本 `backend/scripts/security_audit.py`（未登录 401 / 缺 CSRF 403 / 5 次锁号 / 企微 SSRF 拦截 / ZIP 零路径穿越 / 双账号越权全 404，6/6 全过） | Migration `0028` · **120 端点**无漂移 · 后端 **`739 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · 安全自检 **`6/6`** · Playwright E2E **`16/16`** |
 | **[`v1.2.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.0)** | 2026-12-17 | **RAG 精度与移动端/PWA 体验升级**：偏好聚类「去句式模板前缀」向量化与 `BAAI/bge-m3` 实测重校准（`τ=0.46`，正负中位数间隔 `0.133→0.181`、`F1: 0.824→0.957`、桥接场景彻底隔离跨类噪点）；`catalog_chunks` 接入可选 Cross-Encoder 重排回退；新增用户侧全局分层检索 `GET /api/search` 与 `⌘K` 全局检索抽屉（点击直达人物高亮事实或原图灯箱）；新增簇级负反馈轻降权与节令窗口轻加权；移动端 `KSheet` 下拉关闭 + `ImageLightbox` 双击/双指缩放与左右滑切图；PWA 离线草稿保护（不缓存 `/api/`）与 Web `share_target`；同步登记 `D-36～D-39` 需求感知暂缓开发 | Migration `0028` · 26 表（24 强制 RLS）· **120 端点**无漂移 · 后端 **`737 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · Playwright E2E **`16/16`** |
 | **[`v1.1.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | 前端 v6「档案」全量重写（移除 Naive UI，改用 `src/ui/` + `reka-ui` + 纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；对话意图路由 + 拖入 Excel/CSV 暂存审核；抽取 `v7`（多图同批上下文串联 / 报价与偏好隔离 / `tag_hint` / 企业态度隔离）、综述 `v2`、状态更新冲突提示、一键原图灯箱/转写溯源、待办提醒计划预览与需求感知 v2 离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点无漂移 · 后端 `731 passed` · 前端 `83 passed` · `desktop-sync` `7 passed` · Playwright E2E `15/15`（含移动端）· RAG 离线评测 `Recall@1=92.6%` / 禁忌误推 `0%` |
@@ -28,7 +29,7 @@
 - **人工确认闸门（P0 红线）**：AI 产出的新联系人、事实、事件、往来、商品导入一律落 `pending` 态，支持盖章确认、合并待确认新人到已有联系人、行内改层级/日期/金额，以及「可能更新旧记录」冲突提示；档案页点击事实可一键打开原截图灯箱或查看原文转写。
 - **双圈层与双层画像**：区分「核心圈 / 泛客池」并提供自动升格信号检测；事实按 `meta / behavior / attitude` 三层与半衰期衰减管理，确认后异步重写 ≤150 字人物综述（`v2`）并更新 RAG 向量切片。
 - **抗干扰 RAG 与自有产品匹配**：PostgreSQL 17 + `pgvector` 混合检索 + 中文二字切词降级 + 可选 Reranker；单客偏好基于 Average Linkage 聚类与四道硬拦截（在售/限定状态、全量与同义禁忌、1.5× 预算上限、近一年送礼防重），仅落独立软建议表，绝不污染客观事实库。
-- **多端协同与安全隔离**：24 张业务表全部强制 PostgreSQL RLS（应用连库限定非 owner 角色 `keeper_app`）；同域 Cookie + CSRF；提供独立只读桌面同步小助手 [`desktop-sync/`](./desktop-sync/)（`X-Sync-Token` 最小权限，远程一键吊销，绝不代发消息）。
+- **多端协同与安全隔离**：25 张业务表全部强制 PostgreSQL RLS（应用连库限定非 owner 角色 `keeper_app`）；同域 Cookie + CSRF；持久化 `background_jobs` 队列保障异步抽取不丢任务；提供独立只读桌面同步小助手 [`desktop-sync/`](./desktop-sync/)（`X-Sync-Token` 最小权限，远程一键吊销，绝不代发消息）。
 
 ---
 
@@ -40,8 +41,8 @@
 |---|---|---|
 | **0** | **[`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md)** | 项目宪法与不可突破红线 |
 | **1** | **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** | 架构总纲（v4.0）：分层规则、RLS、错误码、依赖与模块全景 |
-| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 26 张表 Schema、索引、约束与迁移台账 |
-| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 120 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
+| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 27 张表 Schema、索引、约束与迁移台账 |
+| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 122 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
 | **4** | [`docs/技术架构/接口响应规范.md`](./docs/技术架构/接口响应规范.md) | 响应信封 `{data, meta}` / `{error}` 与稳定错误码 |
 | **5** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v2.0 全仓演进路线图 |
 | **6** | [`docs/工程治理/决策落地执行记录.md`](./docs/工程治理/决策落地执行记录.md) | 各版本实测交付台账 |
@@ -56,7 +57,7 @@
 前端      Vue 3 + TypeScript + Vite + Tailwind CSS 4 + 自建组件(src/ui) + reka-ui
           + Pinia + Vue Router + FullCalendar + PWA（纸/夜双主题）
 后端      Python 3.13 + FastAPI + SQLModel + Alembic + APScheduler
-数据      PostgreSQL 17 + pgvector（24 张业务表强制 RLS 行级隔离）
+数据      PostgreSQL 17 + pgvector（25 张业务表强制 RLS 行级隔离 + SKIP LOCKED 持久化队列）
 模型与RAG DeepSeek deepseek-flash（主）→ 通义 qwen-vl-max（备）
           硅基流动 BAAI/bge-m3（1024 维向量）+ FunAudioLLM/SenseVoiceSmall（语音 ASR）
 助理编排  dsh --profile sdk 常驻子进程 + Cordis 插件（harness/keeper-tools/）

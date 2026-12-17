@@ -7,7 +7,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { AdminAuditLog, AdminOverview, AdminUserOut, AdminUserStats } from '@/api/types'
+import type {
+  AdminAuditLog,
+  AdminOverview,
+  AdminSystemHealth,
+  AdminUserOut,
+  AdminUserStats,
+} from '@/api/types'
 import {
   formatNumber,
   formatRelative,
@@ -59,9 +65,12 @@ const AUDIT_ACTIONS: Record<string, string> = {
   reset_password: '重置密码',
   update_role: '改角色',
   update_user: '改资料',
+  retry_failed_jobs: '重试失败任务',
 }
 
 const overview = ref<AdminOverview | null>(null)
+const systemHealth = ref<AdminSystemHealth | null>(null)
+const retryingJobs = ref(false)
 const users = ref<AdminUserOut[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -121,7 +130,26 @@ async function loadAll() {
   if (list) users.value = list
   const info = await guard(() => api.get<{ status: string }>('/health'), '健康检查没返回')
   health.value = info?.status ?? 'unknown'
+  const sysHealth = await guard(
+    () => api.get<AdminSystemHealth>('/admin/system-health'),
+    '系统队列状态没取到',
+  )
+  if (sysHealth) systemHealth.value = sysHealth
   loading.value = false
+}
+
+async function retryFailedJobs() {
+  retryingJobs.value = true
+  try {
+    const res = await api.post<{ requeued: number }>('/admin/jobs/retry-failed')
+    toast.success(res.requeued > 0 ? `已重新入队 ${res.requeued} 条失败任务` : '当前没有失败任务')
+    const sysHealth = await api.get<AdminSystemHealth>('/admin/system-health')
+    systemHealth.value = sysHealth
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重试失败任务出错')
+  } finally {
+    retryingJobs.value = false
+  }
 }
 
 async function loadAudits() {
@@ -494,6 +522,68 @@ onMounted(loadAll)
             <p class="mt-3 text-[12.5px] leading-relaxed text-ink-3">
               部署或升级后先看这里：和代码里的迁移不一致，说明升级没跑完。
             </p>
+          </div>
+
+          <div v-if="systemHealth" data-testid="admin-job-queue-panel">
+            <SectionHeader title="持久化任务队列">
+              <template #action>
+                <KButton
+                  variant="line"
+                  size="sm"
+                  :loading="retryingJobs"
+                  :disabled="retryingJobs || systemHealth.jobs.failed === 0"
+                  data-testid="admin-retry-jobs-btn"
+                  @click="retryFailedJobs"
+                >
+                  重试失败任务
+                </KButton>
+              </template>
+            </SectionHeader>
+            <dl class="divide-y divide-line text-[14px]">
+              <div class="flex justify-between py-3">
+                <dt class="text-ink-3">待执行 / 运行中</dt>
+                <dd class="num text-ink">
+                  {{ systemHealth.jobs.pending }} / {{ systemHealth.jobs.running }}
+                </dd>
+              </div>
+              <div class="flex justify-between py-3">
+                <dt class="text-ink-3">失败 / 卡死(&gt;5m)</dt>
+                <dd
+                  class="num"
+                  :class="
+                    systemHealth.jobs.failed > 0 || systemHealth.jobs.stale_running > 0
+                      ? 'font-semibold text-seal'
+                      : 'text-ink'
+                  "
+                >
+                  {{ systemHealth.jobs.failed }} / {{ systemHealth.jobs.stale_running }}
+                </dd>
+              </div>
+              <div class="flex justify-between py-3">
+                <dt class="text-ink-3">投喂材料（待抽 / 处理中 / 失败）</dt>
+                <dd class="num text-ink">
+                  {{ systemHealth.raw_inputs.pending }} / {{ systemHealth.raw_inputs.processing }} /
+                  {{ systemHealth.raw_inputs.failed }}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div v-if="systemHealth" data-testid="admin-rag-health-panel">
+            <SectionHeader title="RAG 向量与知识库" />
+            <dl class="divide-y divide-line text-[14px]">
+              <div class="flex justify-between py-3">
+                <dt class="text-ink-3">向量覆盖率</dt>
+                <dd class="num text-ink">
+                  {{ systemHealth.rag.coverage_pct.toFixed(1) }}%（{{ systemHealth.rag.embedded_chunks }} /
+                  {{ systemHealth.rag.total_chunks }}）
+                </dd>
+              </div>
+              <div class="flex justify-between py-3">
+                <dt class="text-ink-3">礼赠知识卡（catalog_chunks）</dt>
+                <dd class="num text-ink">{{ systemHealth.rag.catalog_chunks }} 条</dd>
+              </div>
+            </dl>
           </div>
         </section>
 

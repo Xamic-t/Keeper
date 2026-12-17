@@ -33,3 +33,11 @@ uv run ruff check .
 uv run keeper-sync            # 启动托盘 + 本地 3 屏配置页 (http://127.0.0.1:18432)
 uv run keeper-sync --headless # 无托盘纯配置页模式
 ```
+
+## 桌面打包（macOS / Windows）
+
+```bash
+cd desktop-sync
+uv run python build_package.py --dry-run                 # 预览当前平台打包命令
+uv run --with pyinstaller python build_package.py        # 构建 dist/KeeperSync(.app / .exe)
+```

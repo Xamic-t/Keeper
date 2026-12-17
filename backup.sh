@@ -20,7 +20,18 @@ echo "==> 导出数据库到 $FILE"
 docker compose exec -T db pg_dump -U keeper -d keeper --clean --if-exists > "$FILE"
 
 # 顺手清掉 30 天前的旧备份，只留最近的
-find "$OUT_DIR" -name 'keeper-*.sql' -mtime +30 -delete
+find "$OUT_DIR" \( -name 'keeper-*.sql' -o -name 'keeper-*.sql.enc' \) -mtime +30 -delete
+
+# 可选对称加密导出：设置 BACKUP_PASSPHRASE 环境变量即用 AES-256-CBC + PBKDF2 加密并删除明文
+if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
+  ENC_FILE="${FILE}.enc"
+  openssl enc -aes-256-cbc -pbkdf2 -salt -in "$FILE" -out "$ENC_FILE" -pass env:BACKUP_PASSPHRASE
+  rm -f "$FILE"
+  SIZE=$(du -h "$ENC_FILE" | cut -f1)
+  echo "完成（已加密）：${ENC_FILE}（${SIZE}）"
+  echo "解密并恢复：openssl enc -d -aes-256-cbc -pbkdf2 -in ${ENC_FILE} -pass env:BACKUP_PASSPHRASE | docker compose exec -T db psql -U keeper -d keeper"
+  exit 0
+fi
 
 SIZE=$(du -h "$FILE" | cut -f1)
 # 变量名后面紧跟中文标点时必须加花括号：不加的话 bash 会把「（」当成变量名的一部分，

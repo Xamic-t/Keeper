@@ -297,6 +297,18 @@ export interface AdminOverview {
   system: { app_env: string; app_version: string; migration: string | null; today: string }
 }
 
+export interface AdminSystemHealth {
+  jobs: { pending: number; running: number; failed: number; stale_running: number }
+  rag: {
+    total_chunks: number
+    embedded_chunks: number
+    coverage_pct: number
+    catalog_chunks: number
+  }
+  raw_inputs: { pending: number; processing: number; failed: number }
+  generated_at: string
+}
+
 export interface AdminUserOut {
   id: number
   username: string
