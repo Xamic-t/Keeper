@@ -1,68 +1,84 @@
 # Keeper
 
-> ### 📍 当前入口（2026-12-10）
-> 接手开发 / 查看最新进度请直达 **[`docs/2026-12-10-交接-handoff.md`](./docs/2026-12-10-交接-handoff.md)** 与 **[`docs/00-索引.md`](./docs/00-索引.md)**；
-> 剩余待填密钥 / 域名 / 素材看 [`docs/待填写清单.md`](./docs/待填写清单.md)；最新代码评审见 [`docs/62-代码评审与清理报告.md`](./docs/62-代码评审与清理报告.md)。
-> 早期里程碑报告已归档至 [`docs/archive/W3-W10-完成报告.md`](./docs/archive/W3-W10-完成报告.md)。
-
 **面向私域关系维护的 AI Agent 系统。**
 
-> 用户只提供原始材料（聊天截图、一句话），系统完成多模态抽取、双层画像、
-> 关系状态判断与主动提醒。人只做两件事：投喂和查看。
+> 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
-**毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发
+**毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
+**当前版本**：`v1.1.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
-## 文档（先读这个）
+## 版本发布记录（Releases）
 
-所有设计与决策在 [`docs/`](./docs/) 里，按顺序读：
+> 每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与 GitHub Release Tag。
+
+| 版本 | 日期 | 核心交付 | 验证基线 |
+|---|---|---|---|
+| **[`v1.1.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | 前端 v6「档案」全量重写（移除 Naive UI，改用 `src/ui/` + `reka-ui` + 纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；对话意图路由 + 拖入 Excel/CSV 暂存审核；抽取 `v7`（多图同批上下文串联 / 报价与偏好隔离 / `tag_hint` / 企业态度隔离）、综述 `v2`、状态更新冲突提示、一键原图灯箱/转写溯源、待办提醒计划预览与需求感知 v2 离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点无漂移 · 后端 `731 passed` · 前端 `83 passed` · `desktop-sync` `7 passed` · Playwright E2E `15/15`（含移动端）· RAG 离线评测 `Recall@1=92.6%` / 禁忌误推 `0%` |
+| **[`v1.0.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.0.0)** | 2026-12-11 | 私域核心闭环 V1 全模块（投喂/抽取/确认/人/往来/日历/提醒/待办/今日/设置/导出/Owner 后台/助理 Harness）；硅基流动 `BAAI/bge-m3` 混合检索 + 分层元数据过滤 + Average Linkage 分簇质心偏好软建议；语音后端 `FunAudioLLM/SenseVoiceSmall`；五维关系温度与 2×2 落点只读展示 | Migration `0022` · 97 端点 · 后端 `661 passed` · 96 条礼赠知识卡 `catalog_chunks` |
+
+---
+
+## 核心特性
+
+- **多模态投喂与两级降噪**：支持多图串联截图（1–10 张，前图归属与末尾 3 句自动传给续页）、一句话、≤3 分钟语音录音转写（`SenseVoiceSmall`），以及在「对话」页直接拖入产品 `.xlsx` / `.csv` 表格。纯水话与小额零散买单前置降噪，只把具备跨天记忆价值的事实、禁忌、事件与大额/账期往来送入确认队列。
+- **人工确认闸门（P0 红线）**：AI 产出的新联系人、事实、事件、往来、商品导入一律落 `pending` 态，支持盖章确认、合并待确认新人到已有联系人、行内改层级/日期/金额，以及「可能更新旧记录」冲突提示；档案页点击事实可一键打开原截图灯箱或查看原文转写。
+- **双圈层与双层画像**：区分「核心圈 / 泛客池」并提供自动升格信号检测；事实按 `meta / behavior / attitude` 三层与半衰期衰减管理，确认后异步重写 ≤150 字人物综述（`v2`）并更新 RAG 向量切片。
+- **抗干扰 RAG 与自有产品匹配**：PostgreSQL 17 + `pgvector` 混合检索 + 中文二字切词降级 + 可选 Reranker；单客偏好基于 Average Linkage 聚类与四道硬拦截（在售/限定状态、全量与同义禁忌、1.5× 预算上限、近一年送礼防重），仅落独立软建议表，绝不污染客观事实库。
+- **多端协同与安全隔离**：24 张业务表全部强制 PostgreSQL RLS（应用连库限定非 owner 角色 `keeper_app`）；同域 Cookie + CSRF；提供独立只读桌面同步小助手 [`desktop-sync/`](./desktop-sync/)（`X-Sync-Token` 最小权限，远程一键吊销，绝不代发消息）。
+
+---
+
+## 文档导航（企业分层目录）
+
+文档总入口见 **[`docs/README.md`](./docs/README.md)**，按优先级阅读：
 
 | 顺序 | 文档 | 内容 |
 |---|---|---|
-| **0** | **[ARCHITECTURE](./docs/ARCHITECTURE.md)** | **总纲：业务边界 + 工程规则 + 新增模块清单。接手先读这份** |
-| 1 | [00-索引](./docs/00-索引.md) | 导航 + 全部决策清单 + 技术栈一页纸 |
-| 2 | [01-立项说明](./docs/01-立项说明.md) | 为什么做、给谁做、爆点与边界 |
-| 3 | [02-产品设计](./docs/02-产品设计.md) | 功能清单、场景、流程、界面 |
-| 4 | [03-数据与技术](./docs/03-数据与技术.md) | 数据模型、AI 链路、可解释性 |
-| 5 | [05-产品形态与技术栈](./docs/05-产品形态与技术栈.md) | **唯一技术方案**，开工必读 |
-| 6 | [53-剩余开发计划](./docs/53-剩余开发计划.md) | 现行剩余批次与排期（早期 18 周规划见 [`archive/04-计划与验收.md`](./docs/archive/04-计划与验收.md)） |
+| **0** | **[`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md)** | 项目宪法与不可突破红线 |
+| **1** | **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** | 架构总纲（v4.0）：分层规则、RLS、错误码、依赖与模块全景 |
+| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 26 张表 Schema、索引、约束与迁移台账 |
+| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 119 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
+| **4** | [`docs/技术架构/接口响应规范.md`](./docs/技术架构/接口响应规范.md) | 响应信封 `{data, meta}` / `{error}` 与稳定错误码 |
+| **5** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v2.0 全仓演进路线图 |
+| **6** | [`docs/工程治理/决策落地执行记录.md`](./docs/工程治理/决策落地执行记录.md) | 各版本实测交付台账 |
+| **7** | [`docs/工程治理/待决策清单.md`](./docs/工程治理/待决策清单.md) | 需人工拍板与上线前待填项唯一入口 |
+| **8** | [`docs/prompts/README.md`](./docs/prompts/README.md) | 全部生效 Prompt 版本索引（改 Prompt 必建 `vN` 保留旧版回滚） |
 
 ---
 
 ## 技术栈
 
 ```
-前端   Vue 3 + TypeScript + Vite + Tailwind + Naive UI + Pinia + Vue Router
-       + FullCalendar + PWA
-后端   Python 3.13 + FastAPI + SQLModel + APScheduler
-数据   PostgreSQL 17 + pgvector（RLS 行级隔离）
-模型   DeepSeek deepseek-flash（主）→ qwen-vl-max（备）
-部署   国内云 2核4G + Docker Compose + Caddy（同域）
+前端      Vue 3 + TypeScript + Vite + Tailwind CSS 4 + 自建组件(src/ui) + reka-ui
+          + Pinia + Vue Router + FullCalendar + PWA（纸/夜双主题）
+后端      Python 3.13 + FastAPI + SQLModel + Alembic + APScheduler
+数据      PostgreSQL 17 + pgvector（24 张业务表强制 RLS 行级隔离）
+模型与RAG DeepSeek deepseek-flash（主）→ 通义 qwen-vl-max（备）
+          硅基流动 BAAI/bge-m3（1024 维向量）+ FunAudioLLM/SenseVoiceSmall（语音 ASR）
+助理编排  dsh --profile sdk 常驻子进程 + Cordis 插件（harness/keeper-tools/）
+桌面同步  desktop-sync/（Python 系统托盘 + 本地 3 屏配置页，只读最小权限同步）
+部署运维  Docker Compose（db / app / scheduler / web）+ Caddy（同域反代）+ pg_dump 备份恢复演练
 ```
 
 ---
 
-## 目录
+## 仓库目录
 
 ```
 .
-├── docs/                  # 立项与设计文档
-├── backend/               # FastAPI
-│   ├── app/
-│   │   ├── models/        # SQLModel 表定义
-│   │   ├── api/           # JSON 路由
-│   │   ├── services/      # 业务：抽取 / 画像 / 提醒 / 温度
-│   │   └── jobs/          # 定时任务
-│   ├── prompts/           # 提示词（带版本号）
-│   ├── alembic/           # 数据库迁移
-│   └── tests/
-├── frontend/              # Vue 3 SPA
-├── data/uploads/          # 截图原图（不进 git）
-├── docker-compose.yml
-├── Caddyfile
-├── deploy.sh
-└── backup.sh
+├── docs/                  # 宪法、架构总纲与 4 大中文目录（产品设计/技术架构/工程治理/运维与交接）
+├── specs/                 # 14 个板块函数级 Spec（01-auth … 14-pc-sync）
+├── backend/               # FastAPI 后端（models / api / services / jobs / prompts / alembic / tests / scripts）
+├── frontend/              # Vue 3 + Tailwind CSS 4 + reka-ui SPA & PWA
+├── desktop-sync/          # Win + Mac 独立只读桌面同步小助手
+├── harness/               # dsh 工具插件与覆盖层（keeper-tools/）
+├── e2e/                   # Playwright 真浏览器验收（15 个用例，含 390×844 移动端）
+├── scripts/               # 上线前只读预检 preflight_deploy.sh
+├── dev.sh / start.sh      # 本地前台 / 后台常驻启动脚本
+├── deploy.sh / backup.sh  # 生产部署与 pg_dump 备份脚本
+└── CHANGELOG.md           # 版本发布变更日志
 ```
 
 ---
@@ -70,50 +86,45 @@
 ## 快速开始（本地开发）
 
 ```bash
-# ① 数据库
+# ① 一键启动本地开发（数据库 + 后端 8000 + 前端 5173 + 调度器）
+cp .env.example .env            # 填入模型与向量 API Key
+./dev.sh                        # 或后台常驻：./start.sh
+
+# ② 手动分步启动（需要单独调试时）
 docker compose up -d db
-
-# ② 后端
-cd backend
-uv sync
-cp ../.env.example ../.env        # 填 key
-uv run alembic upgrade head       # 建表 + RLS 策略
+cd backend && uv sync && uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-# ③ 前端
-cd ../frontend
-pnpm install
-pnpm dev
+cd ../frontend && pnpm install && pnpm dev
 ```
 
-手机同 WiFi 访问 `http://你的电脑IP:5173` 进行真机调试。
+手机与电脑在同一 Wi-Fi 下访问 `http://<本机局域网IP>:5173` 即可真机调试；生产上线前先跑 `./scripts/preflight_deploy.sh` 检查配置后再执行 `./deploy.sh`。
 
 ---
 
-## 当前进度
+## 常用验收命令
 
-| 阶段 | 状态 |
-|---|---|
-| 需求对齐 + 立项文档 | ✅ 完成（2026-10-27） |
-| 技术栈定稿 | ✅ 完成（2026-10-27） |
-| W1 项目骨架 + 数据库 schema | ✅ 完成（12 张表 + RLS） |
-| W2 认证 + 人模块（10 个接口） | ✅ 完成 |
-| W3–W10 投喂/抽取/确认/画像/往来/日历/提醒/待办/今日 | ✅ 完成（45 个接口，88 个测试） |
-| 前端 8 个页面 | ✅ 完成（配色对齐 v5 设计稿） |
-| W3 部署上线 | 🟡 脚本就绪，**待填域名与 Key 后上线** |
-| 真实数据验收（30 张截图准确率 ≥75%） | ⬜ 待做 |
+```bash
+# 后端规范、文档契约与全量单测
+cd backend && uv run ruff check . && uv run python scripts/check_api_docs.py && uv run pytest -q
 
----
+# 离线评测：RAG 检索与需求感知回放
+cd backend && uv run python scripts/eval_rag.py --mode hybrid --synthetic-vectors --compare-baseline
+cd backend && uv run python scripts/replay_sensing.py
 
-## 版本管理约定
+# 桌面同步助手单测
+cd desktop-sync && uv run pytest -q && uv run ruff check .
 
-- **每次改动完成即提交并推送**，不攒批
-- commit message 用中文，格式：`类型: 简述`（类型取 `feat` / `fix` / `docs` / `chore` / `refactor`）
-- **绝不入库**：`.env`、`data/`、`backup/`、`node_modules/`、`frontend/dist/`
-- 数据库备份靠 `pg_dump`，不靠 git
+# 前端类型检查、单测与生产构建
+cd frontend && npx vue-tsc --noEmit && npm run test && npm run build
+
+# Playwright 真浏览器全量 E2E（跑完务必 --purge 清场）
+cd backend && uv run python scripts/seed_e2e.py
+cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5173 node run.mjs
+cd ../backend && uv run python scripts/seed_e2e.py --purge
+```
 
 ---
 
 ## 一条铁律
 
-**人只做两件事：投喂和查看。** 任何要求用户"先整理好再录入"的设计都是失败的。
+**人只做两件事：投喂和查看。** 任何要求用户「先整理好再录入」的设计都是失败的；任何跳过人工确认闸门让 AI 直接改写客观档案的设计都是红线违规。
