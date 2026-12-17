@@ -1,6 +1,6 @@
 """管理账号的业务规则，以及管理后台的汇总数据。API 层只取参数、调这里、返回。"""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -280,6 +280,122 @@ async def _user_stats(user_id: int) -> dict[str, Any]:
     async with scoped_session(user_id) as scoped:
         row = (await scoped.execute(stmt)).mappings().one()
     return dict(row)
+
+
+async def _user_health_counts(user_id: int) -> dict[str, int]:
+    """按单用户 RLS 统计队列、切片向量覆盖率与材料异常计数（零原文/零姓名）。"""
+    stmt = text(
+        """
+        SELECT
+            (SELECT count(*) FROM background_jobs WHERE status = 'pending') AS jobs_pending,
+            (SELECT count(*) FROM background_jobs WHERE status = 'running') AS jobs_running,
+            (SELECT count(*) FROM background_jobs WHERE status = 'failed') AS jobs_failed,
+            (
+                SELECT count(*) FROM background_jobs
+                WHERE status = 'running'
+                  AND locked_at IS NOT NULL
+                  AND locked_at < (now() - interval '5 minutes')
+            ) AS jobs_stale_running,
+            (SELECT count(*) FROM vector_chunks) AS chunks_total,
+            (
+                SELECT count(*) FROM vector_chunks WHERE embedding IS NOT NULL
+            ) AS chunks_embedded,
+            (SELECT count(*) FROM raw_inputs WHERE status = 'pending') AS raw_pending,
+            (SELECT count(*) FROM raw_inputs WHERE status = 'processing') AS raw_processing,
+            (SELECT count(*) FROM raw_inputs WHERE status = 'failed') AS raw_failed
+        """
+    )
+    async with scoped_session(user_id) as scoped:
+        row = (await scoped.execute(stmt)).mappings().one()
+    return {k: int(v or 0) for k, v in row.items()}
+
+
+async def system_health(session: AsyncSession) -> dict[str, Any]:
+    """Owner 只读系统健康聚合：后台队列积压、RAG 向量覆盖率、知识卡数与异常材料数。"""
+    users = await list_users(session)
+    agg = {
+        "jobs_pending": 0,
+        "jobs_running": 0,
+        "jobs_failed": 0,
+        "jobs_stale_running": 0,
+        "chunks_total": 0,
+        "chunks_embedded": 0,
+        "raw_pending": 0,
+        "raw_processing": 0,
+        "raw_failed": 0,
+    }
+    for user in users:
+        if user.id is None:
+            continue
+        counts = await _user_health_counts(user.id)
+        for key in agg:
+            agg[key] += counts[key]
+
+    async with SessionLocal() as raw:
+        catalog_chunks = int(
+            (await raw.execute(text("SELECT count(*) FROM catalog_chunks"))).scalar() or 0
+        )
+
+    total_chunks = agg["chunks_total"]
+    coverage_pct = (
+        round((agg["chunks_embedded"] / total_chunks) * 100.0, 1) if total_chunks > 0 else 100.0
+    )
+    return {
+        "jobs": {
+            "pending": agg["jobs_pending"],
+            "running": agg["jobs_running"],
+            "failed": agg["jobs_failed"],
+            "stale_running": agg["jobs_stale_running"],
+        },
+        "rag": {
+            "total_chunks": total_chunks,
+            "embedded_chunks": agg["chunks_embedded"],
+            "coverage_pct": coverage_pct,
+            "catalog_chunks": catalog_chunks,
+        },
+        "raw_inputs": {
+            "pending": agg["raw_pending"],
+            "processing": agg["raw_processing"],
+            "failed": agg["raw_failed"],
+        },
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+
+
+async def retry_failed_jobs(session: AsyncSession, *, actor_id: int) -> int:
+    """将所有失败的持久化后台任务重置为 pending 并记录管理员审计日志。"""
+    users = await list_users(session)
+    requeued = 0
+    for user in users:
+        if user.id is None:
+            continue
+        async with scoped_session(user.id) as scoped:
+            res = await scoped.execute(
+                text(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'pending',
+                        attempts = 0,
+                        locked_at = NULL,
+                        finished_at = NULL,
+                        last_error = NULL,
+                        run_after = now()
+                    WHERE status = 'failed'
+                    """
+                )
+            )
+            requeued += int(res.rowcount or 0)
+            await scoped.commit()
+
+    await record_audit(
+        session,
+        actor_id=actor_id,
+        action="retry_failed_jobs",
+        target_id=None,
+        detail={"requeued": requeued},
+    )
+    await session.commit()
+    return requeued
 
 
 def _latest(*values: datetime | None) -> datetime | None:

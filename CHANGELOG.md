@@ -5,6 +5,29 @@
 
 ---
 
+## [v1.3.0] - 2026-12-17
+
+### Added（生产级可靠性与运维治理）
+- **PostgreSQL `SKIP LOCKED` 持久化后台任务队列（Migration `0029` / `0030`）**：
+  - 新增 `background_jobs` 表（`ENABLE + FORCE RLS`、`keeper_app` 授权、活跃任务部分唯一索引 `uq_bg_jobs_active_dedup`）与 `backend/app/services/job_queue.py`；
+  - 支持幂等入队、`FOR UPDATE SKIP LOCKED` 原子领任务、10 分钟崩溃锁（`STALE_LOCK_SECONDS=600`）自动回收及退避重试（最多 3 次）；
+  - 接入 `api/ingest.py` 全部 6 个异步抽取入口（上传图/一句话/语音/强制重抽/失败重试/归属待定指派）并在 `jobs/daily.py` 注册 30 秒调度巡检 `keeper-job-queue`，服务重启或崩溃不再丢失后台抽取任务。
+- **Owner 系统健康与队列治理面板**：
+  - 新增 `GET /api/admin/system-health`（只返回聚合计数：队列 pending/running/failed/stale 统计、各模型/向量/ASR/Rerank 通道配置态、RAG 向量与知识卡条数，严守零 PII 与零密钥泄露）与 `POST /api/admin/jobs/retry-failed`（重置本租户失败任务为 `pending` 并记入 `admin_audit_logs`，Migration `0030` 扩展 `ck_admin_audit_action`）；
+  - `AdminConsoleView.vue`「系统」页签新增「后台任务队列」与「RAG 索引状态」卡片及「一键重试失败任务」按钮。
+- **可选加密数据库备份与跨平台桌面端打包**：
+  - `backup.sh` 支持设置环境变量 `BACKUP_PASSPHRASE` 自动调用 OpenSSL `aes-256-cbc + pbkdf2` 生成 `.sql.enc` 并清理明文 `.sql`（未设置时保持原明文导出兼容）；
+  - 新增 `desktop-sync/build_package.py` 与 `desktop-sync/tests/test_packaging.py`，支持 Win `.exe` / macOS `.app` PyInstaller 一键打包与 `--dry-run` 命令预检。
+
+### Verification（验证基线）
+- Alembic `0030 (head)` · `ruff` 0 错 · `check_api_docs.py` **122/122** 无漂移 · 安全自检 **6/6** 通过
+- 后端 `pytest` **745 passed**（含 `test_job_queue_and_health.py` 与 57 项全表 RLS 元数据检查）
+- 前端 `vue-tsc` 0 错 / `vitest` **84 passed** / `vite build` 通过 · `desktop-sync` **8 passed** + ruff 0 错
+- `backup.sh` + `verify_backup.sh` 恢复演练通过（27 表 / 25 条 RLS 策略 / 迁移 `0030`），加密备份与解密验证通过
+- Playwright E2E **16/16** 通过并 `--purge` 清场
+
+---
+
 ## [v1.2.1] - 2026-12-17
 
 ### Added & Fixed（迭代打磨与安全自检）

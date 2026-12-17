@@ -9,6 +9,7 @@ from app.models.chat import ChatMessage
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
+from app.models.job import BackgroundJob
 from app.models.ledger import Ledger
 from app.models.log import ExtractionLog
 from app.models.notification import NotificationChannel
@@ -29,6 +30,7 @@ from app.models.vector import VectorChunk
 __all__ = [
     "AdminAuditLog",
     "AgentRun",
+    "BackgroundJob",
     "CatalogChunk",
     "ChatMessage",
     "ChatSegment",

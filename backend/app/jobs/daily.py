@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.core.clock import local_today
 from app.db import SessionLocal, scoped_session
 from app.models.user import User
-from app.services import profile, reminder
+from app.services import job_queue, profile, reminder
 from app.services import temperature as temperature_service
 from app.services import todo as todo_service
 
@@ -100,7 +100,14 @@ def _serve() -> None:
         minute=0,
         id="keeper-daily",
     )
-    logger.info("daily scheduler started (08:00 Asia/Shanghai)")
+    scheduler.add_job(
+        lambda: asyncio.run(job_queue.run_worker_tick()),
+        "interval",
+        seconds=30,
+        id="keeper-job-queue",
+        max_instances=1,
+    )
+    logger.info("daily scheduler started (08:00 Asia/Shanghai + 30s job queue worker)")
     scheduler.start()
 
 

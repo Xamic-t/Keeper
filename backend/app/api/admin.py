@@ -24,6 +24,7 @@ from app.core.response import DataResponse, PageResponse, ok, page_meta
 from app.deps import CurrentUser, Pagination, get_session, require_csrf, require_owner
 from app.models.user import User
 from app.services import admin as admin_service
+from app.services import job_queue
 
 router = APIRouter(prefix="/admin/users", tags=["admin"])
 
@@ -181,6 +182,37 @@ class OverviewOut(BaseModel):
     system: SystemOut
 
 
+class QueueHealthOut(BaseModel):
+    pending: int
+    running: int
+    failed: int
+    stale_running: int
+
+
+class RagHealthOut(BaseModel):
+    total_chunks: int
+    embedded_chunks: int
+    coverage_pct: float
+    catalog_chunks: int
+
+
+class RawInputsHealthOut(BaseModel):
+    pending: int
+    processing: int
+    failed: int
+
+
+class SystemHealthOut(BaseModel):
+    jobs: QueueHealthOut
+    rag: RagHealthOut
+    raw_inputs: RawInputsHealthOut
+    generated_at: str
+
+
+class RetryJobsOut(BaseModel):
+    requeued: int
+
+
 @overview_router.get(
     "/audit-logs",
     response_model=PageResponse[AuditLogOut],
@@ -221,3 +253,33 @@ async def get_overview(
     """只有 owner 能看。返回的是**数量**，不返回任何人的内容。"""
     data = await admin_service.overview(session)
     return ok(OverviewOut(**data))
+
+
+@overview_router.get(
+    "/system-health",
+    response_model=DataResponse[SystemHealthOut],
+    summary="系统健康与持久化任务队列状态（仅 owner）",
+)
+async def get_system_health(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """返回后台队列积压、RAG 向量覆盖率与异常材料计数，不含任何隐私内容。"""
+    return ok(SystemHealthOut(**(await admin_service.system_health(session))))
+
+
+@overview_router.post(
+    "/jobs/retry-failed",
+    response_model=DataResponse[RetryJobsOut],
+    dependencies=[Depends(require_csrf)],
+    summary="一键重试所有失败的后台任务（仅 owner）",
+)
+async def retry_failed_jobs(
+    actor: Annotated[CurrentUser, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """将失败的持久化后台任务重置为 pending 并立即触发一次调度巡检。"""
+    requeued = await admin_service.retry_failed_jobs(session, actor_id=actor.id)
+    if requeued > 0:
+        await job_queue.run_worker_tick(max_per_user=10)
+    return ok(RetryJobsOut(requeued=requeued))

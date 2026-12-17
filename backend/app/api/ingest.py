@@ -27,6 +27,7 @@ from app.core.errors import AppError, ErrorCode
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.services import ingest as ingest_service
+from app.services import job_queue
 
 router = APIRouter(tags=["ingest"])
 
@@ -109,13 +110,12 @@ async def upload_images(
     ]
 
     results = await ingest_service.ingest_images(session, user.id, items, person_id)
-    # D-22② + v1.2：多图同批顺序串联上下文，单张保持单任务派发
     targets = ingest_service.extraction_targets(results)
-    if len(targets) > 1:
-        background.add_task(ingest_service.run_extraction_batch, targets, user.id, person_id)
-    elif len(targets) == 1:
-        background.add_task(ingest_service.run_extraction, targets[0], user.id, person_id)
-    queued = len(targets)
+    queued = await job_queue.enqueue_extraction_targets(
+        session, user_id=user.id, targets=targets, forced_person_id=person_id
+    )
+    if queued:
+        background.add_task(job_queue.drain_user_queue, user.id)
 
     return ok(
         IngestData(
@@ -140,7 +140,14 @@ async def upload_text(
 ) -> dict[str, Any]:
     """文本投喂同样排队抽取，立刻返回。"""
     raw_input = await ingest_service.ingest_text(session, user.id, payload.text, payload.person_id)
-    background.add_task(ingest_service.run_extraction, raw_input.id, user.id, payload.person_id)
+    await job_queue.enqueue(
+        session,
+        user_id=user.id,
+        kind="extract",
+        payload={"raw_input_id": raw_input.id, "forced_person_id": payload.person_id},
+        dedup_key=f"extract:{raw_input.id}",
+    )
+    background.add_task(job_queue.drain_user_queue, user.id)
     return ok(
         IngestData(
             items=[
@@ -176,7 +183,14 @@ async def upload_audio(
     result = await ingest_service.ingest_audio(session, user.id, item, person_id)
     targets = ingest_service.extraction_targets([result])
     for raw_input_id in targets:
-        background.add_task(ingest_service.run_extraction, raw_input_id, user.id, person_id)
+        await job_queue.enqueue(
+            session,
+            user_id=user.id,
+            kind="extract",
+            payload={"raw_input_id": raw_input_id, "forced_person_id": person_id},
+            dedup_key=f"extract:{raw_input_id}",
+        )
+        background.add_task(job_queue.drain_user_queue, user.id)
     return ok(IngestData(items=[IngestItemOut(**asdict(result))], queued=len(targets)))
 
 
@@ -267,7 +281,14 @@ async def retry_raw_input(
 ) -> dict[str, Any]:
     """失败的图片/语音/文本材料可重新排队抽取（已转写的语音不重跑 ASR）。"""
     raw_input = await ingest_service.retry_raw_input(session, raw_input_id)
-    background.add_task(ingest_service.run_extraction, raw_input.id, user.id, raw_input.person_id)
+    await job_queue.enqueue(
+        session,
+        user_id=user.id,
+        kind="extract",
+        payload={"raw_input_id": raw_input.id, "forced_person_id": raw_input.person_id},
+        dedup_key=f"extract:{raw_input.id}",
+    )
+    background.add_task(job_queue.drain_user_queue, user.id)
     return ok(_raw_input_out(raw_input))
 
 
@@ -286,13 +307,18 @@ async def force_extract_raw_input(
 ) -> dict[str, Any]:
     """误判兜底（Batch M2）：跳过一级降噪规则，强制走模型重新抽取。"""
     raw_input = await ingest_service.force_extract_raw_input(session, raw_input_id)
-    background.add_task(
-        ingest_service.run_extraction,
-        raw_input.id,
-        user.id,
-        raw_input.person_id,
-        skip_denoise=True,
+    await job_queue.enqueue(
+        session,
+        user_id=user.id,
+        kind="extract",
+        payload={
+            "raw_input_id": raw_input.id,
+            "forced_person_id": raw_input.person_id,
+            "skip_denoise": True,
+        },
+        dedup_key=f"force_extract:{raw_input.id}",
     )
+    background.add_task(job_queue.drain_user_queue, user.id)
     return ok(_raw_input_out(raw_input))
 
 
@@ -314,5 +340,12 @@ async def assign_raw_input(
     raw_input = await ingest_service.assign_person(
         session, raw_input_id, user.id, payload.person_id
     )
-    background.add_task(ingest_service.run_extraction, raw_input.id, user.id, payload.person_id)
+    await job_queue.enqueue(
+        session,
+        user_id=user.id,
+        kind="extract",
+        payload={"raw_input_id": raw_input.id, "forced_person_id": payload.person_id},
+        dedup_key=f"assign:{raw_input.id}:{payload.person_id}",
+    )
+    background.add_task(job_queue.drain_user_queue, user.id)
     return ok(_raw_input_out(raw_input))

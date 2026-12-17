@@ -33,6 +33,7 @@ from app.models.chat import ChatMessage  # noqa: E402
 from app.models.event import Event, Reminder  # noqa: E402
 from app.models.fact import Fact, Tag  # noqa: E402
 from app.models.input import ChatSegment, RawInput  # noqa: E402
+from app.models.job import BackgroundJob  # noqa: E402
 from app.models.ledger import Ledger  # noqa: E402
 from app.models.log import ExtractionLog  # noqa: E402
 from app.models.notification import NotificationChannel  # noqa: E402
@@ -114,6 +115,7 @@ async def purge_business_data(user_id: int) -> None:
     async with scoped_session(user_id) as session:
         for model in (
             VectorChunk,  # 有 person_id 外键，先删
+            BackgroundJob,
             InferredPreference,
             TemperatureSnapshot,
             TodoReminder,

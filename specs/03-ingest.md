@@ -66,8 +66,13 @@ POST /api/ingest/image  (multipart, 1-10 张)
 | `ingest_audio` | 接收一条语音（去重 + 存盘 + 排队） | `POST /api/ingest/audio` |
 | `retry_raw_input` | 重置失败材料为 pending 等待重跑 | `POST /api/raw-inputs/{id}/retry` |
 | `get_raw_input` | 查处理状态 | `GET /api/raw-inputs/{id}` |
-| `run_extraction` | 异步抽取入口（音频先调 ASR 转写落 `raw_text`） | `BackgroundTasks` |
-| `run_extraction_batch` | 多图同批顺序抽取，把前一张归属与末尾 3 句传给后一张 | `POST /api/ingest/image` |
+| `run_extraction` | 异步抽取入口（音频先调 ASR 转写落 `raw_text`） | `BackgroundTasks`、`job_queue` |
+| `run_extraction_batch` | 多图同批顺序抽取，把前一张归属与末尾 3 句传给后一张 | `POST /api/ingest/image`、`job_queue` |
+| `job_queue.enqueue` | 幂等入队持久化后台任务（写入 `background_jobs`，按活跃 `dedup_key` 防重） | `api/ingest.py`、`job_queue.enqueue_extraction_targets` |
+| `job_queue.enqueue_extraction_targets` | 按待抽目标数量自动选择单条 `extract` 或批量 `extract_batch` 入队并返回入队数 | `POST /api/ingest/image` |
+| `job_queue.claim_next_for_user` | 用 `SELECT ... FOR UPDATE SKIP LOCKED` 原子领取下一条可执行或超时卡死任务 | `drain_user_queue`、`run_worker_tick` |
+| `job_queue.drain_user_queue` | 立即消费某用户队列中的待跑任务（开发/单进程即时响应） | `BackgroundTasks`、`run_worker_tick` |
+| `job_queue.run_worker_tick` | 调度器每 30 秒跨活跃用户巡检并拉起未消费/崩溃中断任务（严格按用户开 `scoped_session`） | `jobs/daily.py` |
 
 ---
 
@@ -179,6 +184,17 @@ POST /api/ingest/image  (multipart, 1-10 张)
    - 模型超时 → `error_msg='AI_TIMEOUT'`
    - 原图已被删（用户同时关了开关）→ 走 `ocr_text`
    - **不能抛到 FastAPI**（后台任务没有请求上下文）
+
+---
+
+#### `job_queue.enqueue_extraction_targets(session, user_id: int, targets: list[int], forced_person_id: int | None = None) -> int`
+
+1) **WHAT** —— 按本次批量上传的非重复材料数量决定入队 `extract`（1 张）或 `extract_batch`（多张），保持 `api/ingest.py` 无业务分支且 ≤30 行。
+2) **WHO** —— `api/ingest.upload_images`。
+3) **INPUT** —— `session`、`user_id`、`targets`（非重复 `raw_input_id` 列表）、可选 `forced_person_id`。
+4) **OUTPUT** —— 入队覆盖的材料条数（`len(targets)`，空列表返回 `0` 且不写库）。
+5) **HAPPY** —— `len(targets) > 1` 写 `kind='extract_batch'`；`len(targets) == 1` 写 `kind='extract'`；复用 `job_queue.enqueue` 幂等去重。
+6) **EDGE** —— 全为重复图（`targets == []`）→ 直接返回 `0`。
 
 ---
 
