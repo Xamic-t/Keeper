@@ -13,6 +13,7 @@ import type {
   ProfileFieldOut,
   TemperatureOut,
 } from '@/api/types'
+import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import PersonsListPane from '@/components/PersonsListPane.vue'
 import { useProductsStore } from '@/stores/products'
 import {
@@ -80,6 +81,30 @@ const addingField = ref(false)
 const ptab = ref<'timeline' | 'facts' | 'ledger' | 'events'>('timeline')
 const tempOpen = ref(false)
 const expandedFacts = ref<Set<number>>(new Set())
+const factLightboxOpen = ref(false)
+const factLightboxIndex = ref(0)
+
+const factLightboxImages = computed<LightboxImage[]>(() => {
+  const seen = new Map<string, LightboxImage>()
+  for (const fact of facts.value) {
+    if (fact.thumb_url && !seen.has(fact.thumb_url)) {
+      seen.set(fact.thumb_url, {
+        id: fact.raw_input_id ?? fact.id,
+        url: fact.thumb_url,
+        title: fact.content,
+      })
+    }
+  }
+  return [...seen.values()]
+})
+
+function openFactLightbox(url: string) {
+  const idx = factLightboxImages.value.findIndex((img) => img.url === url)
+  if (idx >= 0) {
+    factLightboxIndex.value = idx
+    factLightboxOpen.value = true
+  }
+}
 
 // ── 抽屉 / 编辑状态 ─────────────────────────────────────
 const editSheetOpen = ref(false)
@@ -1371,9 +1396,28 @@ watch(personId, (next, prev) => {
                           </div>
                           <div
                             v-if="expandedFacts.has(fact.id)"
-                            class="mt-2 rounded-[8px] bg-bg-2 px-3 py-2 text-[12.5px] text-ink-2"
+                            class="mt-2 space-y-2 rounded-[8px] bg-bg-2 px-3 py-2 text-[12.5px] text-ink-2"
                           >
-                            出处：{{ fact.evidence || '手动补录 / 未附出处' }}
+                            <div class="flex items-start justify-between gap-2">
+                              <span class="min-w-0 flex-1 leading-relaxed">
+                                出处：{{ fact.evidence || '手动补录 / 未附出处' }}
+                              </span>
+                              <button
+                                v-if="fact.thumb_url"
+                                type="button"
+                                data-testid="fact-view-image"
+                                class="shrink-0 font-medium text-seal hover:underline"
+                                @click.stop="openFactLightbox(fact.thumb_url)"
+                              >
+                                看原图
+                              </button>
+                            </div>
+                            <div
+                              v-if="fact.raw_text"
+                              class="rounded-[6px] border border-line bg-surface px-2.5 py-1.5 text-[12px] leading-relaxed text-ink-3"
+                            >
+                              原文：{{ fact.raw_text }}
+                            </div>
                           </div>
                         </div>
                       </template>
@@ -1971,5 +2015,11 @@ watch(personId, (next, prev) => {
         </KButton>
       </template>
     </KSheet>
+
+    <ImageLightbox
+      v-model:show="factLightboxOpen"
+      v-model:index="factLightboxIndex"
+      :images="factLightboxImages"
+    />
   </div>
 </template>

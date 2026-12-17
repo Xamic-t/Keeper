@@ -66,6 +66,11 @@ class Fact(SQLModel, table=True):
     layer: str | None = Field(default=None, max_length=20)
     captured_by: str | None = Field(default=None, max_length=20)
     captured_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    # v1.2（迁移 0028）：v7 抽取短词标签提示（≤8 字）与潜在旧事实冲突指针
+    tag_hint: str | None = Field(default=None, max_length=32)
+    conflicts_with_fact_id: int | None = Field(
+        default=None, foreign_key="facts.id", ondelete="SET NULL"
+    )
     last_confirmed_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
     )

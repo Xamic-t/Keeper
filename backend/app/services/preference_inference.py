@@ -723,7 +723,12 @@ async def refresh_inferred_preferences(
         key=lambda c: (0 if c["kind"] == "product" else 1, -float(c["confidence"]), c["label"]),
     )[:max_keep]
 
-    # 步骤 4 · 仅替换活跃软建议，绝不写 facts / vector_chunks，绝不覆盖 dismissed
+    # 步骤 4 · 事务级咨询锁防并发刷新碰撞，仅替换活跃软建议，
+    # 绝不写 facts / vector_chunks，绝不覆盖 dismissed
+    lock_key = (int(user_id) << 32) ^ int(person_id)
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key}
+    )
     await session.execute(
         delete(InferredPreference).where(
             InferredPreference.person_id == person_id,

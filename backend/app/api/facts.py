@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.models.fact import Fact, Tag
+from app.models.input import RawInput
 from app.services import facts as facts_service
 from app.services import profile as profile_service
 
@@ -28,6 +29,10 @@ class FactOut(BaseModel):
     weight: float
     confidence: float
     evidence: str | None = None
+    source_type: str = "manual"
+    raw_input_id: int | None = None
+    thumb_url: str | None = None
+    raw_text: str | None = None
     status: str
     layer: str | None = None
     captured_by: str | None = None
@@ -69,7 +74,17 @@ class SummaryOut(BaseModel):
     stale: bool
 
 
-def _fact_out(fact: Fact) -> FactOut:
+def _fact_out(fact: Fact, raw_input: RawInput | None = None) -> FactOut:
+    raw_id = fact.source_id if fact.source_type in ("screenshot", "text") else None
+    has_image = (
+        fact.source_type == "screenshot"
+        and raw_id is not None
+        and (raw_input is None or bool(raw_input.file_path))
+    )
+    raw_text: str | None = None
+    if raw_input is not None and fact.source_type == "text":
+        snippet = (raw_input.raw_text or raw_input.ocr_text or "").strip()
+        raw_text = snippet[:400] if snippet else None
     return FactOut(
         id=fact.id or 0,
         person_id=fact.person_id,
@@ -78,6 +93,10 @@ def _fact_out(fact: Fact) -> FactOut:
         weight=fact.weight,
         confidence=fact.confidence,
         evidence=fact.evidence,
+        source_type=fact.source_type,
+        raw_input_id=raw_id,
+        thumb_url=f"/api/raw-inputs/{raw_id}/file" if has_image else None,
+        raw_text=raw_text,
         status=fact.status,
         layer=fact.layer,
         captured_by=fact.captured_by,
@@ -108,9 +127,15 @@ async def list_facts(
     session: Annotated[AsyncSession, Depends(get_session)],
     include_pending: bool = False,
 ) -> dict[str, Any]:
-    """档案页的事实列表。默认只给已确认的。"""
+    """档案页的事实列表。默认只给已确认的，并附带原图/原文溯源地址。"""
     facts = await profile_service.facts_of(session, person_id, include_pending=include_pending)
-    return ok([_fact_out(fact) for fact in facts])
+    raw_ids = {
+        fact.source_id
+        for fact in facts
+        if fact.source_id is not None and fact.source_type in ("screenshot", "text")
+    }
+    raw_map = await facts_service.raw_inputs_by_id(session, raw_ids)
+    return ok([_fact_out(fact, raw_map.get(fact.source_id or -1)) for fact in facts])
 
 
 @router.post(

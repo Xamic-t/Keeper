@@ -54,7 +54,8 @@ person.summary_stale = True       （不立即生成）
 |---|---|---|
 | `compute_weight` | 按半衰期算当前权重 | 定时任务、读档案时 |
 | `select_facts_for_summary` | 挑出该进综述的事实 | `rewrite_summary` |
-| `rewrite_summary` | 调模型重写 150 字综述 | 懒生成、手动重写 |
+| `rewrite_summary` | 调模型重写 150 字综述（v2 纳入人工标签、自定义字段、往来概况与近期事件） | 懒生成、手动重写 |
+| `facts.raw_inputs_by_id` | 批量加载事实关联的原始材料（原图状态与转写原文），零 N+1 | `GET /api/persons/{id}/facts` |
 | `refresh_weights` | 批量更新所有事实的 weight | 每日定时任务 |
 | `rebuild_tags` | 从 facts 全量重建该人的 tags | 数据修复 |
 

@@ -14,21 +14,25 @@ import logging
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.db import scoped_session
+from app.models.event import Event
 from app.models.fact import Fact, Tag
 from app.models.person import Person
+from app.models.person_tag import PersonTag
+from app.models.profile_field import ProfileField
 from app.models.relationship import Relationship
 from app.services import rag
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 MAX_SUMMARY_LENGTH = 150
@@ -81,7 +85,16 @@ async def select_facts_for_summary(session: AsyncSession, person_id: int) -> lis
     return list((await session.execute(stmt)).scalars().all())
 
 
-def _render_prompt(person: Person, relationship: Relationship | None, facts: list[Fact]) -> str:
+def _render_prompt(
+    person: Person,
+    relationship: Relationship | None,
+    facts: list[Fact],
+    *,
+    person_tags: list[str] | None = None,
+    custom_profile: dict[str, Any] | None = None,
+    ledger_summary: str = "",
+    upcoming_events: list[str] | None = None,
+) -> str:
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_summary.md"
     try:
         template = template_path.read_text(encoding="utf-8")
@@ -98,6 +111,10 @@ def _render_prompt(person: Person, relationship: Relationship | None, facts: lis
         if relationship and relationship.birthday_solar
         else None,
         "taboo": relationship.taboo if relationship else [],
+        "person_tags": person_tags or [],
+        "custom_profile": custom_profile or {},
+        "ledger_summary": ledger_summary,
+        "upcoming_events": upcoming_events or [],
         "facts": [{"category": fact.category, "content": fact.content} for fact in facts],
     }
     # 一次性替换，不是链式 .replace()：昵称/别名是用户可控内容，里面若含 "{taboo}"
@@ -110,10 +127,14 @@ def _render_prompt(person: Person, relationship: Relationship | None, facts: lis
         "roles": json.dumps(payload["roles"], ensure_ascii=False),
         "birthday": str(payload["birthday"] or ""),
         "taboo": json.dumps(payload["taboo"], ensure_ascii=False),
+        "person_tags": json.dumps(payload["person_tags"], ensure_ascii=False),
+        "custom_profile": json.dumps(payload["custom_profile"], ensure_ascii=False),
+        "ledger_summary": json.dumps(payload["ledger_summary"], ensure_ascii=False),
+        "upcoming_events": json.dumps(payload["upcoming_events"], ensure_ascii=False),
         "facts": json.dumps(payload["facts"], ensure_ascii=False, indent=2),
     }
     return re.sub(
-        r"\{(nickname|aliases|stage|roles|birthday|taboo|facts)\}",
+        r"\{(nickname|aliases|stage|roles|birthday|taboo|person_tags|custom_profile|ledger_summary|upcoming_events|facts)\}",
         lambda match: values[match.group(1)],
         template,
     )
@@ -138,17 +159,72 @@ async def rewrite_summary(session: AsyncSession, person_id: int) -> str:
         await session.execute(select(Relationship).where(Relationship.person_id == person_id))
     ).scalar_one_or_none()
     facts = await select_facts_for_summary(session, person_id)
+    manual_tags = list(
+        (
+            await session.execute(
+                select(PersonTag.label)
+                .where(PersonTag.person_id == person_id)
+                .order_by(PersonTag.created_at.desc())
+                .limit(12)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    active_field_rows = (
+        await session.execute(
+            select(ProfileField.key, ProfileField.label).where(ProfileField.is_active.is_(True))
+        )
+    ).all()
+    raw_profile = person.profile if isinstance(person.profile, dict) else {}
+    custom_profile = {
+        label: raw_profile[key]
+        for key, label in active_field_rows
+        if key in raw_profile and raw_profile[key] not in (None, "", [])
+    }
+    event_rows = (
+        await session.execute(
+            select(Event.title, Event.occurs_on)
+            .where(
+                Event.person_id == person_id,
+                Event.status == "confirmed",
+                Event.is_done.is_(False),
+            )
+            .order_by(Event.occurs_on.asc())
+            .limit(5)
+        )
+    ).all()
+    upcoming_events = [f"{title}（{occurs_on.isoformat()}）" for title, occurs_on in event_rows]
 
-    if not facts:
+    ledger_summary = ""
+    if relationship is not None:
+        has_in = (relationship.total_in or 0) > 0
+        has_out = (relationship.total_out or 0) > 0
+        if has_in and has_out:
+            ledger_summary = "双方有过双向往来与礼尚往来"
+        elif has_in:
+            ledger_summary = "有过客户付款/采购往来"
+        elif has_out:
+            ledger_summary = "我方有过赠礼或回馈记录"
+
+    if not facts and not manual_tags and not custom_profile and not upcoming_events:
         person.summary = EMPTY_SUMMARY
         person.summary_stale = False
         session.add(person)
         await session.commit()
         return EMPTY_SUMMARY
 
-    prompt = _render_prompt(person, relationship, facts)
+    prompt = _render_prompt(
+        person,
+        relationship,
+        facts,
+        person_tags=manual_tags,
+        custom_profile=custom_profile,
+        ledger_summary=ledger_summary,
+        upcoming_events=upcoming_events,
+    )
     try:
-        reply = await vision.complete(prompt=prompt)
+        reply = await vision.complete(prompt=prompt, thinking=False)
         summary = _clean(reply.raw) or EMPTY_SUMMARY
     except AppError as exc:
         # 模型不可用：不覆盖旧综述，也不把 stale 清掉

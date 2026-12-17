@@ -10,6 +10,7 @@ import {
   KButton,
   KEmpty,
   KIcon,
+  KInput,
   KSegmented,
   KSelect,
   KSpinner,
@@ -187,17 +188,29 @@ function runStampAndDrop(key: string, drop: () => void, stamped: boolean) {
   }
 }
 
-async function confirmTyped(item: { kind: string; id: number }) {
+async function confirmTyped(item: ConfirmationGroup['items'][number]) {
   const path = KIND_ENDPOINTS[item.kind]
   if (!path) return
   busy.value = item.id
   error.value = ''
   try {
-    const body =
-      item.kind === 'new_person'
-        ? { circle: newPersonCircle.value[item.id] ?? 'pool' }
-        : undefined
+    let body: Record<string, unknown> | undefined
+    if (item.kind === 'new_person') {
+      body = { circle: newPersonCircle.value[item.id] ?? 'pool' }
+    } else if (item.kind === 'event' && typedEditKey.value === itemKey(item)) {
+      body = {
+        occurs_on: typedEditForm.value.occurs_on || undefined,
+        title: typedEditForm.value.title.trim() || undefined,
+      }
+    } else if (item.kind === 'ledger' && typedEditKey.value === itemKey(item)) {
+      const amt = typedEditForm.value.amount.trim()
+      body = {
+        amount: amt || undefined,
+        note: typedEditForm.value.note.trim(),
+      }
+    }
     await api.post(`/confirmations/${path}/${item.id}/confirm`, body)
+    if (typedEditKey.value === itemKey(item)) typedEditKey.value = null
     toast.success('已记下')
     runStampAndDrop(
       itemKey(item),
@@ -293,7 +306,14 @@ const pickedPerson = ref<Record<number, number | null>>({})
 const mergingPersonId = ref<number | null>(null)
 const mergeTargetId = ref<number | null>(null)
 const editingId = ref<number | null>(null)
-const editForm = ref({ content: '', category: 'preference', personId: 0 })
+const editForm = ref({
+  content: '',
+  category: 'preference',
+  layer: 'attitude',
+  personId: 0,
+})
+const typedEditKey = ref<string | null>(null)
+const typedEditForm = ref({ occurs_on: '', title: '', amount: '', note: '' })
 const activeTimers = new Set<number>()
 
 function clearTimers() {
@@ -393,6 +413,29 @@ const CATEGORIES = [
   { value: 'mood', label: '情绪' },
 ]
 
+const LAYERS = [
+  { value: 'meta', label: '元信息 (meta)' },
+  { value: 'behavior', label: '行为习惯 (behavior)' },
+  { value: 'attitude', label: '偏好态度 (attitude)' },
+]
+
+function startTypedEdit(item: ConfirmationGroup['items'][number]) {
+  const key = itemKey(item)
+  if (typedEditKey.value === key) {
+    typedEditKey.value = null
+    return
+  }
+  const extra = item.extra ?? {}
+  typedEditKey.value = key
+  typedEditForm.value = {
+    occurs_on: typeof extra.occurs_on === 'string' ? extra.occurs_on : '',
+    title: typeof extra.title === 'string' ? extra.title : '',
+    amount: typeof extra.amount === 'string' ? extra.amount : '',
+    note: typeof extra.note === 'string' ? extra.note : '',
+  }
+  error.value = ''
+}
+
 const personOptions = computed(() =>
   persons.value.map((person) => ({ label: person.nickname, value: person.id })),
 )
@@ -402,6 +445,7 @@ function startEdit(item: ConfirmationGroup['items'][number], personId: number | 
   editForm.value = {
     content: item.content,
     category: item.category,
+    layer: item.layer ?? 'attitude',
     personId: personId ?? 0,
   }
   error.value = ''
@@ -423,12 +467,28 @@ async function saveEdit(item: ConfirmationGroup['items'][number]) {
       person_id: editForm.value.personId,
       content: editForm.value.content.trim(),
       category: editForm.value.category,
+      layer: editForm.value.layer,
     })
     editingId.value = null
     toast.success('已修改并记下')
     runStampAndDrop(itemKey(item), () => dropItem(item), true)
   } catch (err) {
     showError(err, '修改失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+async function dismissUnassigned(rawId: number) {
+  busy.value = rawId
+  error.value = ''
+  try {
+    await api.post(`/raw-inputs/${rawId}/dismiss`)
+    delete pickedPerson.value[rawId]
+    toast.info('已忽略这条归属待定材料')
+    runStampAndDrop(itemKey({ kind: 'unassigned', id: rawId }), () => dropItem({ kind: 'unassigned', id: rawId }), false)
+  } catch (err) {
+    showError(err, '忽略失败')
   } finally {
     busy.value = null
   }
@@ -594,6 +654,14 @@ onUnmounted(clearTimers)
             {{ item.content }}
           </div>
 
+          <div
+            v-if="item.conflicts_with_content"
+            data-testid="fact-conflict-hint"
+            class="mt-2 rounded-[8px] border border-ochre/30 bg-ochre-soft px-2.5 py-1.5 text-[12.5px] text-ochre"
+          >
+            可能更新旧记录：{{ item.conflicts_with_content }}
+          </div>
+
           <div v-if="item.evidence || item.thumb_url" class="mt-2.5 flex items-center gap-2.5 text-[12.5px] text-ink-3">
             <button
               v-if="item.thumb_url"
@@ -628,6 +696,15 @@ onUnmounted(clearTimers)
                 @update:model-value="(v) => { pickedPerson[item.id] = typeof v === 'number' ? v : null }"
               />
             </div>
+            <KButton
+              variant="text"
+              size="sm"
+              :disabled="busy !== null"
+              data-testid="dismiss-unassigned"
+              @click="dismissUnassigned(item.id)"
+            >
+              忽略
+            </KButton>
             <KButton
               variant="primary"
               :disabled="busy !== null || !pickedPerson[item.id]"
@@ -673,6 +750,17 @@ onUnmounted(clearTimers)
               合并到已有
             </KButton>
             <KButton
+              v-if="item.kind === 'event' || item.kind === 'ledger'"
+              variant="line"
+              size="sm"
+              class="flex-1 @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="startTypedEdit(item)"
+            >
+              <KIcon name="edit" :size="14" />
+              <span>{{ typedEditKey === itemKey(item) ? '收起微调' : '微调' }}</span>
+            </KButton>
+            <KButton
               variant="text"
               size="sm"
               class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
@@ -692,6 +780,20 @@ onUnmounted(clearTimers)
               <KIcon name="check" :size="15" :stroke-width="2.2" />
               <span>记下</span>
             </KButton>
+            <div
+              v-if="item.kind === 'event' && typedEditKey === itemKey(item)"
+              class="mt-2 grid w-full grid-cols-1 gap-2 border-t border-line pt-2.5 sm:grid-cols-2"
+            >
+              <KInput v-model="typedEditForm.title" placeholder="事件标题" />
+              <KInput v-model="typedEditForm.occurs_on" type="date" />
+            </div>
+            <div
+              v-if="item.kind === 'ledger' && typedEditKey === itemKey(item)"
+              class="mt-2 grid w-full grid-cols-1 gap-2 border-t border-line pt-2.5 sm:grid-cols-2"
+            >
+              <KInput v-model="typedEditForm.amount" type="number" step="0.01" placeholder="金额" />
+              <KInput v-model="typedEditForm.note" placeholder="备注（可选）" />
+            </div>
             <div
               v-if="item.kind === 'new_person' && mergingPersonId === item.id"
               class="mt-2 flex w-full items-center gap-2 border-t border-line pt-2.5"
@@ -721,7 +823,7 @@ onUnmounted(clearTimers)
           <!-- 就地编辑 -->
           <div v-else-if="editingId === item.id" class="mt-3.5 space-y-2.5">
             <KTextarea v-model="editForm.content" :rows="3" maxlength="2000" />
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <KSelect
                 :model-value="editForm.personId || null"
                 :options="personOptions"
@@ -732,6 +834,11 @@ onUnmounted(clearTimers)
                 :model-value="editForm.category"
                 :options="CATEGORIES"
                 @update:model-value="(v) => { editForm.category = String(v ?? 'preference') }"
+              />
+              <KSelect
+                :model-value="editForm.layer"
+                :options="LAYERS"
+                @update:model-value="(v) => { editForm.layer = String(v ?? 'attitude') }"
               />
             </div>
             <div class="flex justify-end gap-2">

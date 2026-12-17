@@ -331,27 +331,42 @@ function enqueue(files: File[]) {
   void runQueue()
 }
 
-async function uploadOne(item: QueueItem) {
-  item.status = 'uploading'
-  item.error = ''
+async function uploadBatch(batch: QueueItem[]) {
+  for (const item of batch) {
+    item.status = 'uploading'
+    item.error = ''
+  }
   try {
     const body = new FormData()
-    body.append('files', item.file)
+    for (const item of batch) {
+      body.append('files', item.file)
+    }
     if (selectedPersonId.value) {
       body.append('person_id', String(selectedPersonId.value))
     }
     const result = await api.post<{
-      items: { raw_input_id: number | null; duplicate?: boolean }[]
+      items: { raw_input_id: number | null; duplicate?: boolean; error?: string | null }[]
       queued: number
     }>('/ingest/image', body, { timeoutMs: 120_000 })
-    item.rawInputId = result.items?.[0]?.raw_input_id ?? null
-    item.status = 'done'
-    if (result.items?.[0]?.duplicate) {
-      toast.info(`「${item.file.name}」已经传过，自动跳过`)
-    }
+    batch.forEach((item, idx) => {
+      const res = result.items?.[idx]
+      if (res?.error) {
+        item.status = 'failed'
+        item.error = res.error
+        return
+      }
+      item.rawInputId = res?.raw_input_id ?? null
+      item.status = 'done'
+      if (res?.duplicate) {
+        toast.info(`「${item.file.name}」已经传过，自动跳过`)
+      }
+    })
   } catch (err) {
-    item.status = 'failed'
-    item.error = err instanceof Error ? err.message : '上传失败'
+    const msg = err instanceof Error ? err.message : '上传失败'
+    for (const item of batch) {
+      item.status = 'failed'
+      item.error = msg
+    }
   }
 }
 
@@ -359,9 +374,10 @@ async function runQueue() {
   if (uploading.value) return
   uploading.value = true
   try {
-    for (const item of queue.value) {
-      if (item.status !== 'queued') continue
-      await uploadOne(item)
+    while (true) {
+      const batch = queue.value.filter((item) => item.status === 'queued').slice(0, 10)
+      if (!batch.length) break
+      await uploadBatch(batch)
     }
     await load()
     startPolling()

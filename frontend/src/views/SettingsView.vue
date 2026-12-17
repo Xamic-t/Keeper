@@ -337,6 +337,7 @@ const promptRows = computed(() => {
     { label: '助理 prompt', version: versions?.assistant ?? '—' },
     { label: '提醒 prompt', version: versions?.reminder ?? '—' },
     { label: '综述 prompt', version: versions?.summary ?? '—' },
+    { label: '偏好推断 prompt', version: versions?.infer_preference ?? '—' },
   ]
 })
 

@@ -360,14 +360,23 @@ class VisionClient:
             truncated=finish_reason == "length",
         )
 
-    async def complete(self, *, prompt: str, text: str | None = None) -> ModelReply:
+    async def complete(
+        self,
+        *,
+        prompt: str,
+        text: str | None = None,
+        thinking: bool | None = None,
+    ) -> ModelReply:
         """要一段自由文本（综述这种）：不解析 JSON。"""
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         if text:
             content.append({"type": "text", "text": text})
 
+        dispatch_kwargs: dict[str, Any] = {"json_mode": False}
+        if thinking is not None:
+            dispatch_kwargs["thinking"] = thinking
         provider, raw, finish_reason = await self._dispatch(
-            [{"role": "user", "content": content}], json_mode=False
+            [{"role": "user", "content": content}], **dispatch_kwargs
         )
         return ModelReply(
             parsed={"text": raw},

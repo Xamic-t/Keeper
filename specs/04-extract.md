@@ -63,6 +63,7 @@
 | `persist_candidates` | 把抽取结果写成 pending 态记录（含同义语义防重压制） | `extract_from_raw_input` |
 | `denoise.is_pure_noise` | 一级快速拦截：判定纯寒暄/询货/营业时间/小额碎账 | `extract_from_raw_input` |
 | `denoise.should_skip_ledger` | 按账期/赠礼/阈值过滤日常小额碎账 | `persist_candidates` |
+| `denoise.find_conflicting_fact` | 检测新事实与同人同类别旧已确认事实的潜在状态变更冲突 | `persist_candidates` |
 | `ingest.force_extract_raw_input` | 跳过一级降噪，重置状态准备强制重抽 | `POST /api/raw-inputs/{id}/force-extract` |
 | `ingest.today_ingest_summary` | 统计今日投喂/降噪/待确认条数 | `GET /api/raw-inputs` |
 

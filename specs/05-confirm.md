@@ -63,9 +63,12 @@ GET /api/confirmations
 | `merge_pending_person` | 把待确认新人合并到已有联系人（迁移材料/事实/事件/往来并追加别名） | `POST .../persons/{id}/merge` |
 | `confirm_fact` | 确认一条事实并级联 | `POST .../confirm` |
 | `reject_fact` | 驳回一条 | `POST .../reject` |
-| `reassign_fact` | 改归属后确认 | `PATCH .../{id}` |
+| `reassign_fact` | 改归属/内容/分类/层级后确认 | `PATCH .../{id}` |
+| `confirm_event` | 确认抽取事件（支持行内微调 `occurs_on`/`title`） | `POST .../events/{id}/confirm` |
+| `confirm_ledger` | 确认抽取往来（支持行内微调 `amount`/`note`） | `POST .../ledger/{id}/confirm` |
 | `batch_confirm` | 批量确认 | `POST .../batch` |
-| `derive_tags` | 从事实派生标签 | `confirm_fact`、`reassign_fact` |
+| `derive_tags` | 从事实派生标签（优先使用 `fact.tag_hint`） | `confirm_fact`、`reassign_fact` |
+| `record_extraction_feedback` | 确认/驳回/改写时回写 `extraction_logs.user_action`/`user_edits` | `confirm_fact`、`reject_fact`、`reassign_fact` |
 | `recalc_relationship_totals` | 重算往来累计 | `confirm_fact`、ledger 变更 |
 
 ---

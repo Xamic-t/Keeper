@@ -201,6 +201,7 @@ function toBubble(item: AssistantMessage): Bubble {
     key: item.id ? `srv-${item.id}` : nextKey(),
     role: item.role,
     content: item.content,
+    imageUrl: item.image_raw_input_id ? `/api/raw-inputs/${item.image_raw_input_id}/file` : undefined,
     actions: rows.filter((row) => row.type !== 'tool') as AssistantAction[],
     steps: rows
       .filter((row) => row.type === 'tool')
@@ -648,10 +649,13 @@ onMounted(() => {
             >
               <KIcon name="new" :size="19" />
             </KIconButton>
-            <RouterLink :to="{ name: 'settings' }" aria-label="设置">
-              <KIconButton label="设置">
-                <KIcon name="gear" :size="18" />
-              </KIconButton>
+            <RouterLink
+              :to="{ name: 'settings' }"
+              aria-label="设置"
+              title="设置"
+              class="relative inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-1.5 before:content-[''] @[900px]/app:before:hidden"
+            >
+              <KIcon name="gear" :size="18" />
             </RouterLink>
           </div>
         </div>
