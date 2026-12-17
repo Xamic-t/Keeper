@@ -18,7 +18,7 @@ import math
 import re
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
 from app.db import scoped_session
 from app.models.fact import Fact
@@ -35,7 +36,7 @@ from app.models.preference import InferredPreference
 from app.models.product import Product
 from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
-from app.services import embedding, product_guard, rag
+from app.services import embedding, product_guard, rag, rerank
 from app.services import product as product_service
 from app.services import profile as profile_service
 from app.services.product_guard import (
@@ -58,9 +59,10 @@ PROMPT_VERSION = "v2"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # 由 backend/scripts/calibrate_cluster_tau.py 在 BAAI/bge-m3 上实测确定：
-# 正样本 22 对中位数 0.6569 / 均值 0.6697，负样本 22 对中位数 0.5236 / 均值 0.5274，
-# 抗干扰 F0.5 最优阈值 τ = 0.63（P=0.8889, R=0.7273, F0.5=0.8511）。
+# 原文向量 F0.5 最优阈值 τ = 0.63（F1=0.8235, gap=0.1333）；
+# 去句式模板前缀 F0.5 最优阈值 τ = 0.46（F1=0.9565, F0.5=0.9322, gap=0.1810, R=1.0）。
 DEFAULT_CLUSTER_TAU = 0.63
+STRIPPED_CLUSTER_TAU = 0.46
 MIN_EFF_WEIGHT = 0.15
 MIN_PREFERENCE_FACTS = 3
 MIN_CLUSTER_SIZE = 2
@@ -85,6 +87,146 @@ _PREF_REFRESH_TASKS: dict[tuple[int, int], asyncio.Task[None]] = {}
 def clear_refresh_cooldowns() -> None:
     """清空刷新冷却缓存（供单测隔离用例状态）。"""
     _LAST_REFRESH_AT.clear()
+
+
+_TEMPLATE_PREFIXES: tuple[str, ...] = (
+    "平时非常",
+    "平时特别",
+    "平时比较",
+    "平时一般",
+    "平时只喝",
+    "平时只吃",
+    "平时喜欢",
+    "平时爱喝",
+    "平时爱吃",
+    "平时常用",
+    "平时常喝",
+    "平时常吃",
+    "平时",
+    "经常",
+    "周末",
+    "每天",
+    "习惯",
+    "非常",
+    "特别",
+    "比较",
+    "一直",
+    "一般",
+    "总是",
+    "家里",
+    "喜欢吃",
+    "喜欢喝",
+    "喜欢用",
+    "喜欢买",
+    "喜欢看",
+    "喜欢去",
+    "喜欢",
+    "很喜欢",
+    "最喜欢",
+    "爱吃",
+    "爱喝",
+    "爱用",
+    "爱买",
+    "爱看",
+    "爱去",
+    "偏爱",
+    "偏好",
+    "常用",
+    "常喝",
+    "常吃",
+    "常买",
+    "只喝",
+    "只吃",
+)
+
+# 簇级负反馈主题词簇（同类被用户连续忽略 >=2 次时对同品类做轻降权，不误杀跨品类）
+_THEME_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "tea": ("茶", "普洱", "龙井", "乌龙", "岩茶", "茶具", "紫砂"),
+    "coffee": ("咖啡", "手冲", "拿铁", "美式", "挂耳"),
+    "fragrance": ("香薰", "香水", "精油", "蜡烛", "护手霜", "扩香"),
+    "dessert": ("巧克力", "甜点", "蛋糕", "欧包", "吐司", "糕点", "饼干", "礼盒"),
+    "skincare": ("护肤", "面霜", "精华", "面膜", "眼罩", "防晒"),
+    "alcohol": ("酒", "威士忌", "红酒", "精酿", "清酒"),
+    "outdoor": ("露营", "徒步", "登山", "滑雪", "羽毛球", "网球", "瑜伽"),
+}
+
+# 确定性节令窗口（按月份匹配，对 is_seasonal 或对应场景词做轻量加权）
+_SEASONAL_WINDOWS: tuple[tuple[frozenset[int], tuple[str, ...]], ...] = (
+    (frozenset({1, 2}), ("春节", "年货", "新年", "拜年", "贺岁", "礼盒")),
+    (frozenset({5, 6}), ("端午", "粽", "母亲节", "520", "初夏", "冷泡")),
+    (frozenset({8, 9}), ("中秋", "月饼", "秋茶", "桂花", "团圆", "礼盒")),
+    (frozenset({10, 11, 12}), ("秋冬", "换季", "润燥", "滋补", "保温", "圣诞", "元旦")),
+)
+
+
+def strip_preference_template(text: str) -> str:
+    """剥离中文偏好句式模板前缀（仅用于聚类向量化），避免「喜欢香水/喜欢吃土豆」因共享前缀拉近。"""
+    cleaned = (text or "").strip()
+    if len(cleaned) <= 2:
+        return cleaned
+    changed = True
+    while changed and len(cleaned) > 2:
+        changed = False
+        for prefix in _TEMPLATE_PREFIXES:
+            if cleaned.startswith(prefix) and len(cleaned) - len(prefix) >= 2:
+                cleaned = cleaned[len(prefix) :].lstrip("：:，,、 的")
+                changed = True
+                break
+    return cleaned or (text or "").strip()
+
+
+def _detect_themes(text: str) -> set[str]:
+    lower = (text or "").lower()
+    return {
+        theme
+        for theme, kws in _THEME_KEYWORDS.items()
+        if any(kw in lower for kw in kws)
+    }
+
+
+def apply_seasonal_and_feedback_adjustments(
+    candidates: list[dict[str, Any]],
+    dismissed_labels: Sequence[str],
+    *,
+    today: date | None = None,
+) -> list[dict[str, Any]]:
+    """对候选软建议施加确定性簇级负反馈轻降权与节令窗口轻加权（不改硬闸门）。"""
+    if not candidates:
+        return candidates
+
+    theme_dismiss_counts: dict[str, int] = {}
+    for label in dismissed_labels:
+        for theme in _detect_themes(label):
+            theme_dismiss_counts[theme] = theme_dismiss_counts.get(theme, 0) + 1
+    penalized_themes = {t for t, cnt in theme_dismiss_counts.items() if cnt >= 2}
+
+    ref_date = today or local_today()
+    active_season_kws: tuple[str, ...] = ()
+    for months, kws in _SEASONAL_WINDOWS:
+        if ref_date.month in months:
+            active_season_kws = kws
+            break
+
+    adjusted: list[dict[str, Any]] = []
+    for cand in candidates:
+        item = dict(cand)
+        score = float(item.get("confidence", 0.7))
+        blob = f"{item.get('label', '')} {item.get('reason', '')} {item.get('cluster_summary', '')}"
+
+        # 簇级负反馈：同主题历史忽略 >=2 次，下调 0.08（保留最低 0.15，不直接误杀）
+        cand_themes = _detect_themes(blob)
+        if cand_themes & penalized_themes:
+            score = max(0.15, score - 0.08)
+
+        # 节令轻量加权：当前处于节令窗口且命中季节限定或节令关键词时微调 +0.06
+        if active_season_kws and (
+            bool(item.get("is_seasonal")) or any(kw in blob for kw in active_season_kws)
+        ):
+            score = min(0.99, score + 0.06)
+
+        item["confidence"] = round(score, 4)
+        adjusted.append(item)
+    return adjusted
 
 
 def cluster_embeddings(
@@ -166,10 +308,13 @@ async def search_catalog(
     centroid: Sequence[float],
     *,
     limit: int = 5,
+    cluster_texts: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """用簇质心在公共只读知识库 `catalog_chunks` 检索 Top-K 礼赠/生活方式知识卡。"""
+    """用簇质心在 `catalog_chunks` 检索 Top-K 礼赠/生活方式知识卡（可选 Rerank 精排）。"""
     if not centroid:
         return []
+    use_rerank = bool(cluster_texts) and rerank.available()
+    fetch_limit = max(limit * 3, 15) if use_rerank else limit
     literal = "[" + ",".join(f"{float(v):.8f}" for v in centroid) + "]"
     rows = (
         await session.execute(
@@ -183,10 +328,20 @@ async def search_catalog(
                 LIMIT :limit
                 """
             ),
-            {"vector": literal, "limit": limit},
+            {"vector": literal, "limit": fetch_limit},
         )
     ).mappings()
-    return [dict(row) for row in rows]
+    items = [dict(row) for row in rows]
+    if use_rerank and len(items) > 1 and cluster_texts:
+        query_text = "；".join(t.strip() for t in cluster_texts if t and t.strip())[:400]
+        docs = [f"{it.get('label', '')}：{it.get('content', '')}" for it in items]
+        rr_scores = await rerank.rerank_documents(query_text, docs, top_n=len(items))
+        if rr_scores and len(rr_scores) == len(items):
+            for it, rr in zip(items, rr_scores, strict=True):
+                vec_s = float(it.get("score") or 0.0)
+                it["score"] = round(0.65 * float(rr) + 0.35 * vec_s, 4)
+            items.sort(key=lambda x: -float(x.get("score") or 0.0))
+    return items[:limit]
 
 
 def _keyword_product_score(product: Product, cluster_texts: Sequence[str]) -> float:
@@ -521,7 +676,20 @@ async def refresh_inferred_preferences(
     if fallback_cluster_facts is not None:
         cluster_jobs.append((fallback_cluster_facts, None))
     else:
-        clusters = cluster_embeddings([item[1] for item in valid_items], tau=tau)
+        # 聚类前去句式模板前缀向量化（无外网/失败时无缝回退已存向量与原文阈值）
+        cluster_vecs: list[list[float]] = [item[1] for item in valid_items]
+        effective_tau = tau
+        stripped_texts = [strip_preference_template(item[0].content) for item in valid_items]
+        if embedding.available() and any(
+            s != item[0].content.strip()
+            for s, item in zip(stripped_texts, valid_items, strict=True)
+        ):
+            stripped_vecs = await embedding.embed(stripped_texts)
+            if stripped_vecs and len(stripped_vecs) == len(valid_items):
+                cluster_vecs = stripped_vecs
+                if tau == DEFAULT_CLUSTER_TAU:
+                    effective_tau = STRIPPED_CLUSTER_TAU
+        clusters = cluster_embeddings(cluster_vecs, tau=effective_tau)
         valid_clusters = [c for c in clusters if len(c) >= MIN_CLUSTER_SIZE]
         if not valid_clusters:
             await _clear_active_preferences(session, person_id)
@@ -567,7 +735,9 @@ async def refresh_inferred_preferences(
             has_product_candidate = True
         else:
             mode = "gift"
-            catalog_hits = await search_catalog(session, centroid or [], limit=5)
+            catalog_hits = await search_catalog(
+                session, centroid or [], limit=5, cluster_texts=cluster_texts
+            )
 
         product_by_id = {int(item["id"]): item for item in product_hits}
         catalog_by_code = {str(item["code"]): item for item in catalog_hits}
@@ -710,8 +880,9 @@ async def refresh_inferred_preferences(
         return await list_active_preferences(session, person_id)
 
     filtered = await _filter_semantic_dismissed(raw_candidates, dismissed_labels)
+    adjusted = apply_seasonal_and_feedback_adjustments(filtered, dismissed_labels)
     deduped: dict[str, dict[str, Any]] = {}
-    for cand in filtered:
+    for cand in adjusted:
         norm_key = cand["label"].lower()
         prev = deduped.get(norm_key)
         if prev is None or cand["confidence"] > prev["confidence"]:

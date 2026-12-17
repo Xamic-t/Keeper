@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import IngestPanel from '@/components/IngestPanel.vue'
+import SearchSheet from '@/components/SearchSheet.vue'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
@@ -47,10 +48,15 @@ const displayName = computed(() => auth.user?.display_name || auth.user?.usernam
 const avatarLetter = computed(() => displayName.value.slice(0, 1).toUpperCase())
 const roleText = computed(() => (isOwner.value ? '所有者' : '成员'))
 const ingestOpen = ref(false)
+const searchOpen = ref(false)
 
 function openIngest() {
   if (route.name === 'ingest') return
   ingestOpen.value = true
+}
+
+function openSearch() {
+  searchOpen.value = true
 }
 
 async function signOut() {
@@ -59,6 +65,11 @@ async function signOut() {
 }
 
 function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    searchOpen.value = !searchOpen.value
+    return
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (event.key !== 'n' && event.key !== 'N') return
   const target = event.target as HTMLElement | null
@@ -105,19 +116,33 @@ onUnmounted(() => {
         <span class="num text-[12px] text-ink-3">{{ todayShort }}</span>
       </div>
 
-      <KButton
-        variant="primary"
-        class="mb-[18px] w-full !justify-between"
-        @click="openIngest"
-      >
-        <span class="flex items-center gap-2">
-          <KIcon name="plus" :size="16" :stroke-width="2" />
-          <span>投喂</span>
-        </span>
-        <kbd class="rounded-[4px] border border-current/40 px-1.5 font-mono text-[11px] opacity-65">
-          N
-        </kbd>
-      </KButton>
+      <div class="mb-[18px] space-y-2">
+        <KButton
+          variant="primary"
+          class="w-full !justify-between"
+          @click="openIngest"
+        >
+          <span class="flex items-center gap-2">
+            <KIcon name="plus" :size="16" :stroke-width="2" />
+            <span>投喂</span>
+          </span>
+          <kbd class="rounded-[4px] border border-current/40 px-1.5 font-mono text-[11px] opacity-65">
+            N
+          </kbd>
+        </KButton>
+        <button
+          type="button"
+          data-testid="global-search-trigger"
+          class="flex h-[36px] w-full items-center justify-between rounded-[9px] border border-line bg-surface px-3 text-[13px] text-ink-3 transition-colors hover:border-line-2 hover:text-ink"
+          @click="openSearch"
+        >
+          <span class="flex items-center gap-2">
+            <KIcon name="search" :size="15" />
+            <span>全局检索…</span>
+          </span>
+          <kbd class="rounded-[4px] border border-line px-1 font-mono text-[10.5px]">⌘K</kbd>
+        </button>
+      </div>
 
       <nav aria-label="主导航" class="flex flex-col gap-0.5">
         <RouterLink
@@ -192,6 +217,15 @@ onUnmounted(() => {
           Keeper
         </RouterLink>
         <div class="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="全局检索"
+            title="全局检索"
+            class="relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-1.5 before:content-[''] @[900px]/app:before:hidden"
+            @click="openSearch"
+          >
+            <KIcon name="search" :size="18" />
+          </button>
           <RouterLink
             v-if="isOwner"
             :to="{ name: 'admin' }"
@@ -238,6 +272,9 @@ onUnmounted(() => {
     <KSheet v-model:open="ingestOpen" title="投喂" center>
       <IngestPanel @navigate-confirm="ingestOpen = false" />
     </KSheet>
+
+    <!-- 全局分层检索面板（⌘K / Ctrl+K） -->
+    <SearchSheet v-model:open="searchOpen" />
 
     <!-- 手机底部 5 tab 导航 -->
     <nav

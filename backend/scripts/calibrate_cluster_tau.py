@@ -9,6 +9,7 @@
   - Average Linkage vs Single Linkage 在桥接句（牛奶味护手霜）下的抗塌缩对比
 """
 
+import argparse
 import asyncio
 import math
 import statistics
@@ -18,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services import embedding  # noqa: E402
+from app.services.preference_inference import strip_preference_template  # noqa: E402
 
 # 22 组同类偏好正样本（应聚进同一语义簇）
 POSITIVE_PAIRS: list[tuple[str, str]] = [
@@ -135,23 +137,24 @@ def _cluster_single_linkage(vecs: list[list[float]], tau: float) -> list[list[in
     return sorted((sorted(c) for c in clusters), key=lambda c: c[0])
 
 
-async def main() -> None:
-    if not embedding.available():
-        print("ERROR: embedding.available() is False, please configure EMBEDDING_API_KEY.")
-        raise SystemExit(1)
+async def _evaluate_set(label: str, *, strip_prefix: bool) -> None:
+    def transform(s: str) -> str:
+        return strip_preference_template(s) if strip_prefix else s
 
-    unique_texts = sorted(
+    all_raw = sorted(
         {t for pair in POSITIVE_PAIRS + NEGATIVE_PAIRS for t in pair} | set(BRIDGE_SCENARIO)
     )
-    vectors = await embedding.embed(unique_texts)
+    transformed = [transform(t) for t in all_raw]
+    vectors = await embedding.embed(transformed)
     if not vectors:
         print("ERROR: failed to fetch embeddings from upstream.")
         raise SystemExit(1)
-    vec_map = dict(zip(unique_texts, vectors, strict=True))
+    vec_map = dict(zip(all_raw, vectors, strict=True))
 
     pos_sims = [_cosine(vec_map[a], vec_map[b]) for a, b in POSITIVE_PAIRS]
     neg_sims = [_cosine(vec_map[a], vec_map[b]) for a, b in NEGATIVE_PAIRS]
 
+    print(f"\n=== {label} ===")
     print(
         f"正样本 ({len(pos_sims)} 对): min={min(pos_sims):.4f}, "
         f"median={statistics.median(pos_sims):.4f}, mean={statistics.mean(pos_sims):.4f}, "
@@ -162,6 +165,8 @@ async def main() -> None:
         f"median={statistics.median(neg_sims):.4f}, mean={statistics.mean(neg_sims):.4f}, "
         f"max={max(neg_sims):.4f}"
     )
+    gap = statistics.median(pos_sims) - statistics.median(neg_sims)
+    print(f"正负中位数间隔 gap = {gap:.4f}")
 
     best_f1_tau = 0.60
     best_f1 = (-1.0, -1.0)
@@ -176,8 +181,6 @@ async def main() -> None:
         precision = tp / (tp + fp) if (tp + fp) else 0.0
         recall = tp / (tp + fn) if (tp + fn) else 0.0
         f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
-        # 抗干扰聚类的目标是「宁可保持单点不合并，也绝不跨领域错合并拉偏质心」，
-        # 因此主选型指标采用偏重 Precision 的 F0.5（β=0.5）。
         f05 = (
             (1.25 * precision * recall / (0.25 * precision + recall))
             if (0.25 * precision + recall)
@@ -196,7 +199,7 @@ async def main() -> None:
     tn = len(neg_sims) - fp
     prec = tp / (tp + fp) if (tp + fp) else 0.0
     rec = tp / (tp + fn) if (tp + fn) else 0.0
-    print(f"\nF1 最优阈值 = {best_f1_tau:.2f} (F1={best_f1[0]:.4f})")
+    print(f"F1 最优阈值 = {best_f1_tau:.2f} (F1={best_f1[0]:.4f})")
     print(
         f"抗干扰推荐阈值 (F0.5 最优) tau = {best_f05_tau:.2f} "
         f"(F0.5={best_f05[0]:.4f}, P={prec:.4f}, R={rec:.4f}, TP={tp}, FP={fp}, FN={fn}, TN={tn})"
@@ -205,9 +208,26 @@ async def main() -> None:
     bridge_vecs = [vec_map[t] for t in BRIDGE_SCENARIO]
     avg_clusters = _cluster_average_linkage(bridge_vecs, best_f05_tau)
     single_clusters = _cluster_single_linkage(bridge_vecs, best_f05_tau)
-    print("\n桥接抗塌缩测试（基准句子：", BRIDGE_SCENARIO, "）：")
+    print("桥接抗塌缩测试：")
     print("  Average Linkage:", [[BRIDGE_SCENARIO[i] for i in c] for c in avg_clusters])
     print("  Single Linkage :", [[BRIDGE_SCENARIO[i] for i in c] for c in single_clusters])
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="偏好聚类阈值 τ 校准脚本")
+    parser.add_argument(
+        "--compare-strip-prefix",
+        action="store_true",
+        help="同时对比「原文」与「去句式模板前缀」两组余弦分布与间隔",
+    )
+    args = parser.parse_args()
+    if not embedding.available():
+        print("ERROR: embedding.available() is False, please configure EMBEDDING_API_KEY.")
+        raise SystemExit(1)
+
+    await _evaluate_set("原文基线", strip_prefix=False)
+    if args.compare_strip_prefix:
+        await _evaluate_set("去句式模板前缀 (v1.2)", strip_prefix=True)
 
 
 if __name__ == "__main__":

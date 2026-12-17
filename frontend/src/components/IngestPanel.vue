@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 import { api } from '@/api/client'
 import type { PersonListItem, RawInputOut, TodayIngestSummary } from '@/api/types'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
+import { useOfflineDraft } from '@/lib/offlineDraft'
 import { validateUploadFiles } from '@/lib/uploadLimits'
 import {
   KButton,
@@ -34,6 +35,7 @@ const text = ref('')
 const uploading = ref(false)
 const sendingText = ref(false)
 const sendingAudio = ref(false)
+const { isOnline } = useOfflineDraft('keeper:draft:ingest', text)
 const statusNotice = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const audioInput = ref<HTMLInputElement | null>(null)
@@ -65,6 +67,15 @@ function syncPersonFromRoute() {
   const val = Number(Array.isArray(raw) ? raw[0] : raw)
   if (Number.isFinite(val) && val > 0) {
     selectedPersonId.value = val
+  }
+  // Web Share Target 文本直达预填（不覆盖已有未发草稿）
+  if (!text.value.trim()) {
+    const sharedParts = [route.query.title, route.query.text, route.query.url]
+      .map((v) => (Array.isArray(v) ? v[0] : v))
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    if (sharedParts.length) {
+      text.value = sharedParts.join('\n').slice(0, 2000)
+    }
   }
 }
 
@@ -677,6 +688,13 @@ onUnmounted(() => {
     </div>
 
     <div class="space-y-3">
+      <div
+        v-if="!isOnline"
+        role="status"
+        class="rounded-[9px] bg-ochre-soft px-3 py-2 text-[12.5px] text-ochre"
+      >
+        当前处于离线状态，已为你自动暂存文字草稿，恢复网络后即可提交。
+      </div>
       <KTextarea
         v-model="text"
         :rows="3"

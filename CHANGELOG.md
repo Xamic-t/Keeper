@@ -5,6 +5,31 @@
 
 ---
 
+## [v1.2.0] - 2026-12-17
+
+### Added（新增与优化）
+- **偏好聚类「去句式模板前缀」与实测重校准**：
+  - `preference_inference.strip_preference_template()` 在聚类前剥离「平时/经常/喜欢/爱吃/爱喝/常用/偏好」等高频句式前缀，解决 `BAAI/bge-m3` 因共享前缀将跨类句子拉近的问题；
+  - `scripts/calibrate_cluster_tau.py --compare-strip-prefix` 在真实 `BAAI/bge-m3` 上实测：正负样本中位数间隔 `gap` 由 `0.1333` 提升至 `0.1810`（+35.8%），最优 `F1` 由 `0.8235` 提升至 **`0.9565`**，最优抗干扰 `F0.5` 由 `0.8511` 提升至 **`0.9322`**（`τ = 0.46`，`R = 100%`），桥接场景彻底将「喜欢吃土豆」隔离为独立单点；
+  - `search_catalog()` 接入可选 Cross-Encoder 二阶段重排（`RERANK_ENABLED=True` 时生效，失败/未启用无缝回退）。
+- **用户侧全局分层检索（`GET /api/search` + `⌘K` 抽屉）**：
+  - 新增 `backend/app/api/search.py` 与 `rag.search_for_user()`（批量查人名与原图状态，零 N+1，RLS 强制隔离）；支持按 `全部 / 已确认事实 / 聊天原文 / 自有产品` 及 `排除禁忌` 过滤；
+  - 新增前端 `SearchSheet.vue`（侧栏与手机顶栏入口 + `⌘K / Ctrl+K` 快捷键），点击命中结果直达对应人物档案并高亮 `fact_id` 或弹出原图灯箱。
+- **簇级负反馈与节令窗口轻量加权**：`preference_inference.apply_seasonal_and_feedback_adjustments()` 在同类主题连续忽略 ≥2 次时做 `-0.08` 确定性轻降权，在临近春节/端午/中秋/秋冬换季窗口时对季节限定品与节令匹配项做 `+0.06` 轻加权（不突破四道硬拦截闸门）。
+- **移动端手势与 PWA 弱网/分享增强**：
+  - `KSheet.vue` 移动端支持顶部把手下拉关闭；`ImageLightbox.vue` 支持左右滑动切图、双击/双指缩放（1×–3×）与缩放按钮；
+  - 新增 `useOfflineDraft()` 弱网/断网草稿自动暂存（覆盖「对话」与「投喂一句话」，严守不缓存 `/api/` 个人数据）；
+  - PWA manifest 注册 `share_target`，支持从系统分享文本/链接直达 `/ingest` 预填。
+- **需求感知决策登记**：按用户拍板，在 `docs/工程治理/待决策清单.md` 将 `D-36～D-39` 明确登记为 `PAUSED`（暂不开发与迭代）；Harness 多层工具裁剪与改造留待专项设计讨论后推进。
+
+### Verification（验证基线）
+- Alembic `0028 (head)` · `ruff` 0 错 · `check_api_docs.py` **120/120** 无漂移
+- 后端 `pytest` **737 passed**（含新增 `test_v12_rag_and_search.py` 双账号 RLS 校验）· `desktop-sync` **7 passed**
+- 前端 `vue-tsc` 0 错 / `vitest` **84 passed**（12 files）/ `vite build` 通过（含 PWA `share_target`）
+- Playwright E2E **16/16**（含新增 `search.mjs`）通过并 `--purge` 清场
+
+---
+
 ## [v1.1.0] - 2026-12-17
 
 ### Added（新增）

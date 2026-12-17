@@ -22,6 +22,15 @@ export default defineConfig({
         display: 'standalone',
         theme_color: '#F6F4EF',
         background_color: '#F6F4EF',
+        share_target: {
+          action: '/ingest',
+          method: 'GET',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+          },
+        },
         icons: [
           { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },

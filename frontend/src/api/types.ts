@@ -355,6 +355,29 @@ export interface TodayIngestSummary {
   pending_created: number
 }
 
+export interface UserSearchItemOut {
+  content: string
+  source_type: 'fact' | 'raw_input' | 'summary' | 'product' | string
+  source_id: number | null
+  person_id: number | null
+  person_nickname: string | null
+  fact_id: number | null
+  raw_input_id: number | null
+  thumb_url: string | null
+  scope: string
+  layer: string | null
+  category: string | null
+  score: number
+  fact_weight?: number | null
+  product_meta?: Record<string, unknown> | null
+}
+
+export interface UserSearchOut {
+  query: string
+  semantic: boolean
+  items: UserSearchItemOut[]
+}
+
 export interface RawInputOut {
   id: number
   kind: string

@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.1.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.2.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **[`v1.2.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.0)** | 2026-12-17 | **RAG 精度与移动端/PWA 体验升级**：偏好聚类「去句式模板前缀」向量化与 `BAAI/bge-m3` 实测重校准（`τ=0.46`，正负中位数间隔 `0.133→0.181`、`F1: 0.824→0.957`、桥接场景彻底隔离跨类噪点）；`catalog_chunks` 接入可选 Cross-Encoder 重排回退；新增用户侧全局分层检索 `GET /api/search` 与 `⌘K` 全局检索抽屉（点击直达人物高亮事实或原图灯箱）；新增簇级负反馈轻降权与节令窗口轻加权；移动端 `KSheet` 下拉关闭 + `ImageLightbox` 双击/双指缩放与左右滑切图；PWA 离线草稿保护（不缓存 `/api/`）与 Web `share_target`；同步登记 `D-36～D-39` 需求感知暂缓开发 | Migration `0028` · 26 表（24 强制 RLS）· **120 端点**无漂移 · 后端 **`737 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · Playwright E2E **`16/16`** |
 | **[`v1.1.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | 前端 v6「档案」全量重写（移除 Naive UI，改用 `src/ui/` + `reka-ui` + 纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；对话意图路由 + 拖入 Excel/CSV 暂存审核；抽取 `v7`（多图同批上下文串联 / 报价与偏好隔离 / `tag_hint` / 企业态度隔离）、综述 `v2`、状态更新冲突提示、一键原图灯箱/转写溯源、待办提醒计划预览与需求感知 v2 离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点无漂移 · 后端 `731 passed` · 前端 `83 passed` · `desktop-sync` `7 passed` · Playwright E2E `15/15`（含移动端）· RAG 离线评测 `Recall@1=92.6%` / 禁忌误推 `0%` |
 | **[`v1.0.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.0.0)** | 2026-12-11 | 私域核心闭环 V1 全模块（投喂/抽取/确认/人/往来/日历/提醒/待办/今日/设置/导出/Owner 后台/助理 Harness）；硅基流动 `BAAI/bge-m3` 混合检索 + 分层元数据过滤 + Average Linkage 分簇质心偏好软建议；语音后端 `FunAudioLLM/SenseVoiceSmall`；五维关系温度与 2×2 落点只读展示 | Migration `0022` · 97 端点 · 后端 `661 passed` · 96 条礼赠知识卡 `catalog_chunks` |
 
@@ -39,7 +40,7 @@
 | **0** | **[`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md)** | 项目宪法与不可突破红线 |
 | **1** | **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** | 架构总纲（v4.0）：分层规则、RLS、错误码、依赖与模块全景 |
 | **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 26 张表 Schema、索引、约束与迁移台账 |
-| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 119 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
+| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 120 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
 | **4** | [`docs/技术架构/接口响应规范.md`](./docs/技术架构/接口响应规范.md) | 响应信封 `{data, meta}` / `{error}` 与稳定错误码 |
 | **5** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v2.0 全仓演进路线图 |
 | **6** | [`docs/工程治理/决策落地执行记录.md`](./docs/工程治理/决策落地执行记录.md) | 各版本实测交付台账 |
@@ -74,7 +75,7 @@
 ├── frontend/              # Vue 3 + Tailwind CSS 4 + reka-ui SPA & PWA
 ├── desktop-sync/          # Win + Mac 独立只读桌面同步小助手
 ├── harness/               # dsh 工具插件与覆盖层（keeper-tools/）
-├── e2e/                   # Playwright 真浏览器验收（15 个用例，含 390×844 移动端）
+├── e2e/                   # Playwright 真浏览器验收（16 个用例，含 390×844 移动端）
 ├── scripts/               # 上线前只读预检 preflight_deploy.sh
 ├── dev.sh / start.sh      # 本地前台 / 后台常驻启动脚本
 ├── deploy.sh / backup.sh  # 生产部署与 pg_dump 备份脚本

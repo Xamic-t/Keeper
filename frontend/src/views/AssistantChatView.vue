@@ -20,6 +20,7 @@ import {
   type TimelineStep,
 } from '@/lib/assistantDisplay'
 import { renderMarkdown, type PersonRef } from '@/lib/markdown'
+import { useOfflineDraft } from '@/lib/offlineDraft'
 import { KButton, KChip, KIcon, KIconButton, KSpinner, useToast } from '@/ui'
 
 type Step = TimelineStep
@@ -46,6 +47,7 @@ interface Bubble {
 
 const messages = ref<Bubble[]>([])
 const input = ref('')
+const { isOnline } = useOfflineDraft('keeper:draft:chat', input)
 const router = useRouter()
 const toast = useToast()
 
@@ -679,6 +681,14 @@ onMounted(() => {
           >
             {{ clearing ? '清空中…' : '清空对话' }}
           </KButton>
+        </div>
+
+        <div
+          v-if="!isOnline"
+          role="status"
+          class="mb-4 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13px] text-ochre"
+        >
+          当前处于离线状态，未发送的对话草稿已暂存本机，联网后可继续发送。
         </div>
 
         <div
