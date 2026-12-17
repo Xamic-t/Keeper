@@ -90,6 +90,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('keeper:open-search', openSearch)
   if (auth.user) {
     void todayBadge.ensureLoaded()
   }
@@ -97,6 +98,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('keeper:open-search', openSearch)
 })
 </script>
 

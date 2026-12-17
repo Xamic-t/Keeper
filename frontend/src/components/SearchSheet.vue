@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
@@ -99,11 +99,17 @@ watch([scopeFilter, excludeTaboo], () => {
 
 watch(
   () => props.open,
-  (isOpen) => {
-    if (!isOpen && debounceTimer) {
-      window.clearTimeout(debounceTimer)
-      debounceTimer = null
+  async (isOpen) => {
+    if (!isOpen) {
+      if (debounceTimer) {
+        window.clearTimeout(debounceTimer)
+        debounceTimer = null
+      }
+      return
     }
+    await nextTick()
+    const el = document.querySelector<HTMLInputElement>('[data-testid="global-search-input"] input, input[data-testid="global-search-input"]')
+    el?.focus()
   },
 )
 

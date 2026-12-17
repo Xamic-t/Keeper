@@ -531,12 +531,28 @@ async function load() {
     ledger.value = ledgerList
     timeline.value = timelineList
     events.value = eventList
+    applyRouteFactFocus()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '加载失败')
   } finally {
     loading.value = false
   }
 }
+
+function applyRouteFactFocus() {
+  const raw = route.query.fact_id
+  const fid = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (Number.isFinite(fid) && fid > 0 && facts.value.some((f) => f.id === fid)) {
+    locateEvidenceFact(fid)
+  }
+}
+
+watch(
+  () => route.query.fact_id,
+  () => {
+    applyRouteFactFocus()
+  },
+)
 
 function goBack() {
   void router.push({ name: 'persons' })

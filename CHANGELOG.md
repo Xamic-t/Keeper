@@ -5,6 +5,19 @@
 
 ---
 
+## [v1.2.1] - 2026-12-17
+
+### Added & Fixed（迭代打磨与安全自检）
+- **冲突事实「一键替换旧记录」闭环**：`POST /api/confirmations/{fact_id}/confirm` 支持可选 `{replace_conflict: true}`，确认新事实的同时原子驳回同人冲突旧事实、清理旧事实 `vector_chunks` 并重算派生标签，防止新旧状态矛盾并存；`ConfirmView.vue` 冲突提示栏新增「替换旧记录并记下」一键操作。
+- **全局检索深链闭环与快捷聚焦**：修复 `PersonDetailView.vue` 对 `?fact_id=N` 查询参数的响应，点击全局检索命中事实后自动切换至「事实」页签、展开出处并平滑滚动高亮定位；`SearchSheet.vue` 打开自动聚焦输入框；手机端对话页顶栏补齐全局检索按钮。
+- **上线前应用层安全自检脚本**：新增 `backend/scripts/security_audit.py`（自动建临时测试账号并在 `finally` 彻底清理，零秘钥打印），实测通过全部 6 项上线红线（未登录 401、缺 CSRF 403、企微 Webhook SSRF 拦截 400、ZIP 导出零路径穿越、双账号越权全 404 与检索零串号、5 次错密码触发 `ACCOUNT_LOCKED`）。
+
+### Verification（验证基线）
+- `ruff` 0 错 · `check_api_docs.py` **120/120** 无漂移 · 安全自检 **6/6** 通过
+- 后端 `pytest` **739 passed** · 前端 `vue-tsc` 0 错 / `vitest` **84 passed** / `vite build` 通过 · Playwright E2E **16/16** 通过并 `--purge` 清场
+
+---
+
 ## [v1.2.0] - 2026-12-17
 
 ### Added（新增与优化）

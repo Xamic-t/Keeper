@@ -244,12 +244,19 @@ async function rejectTyped(item: { kind: string; id: number }) {
   }
 }
 
-async function confirmOne(item: ConfirmationGroup['items'][number]) {
+async function confirmOne(
+  item: ConfirmationGroup['items'][number],
+  replaceConflict = false,
+) {
   busy.value = item.id
   error.value = ''
   try {
-    await api.post(`/confirmations/${item.id}/confirm`)
-    toast.success('已记下，进档案了')
+    if (replaceConflict) {
+      await api.post(`/confirmations/${item.id}/confirm`, { replace_conflict: true })
+    } else {
+      await api.post(`/confirmations/${item.id}/confirm`)
+    }
+    toast.success(replaceConflict ? '已替换旧记录并进档案' : '已记下，进档案了')
     runStampAndDrop(itemKey(item), () => dropItem(item), true)
   } catch (err) {
     showError(err, '确认失败')
@@ -657,9 +664,19 @@ onUnmounted(clearTimers)
           <div
             v-if="item.conflicts_with_content"
             data-testid="fact-conflict-hint"
-            class="mt-2 rounded-[8px] border border-ochre/30 bg-ochre-soft px-2.5 py-1.5 text-[12.5px] text-ochre"
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-ochre/30 bg-ochre-soft px-2.5 py-1.5 text-[12.5px] text-ochre"
           >
-            可能更新旧记录：{{ item.conflicts_with_content }}
+            <span class="min-w-0 flex-1">可能更新旧记录：{{ item.conflicts_with_content }}</span>
+            <button
+              v-if="item.kind === 'fact'"
+              type="button"
+              data-testid="confirm-replace-conflict"
+              class="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 disabled:opacity-40"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              @click="confirmOne(item, true)"
+            >
+              替换旧记录并记下
+            </button>
           </div>
 
           <div v-if="item.evidence || item.thumb_url" class="mt-2.5 flex items-center gap-2.5 text-[12.5px] text-ink-3">
