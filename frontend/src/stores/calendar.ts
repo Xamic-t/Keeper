@@ -140,6 +140,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     title: string
     occurs_on: string
     type: string
+    person_id?: number | null
   }): Promise<void> {
     await api.post('/events', payload)
     await load(range.value)

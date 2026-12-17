@@ -257,6 +257,22 @@ export function apply(ctx) {
 
   ctx.tools.register(
     defineTool({
+      name: 'keeper_temperature',
+      description:
+        '查某位联系人的关系温度分（0-100）、近期趋势、五维分解与 2×2 行动落点（该出手/别打扰/正常维护/去关心一句）。' +
+        '问"跟谁最近疏远了""关系温度怎么样""现在适不适合推销/打扰"时调它；冷启动或泛客池会返回 insufficient=true。',
+      parameters: {
+        person_id: { type: 'integer', description: '人的 id', required: true },
+      },
+      output: jsonOutput('关系温度与 2×2 落点'),
+      async execute(args) {
+        return await get(`/api/assistant/persons/${args.person_id}/temperature`)
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
       name: 'keeper_create_todo',
       description:
         '建一条待办。用户说"提醒我""记一下要做什么""11 月 4 号要准备礼物"时用。' +
@@ -327,6 +343,11 @@ export function apply(ctx) {
             'preference（喜好）/ taboo（忌讳）/ structure（家庭结构）/ situation（处境）/ ' +
             'mood（情绪）/ permanent（长期身份）',
         },
+        layer: {
+          type: 'string',
+          description:
+            '可选，信息三层：meta（身份/背景元数据）/ behavior（具体行为记录）/ attitude（观点/情绪/偏好态度）',
+        },
       },
       output: jsonOutput('记录结果'),
       async execute(args) {
@@ -335,6 +356,7 @@ export function apply(ctx) {
           person: args.person,
           content: args.content,
           category: args.category,
+          layer: args.layer,
         })
       },
     }),

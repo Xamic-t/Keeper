@@ -60,6 +60,7 @@ GET /api/confirmations
 |---|---|---|
 | `list_confirmations` | 待确认条目按人分组（支持 `raw_input_id` / `circle` 筛选，核心圈排泛客池前） | `GET /api/confirmations` |
 | `confirm_person` | 确认 AI 新人（`pending → confirmed`，可选指定落入 `core`/`pool`） | `POST .../persons/{id}/confirm` |
+| `merge_pending_person` | 把待确认新人合并到已有联系人（迁移材料/事实/事件/往来并追加别名） | `POST .../persons/{id}/merge` |
 | `confirm_fact` | 确认一条事实并级联 | `POST .../confirm` |
 | `reject_fact` | 驳回一条 | `POST .../reject` |
 | `reassign_fact` | 改归属后确认 | `PATCH .../{id}` |
@@ -139,6 +140,24 @@ GET /api/confirmations
    - 某条不是 pending → **跳过，不整体失败**
    - 超过 50 条 → Pydantic 拦
    - 部分失败 → 返回 skipped 列表
+
+---
+
+#### `merge_pending_person(session, pending_person_id: int, target_person_id: int) -> ConfirmResult`
+
+1) **WHAT** —— 将 AI 识别出的待确认新人（`status='pending'`）合并到一位已确认的现有联系人，消除重复建档。
+2) **WHO** —— `POST /api/confirmations/persons/{person_id}/merge`。
+3) **INPUT** —— `pending_person_id`（必须是 `pending` 人）、`target_person_id`（必须是 `confirmed` 人且与前者不同）。
+4) **OUTPUT** —— `ConfirmResult(fact_id=target_person_id, status="merged", cascaded={kind, merged_from, target_person_id, moved_facts, moved_events, moved_ledgers, moved_raw_inputs, alias_added})`。
+5) **HAPPY** ——
+   - 校验源人存在且 `status == 'pending'`，目标人存在且 `status == 'confirmed'`，且两者不同；
+   - 将源人名下的 `raw_inputs`、`chat_segments`、`facts`、`events`、`ledger`、`vector_chunks` 的 `person_id` 全部迁移至 `target_person_id`；
+   - 若源人昵称与目标人昵称不同且不在 `target.aliases` 中，追加进 `target.aliases`；
+   - 删除源人壳记录（其 `relationships` 随外键级联清理），重算目标人 `total_in/out`、`summary_stale = True`，单事务 commit。
+6) **EDGE** ——
+   - 源人不存在 / 目标人不存在 / 跨用户 RLS 隔离 → 404 `NOT_FOUND`；
+   - 源人已不是 `pending` 或目标人不是 `confirmed` 或两者相同 → 400 `INVALID_STATE`；
+   - 源人名下 pending 事实迁移后保持 `pending`，仍需用户在确认页勾选（不跳过人工确认闸门）。
 
 ---
 

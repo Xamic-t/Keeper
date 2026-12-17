@@ -216,6 +216,34 @@ async def list_events(session: AsyncSession, start: date, end: date) -> list[Cal
     return await expand_events(session, start, end)
 
 
+def _validate_rrule(rrule_value: str | None, anchor: date) -> None:
+    """预校验 RRULE 语法，非法规则在写入时即报 400（B-09）。"""
+    if not rrule_value:
+        return
+    try:
+        rrulestr(rrule_value, dtstart=datetime.combine(anchor, datetime.min.time()))
+    except (ValueError, TypeError) as exc:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "重复规则格式不正确（示例：FREQ=YEARLY）",
+            status_code=400,
+        ) from exc
+
+
+async def _sync_lunar_birthday(
+    session: AsyncSession, person_id: int | None, event_type: str, lunar: dict[str, Any] | None
+) -> None:
+    if event_type != "birthday" or person_id is None or not lunar:
+        return
+    relationship = (
+        await session.execute(select(Relationship).where(Relationship.person_id == person_id))
+    ).scalar_one_or_none()
+    if relationship is not None:
+        relationship.birthday_lunar = lunar
+        relationship.birthday_type = "lunar"
+        session.add(relationship)
+
+
 async def create_event(
     session: AsyncSession,
     user_id: int,
@@ -237,6 +265,9 @@ async def create_event(
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
+    resolved_rrule = rrule if rrule is not None else default_rrule(type)
+    _validate_rrule(resolved_rrule, occurs_on)
+
     event = Event(
         user_id=user_id,
         person_id=person_id,
@@ -244,28 +275,21 @@ async def create_event(
         title=title,
         occurs_on=occurs_on,
         # 没显式给规则时按类型取默认值：生日一年一次，其余不重复
-        rrule=rrule if rrule is not None else default_rrule(type),
+        rrule=resolved_rrule,
         lunar=lunar,
         source_type="manual",
     )
     session.add(event)
 
     # 农历生日顺手回写关系表，档案页和日历用同一份数据
-    if type == "birthday" and person_id is not None and lunar:
-        relationship = (
-            await session.execute(select(Relationship).where(Relationship.person_id == person_id))
-        ).scalar_one_or_none()
-        if relationship is not None:
-            relationship.birthday_lunar = lunar
-            relationship.birthday_type = "lunar"
-            session.add(relationship)
+    await _sync_lunar_birthday(session, person_id, type, lunar)
 
     await session.commit()
     return event
 
 
 async def update_event(session: AsyncSession, event_id: int, changes: dict[str, Any]) -> Event:
-    """改事件。只改传了的字段。"""
+    """改事件。只改传了的字段，校验 rrule 并同步农历生日到关系表（B-09）。"""
     event = await session.get(Event, event_id)
     if event is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
@@ -274,12 +298,17 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
     for key, value in changes.items():
         if key in allowed:
             setattr(event, key, value)
+    if event.type not in EVENT_TYPES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "事件类型不合法", status_code=400)
     if event.type == "festival" and event.person_id is not None:
         raise AppError(ErrorCode.VALIDATION_ERROR, "节日不能挂在人身上", status_code=400)
     if event.type == "birthday" and event.person_id is None:
         raise AppError(ErrorCode.VALIDATION_ERROR, "生日必须指定是谁", status_code=400)
+    _validate_rrule(event.rrule, event.occurs_on)
 
     session.add(event)
+    if "lunar" in changes or "type" in changes or "person_id" in changes:
+        await _sync_lunar_birthday(session, event.person_id, event.type, event.lunar)
     await session.commit()
     return event
 

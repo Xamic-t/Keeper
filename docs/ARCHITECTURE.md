@@ -153,7 +153,7 @@ Harness 是 API 进程内的常驻子进程（见 19.7.12），前端零感知�
 | `db` | PostgreSQL 17 | 全站不可用 | 唯一业务真相源，备份优先级最高 |
 | `dsh --profile sdk`（API 进程孵化） | 每用户一个常驻 Node 子进程，stdio JSON-RPC | 这一轮自动降级为内置对话；投喂/提醒/待办不受影响 | 不监听端口、不占容器；失败域只有当前这一轮（19.7.12） |
 
-**部署脚本契约**：`deploy.sh` 必须同时起 `app` + `scheduler` + `web`；只起 API 视为部署不完整。
+**部署脚本契约**：`deploy.sh` 必须同时起 `app` + `scheduler` + `web`；只起 API 视为部署不完整。`deploy.sh` 的健康检查在 `app` 容器内直测 `http://127.0.0.1:8000/api/health`（避免 Caddy 开启 HTTPS 后 `http://127.0.0.1` 返回 `308` 误判失败），并在迁移后幂等执行 `uv run python scripts/seed_catalog.py`。`docker-compose.yml` 为 4 个服务统一配置 `json-file` 日志轮转（`max-size: 20m`、`max-file: 3`），防止长期运行撑满磁盘。
 **本地开发**：`./dev.sh` 默认起 scheduler；调接口不想被写库干扰时用 `./dev.sh --no-scheduler`。
 
 > ✅ 2026-11-02 决策 D3-A：确认采用 **API + Scheduler 双进程**。理由：scheduler 崩了不影响 API，
@@ -1507,6 +1507,8 @@ Python 从 Postgres 读
 | **一个用户一个进程** | `keeper-tools` 在模块加载时读 `KEEPER_ASSISTANT_TOKEN`（`const TOKEN = ...`），一个进程只能有一个身份。多用户共进程 = 越权 |
 | **登录后预热**（`harness.schedule_prewarm`） | 冷启动还有 26 秒，挪到"用户还在点页面"的时候。打开助理页也会触发 |
 | **闲置 15 分钟回收 / 90 分钟强制重启** | 前者回收 Node 内存；后者换新令牌（令牌 TTL 2 小时，进程活多久令牌就活多久） |
+| **进程池上限与 LRU 淘汰（`HARNESS_MAX_PROCS`，默认 4）** | 每个 `dsh` Node 子进程常驻约占 150–250MB 内存，2vCPU/4GB 生产机不能无限叠加；池满时优先淘汰最久未用的空闲进程，保证不 OOM |
+| **生产容器内置 Node + `harness/`** | `backend/Dockerfile` 以仓库根为构建上下文安装精简 Node 运行时并打包 `harness/`（含 `dsh` 与 `keeper-tools`），避免生产 Docker 静默降级 |
 | **会话 id 每进程唯一**（`keeper-{uid}-{ts}`） | dsh 会把会话落盘，跨进程复用同一 id 会报 `session already exists`。历史由我们自己管（`conversation.recent_dialogue`），不靠侧车续聊 |
 
 失败语义不变：进程崩/超时 → 丢掉进程 → 这一轮回退内置对话（`services/conversation.py`）。

@@ -170,6 +170,18 @@ async def rewrite_summary(session: AsyncSession, person_id: int) -> str:
 
 # 进行中的综述重写任务，按 (user_id, person_id) 去重：批量确认 100 条事实时不会同时打爆连接池和模型
 _SUMMARY_REFRESH_TASKS: dict[tuple[int, int], asyncio.Task[None]] = {}
+# 在途任务期间若有新变更（确认/修改/删除事实），记 dirty 触发一次尾部重算，
+# 避免旧结果覆盖 summary_stale
+_SUMMARY_REFRESH_DIRTY: set[tuple[int, int]] = set()
+_MAX_SUMMARY_TAIL_RETRIES = 2
+
+
+def mark_summary_dirty(user_id: int, person_id: int) -> None:
+    """若有在途综述重写任务，标记为 dirty 以触发尾部重算。"""
+    key = (user_id, person_id)
+    existing = _SUMMARY_REFRESH_TASKS.get(key)
+    if existing is not None and not existing.done():
+        _SUMMARY_REFRESH_DIRTY.add(key)
 
 
 async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task[None] | None:
@@ -179,8 +191,8 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
     用户点「确认」的体感会从"秒回"变成"卡住"。
     失败保留旧文案（`rewrite_summary` 内部已处理），只记一条日志。
 
-    同一 `(user_id, person_id)` 已有进行中的任务时直接复用，避免批量确认同时开出
-    上百个后台连接耗尽连接池。
+    同一 `(user_id, person_id)` 已有进行中的任务时直接复用并记 dirty 尾部重算，
+    既避免批量确认耗尽连接池，也防止在途任务用旧事实把 `summary_stale` 误清掉。
 
     返回 task 是给测试用的：单测可以 `await` 它，生产直接丢掉引用。
     没有事件循环（脚本 / 同步上下文）时返回 None，不抛。
@@ -188,27 +200,36 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
     key = (user_id, person_id)
     existing = _SUMMARY_REFRESH_TASKS.get(key)
     if existing is not None and not existing.done():
+        _SUMMARY_REFRESH_DIRTY.add(key)
         return existing
 
     async def _run() -> None:
         try:
-            async with scoped_session(user_id) as session:
-                person = await session.get(Person, person_id)
-                if person is None:
-                    return
-                # Batch M1（docs/67 §3.2）：泛客池不自动刷新综述，仅核心圈自动触发
-                rel_circle = (
-                    await session.execute(
-                        select(Relationship.circle).where(Relationship.person_id == person_id)
-                    )
-                ).scalar_one_or_none()
-                if rel_circle == "pool":
-                    return
-                # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
-                person.summary_stale = True
-                session.add(person)
-                await session.commit()
-                await rewrite_summary(session, person_id)
+            for _ in range(_MAX_SUMMARY_TAIL_RETRIES + 1):
+                _SUMMARY_REFRESH_DIRTY.discard(key)
+                async with scoped_session(user_id) as session:
+                    person = await session.get(Person, person_id)
+                    if person is None:
+                        return
+                    # Batch M1（docs/67 §3.2）：泛客池不自动刷新综述，仅核心圈自动触发
+                    rel_circle = (
+                        await session.execute(
+                            select(Relationship.circle).where(Relationship.person_id == person_id)
+                        )
+                    ).scalar_one_or_none()
+                    if rel_circle == "pool":
+                        return
+                    # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
+                    person.summary_stale = True
+                    session.add(person)
+                    await session.commit()
+                    await rewrite_summary(session, person_id)
+                    await session.refresh(person)
+                    if person.summary_stale:
+                        # 模型失败时保留 stale 等下次触发，不立刻连打多次
+                        return
+                if key not in _SUMMARY_REFRESH_DIRTY:
+                    break
         except Exception as exc:  # noqa: BLE001 — 后台任务不许把异常抛给没人接的地方
             logger.warning(
                 "summary auto refresh failed person_id=%s error=%s", person_id, type(exc).__name__
@@ -216,6 +237,7 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
         finally:
             if _SUMMARY_REFRESH_TASKS.get(key) is asyncio.current_task():
                 _SUMMARY_REFRESH_TASKS.pop(key, None)
+            _SUMMARY_REFRESH_DIRTY.discard(key)
 
     try:
         task = asyncio.create_task(_run())

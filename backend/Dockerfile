@@ -1,18 +1,32 @@
-# 后端镜像：uv + python 3.13 slim
+# Stage 1：编译并安装 DeepSeek Harness 侧车依赖（仅生产依赖，不含本地 .env）
+FROM node:22-slim AS harness-builder
+
+WORKDIR /harness
+COPY harness/package.json harness/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY harness/cordis.patch.yml ./
+COPY harness/keeper-tools ./keeper-tools
+
+# Stage 2：后端镜像（uv + python 3.13 slim + 精简 Node 运行时 + Harness 插件）
 FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy
+    UV_LINK_MODE=copy \
+    HARNESS_DIR=/harness
 
 WORKDIR /app
 
-# 依赖先装，改代码不用重装依赖
-COPY pyproject.toml uv.lock ./
+# 仅拷贝精简 Node 二进制与已装好依赖的 /harness，不把 npm 缓存带进生产镜像
+COPY --from=harness-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=harness-builder /harness /harness
+
+# 依赖先装，改业务代码不用重装 Python 依赖
+COPY backend/pyproject.toml backend/uv.lock ./
 RUN pip install --no-cache-dir uv && uv sync --no-install-project --no-dev
 
-COPY . .
+COPY backend/ ./
 RUN uv sync --no-dev
 
 EXPOSE 8000

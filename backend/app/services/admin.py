@@ -228,8 +228,13 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
             }
         )
 
+    # B-09：最近活跃账号排最前，从未活跃（None）排最后
     rows.sort(
-        key=lambda row: (row["last_active_at"] is None, row["last_active_at"] or ""), reverse=False
+        key=lambda row: (
+            row["last_active_at"] is None,
+            -(row["last_active_at"].timestamp()) if row["last_active_at"] is not None else 0.0,
+            row["id"] or 0,
+        )
     )
 
     return {
@@ -257,7 +262,12 @@ async def _user_stats(user_id: int) -> dict[str, Any]:
         SELECT
             (SELECT count(*) FROM persons) AS persons,
             (SELECT count(*) FROM facts) AS facts,
-            (SELECT count(*) FROM facts WHERE status = 'pending') AS pending_confirmations,
+            (
+                (SELECT count(*) FROM facts WHERE status = 'pending')
+                + (SELECT count(*) FROM events WHERE status = 'pending')
+                + (SELECT count(*) FROM ledger WHERE status = 'pending')
+                + (SELECT count(*) FROM persons WHERE status = 'pending')
+            ) AS pending_confirmations,
             (SELECT count(*) FROM todos WHERE status = 'open') AS todos_open,
             (SELECT count(*) FROM ledger) AS ledger,
             (SELECT count(*) FROM reminders WHERE status = 'sent') AS reminders_sent,

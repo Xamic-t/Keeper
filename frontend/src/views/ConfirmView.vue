@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { Circle, ConfirmationGroup, PersonListItem } from '@/api/types'
+import type { Circle, ConfirmationGroup, PersonListItem, RawInputOut } from '@/api/types'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
@@ -290,8 +290,99 @@ async function confirmAll() {
 }
 
 const pickedPerson = ref<Record<number, number | null>>({})
+const mergingPersonId = ref<number | null>(null)
+const mergeTargetId = ref<number | null>(null)
 const editingId = ref<number | null>(null)
 const editForm = ref({ content: '', category: 'preference', personId: 0 })
+const activeTimers = new Set<number>()
+
+function clearTimers() {
+  for (const timer of activeTimers) window.clearTimeout(timer)
+  activeTimers.clear()
+}
+
+async function confirmGroup(group: ConfirmationGroup) {
+  const factIds = group.items.filter((item) => item.kind === 'fact').map((item) => item.id)
+  if (!factIds.length || busy.value !== null) return
+  busy.value = group.person_id ?? -2
+  error.value = ''
+  try {
+    let done = 0
+    for (let start = 0; start < factIds.length; start += BATCH_CHUNK) {
+      const slice = factIds.slice(start, start + BATCH_CHUNK)
+      await api.post('/confirmations/batch', { fact_ids: slice }, { timeoutMs: 90_000 })
+      done += slice.length
+    }
+    const idSet = new Set(factIds)
+    groups.value = groups.value
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((i) => !(i.kind === 'fact' && idSet.has(i.id))),
+      }))
+      .filter((g) => g.items.length > 0)
+    toast.success(`已记下「${group.nickname}」的 ${done} 条事实`)
+  } catch (err) {
+    showError(err, '本组批量确认失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+function startMergePerson(pendingId: number) {
+  mergingPersonId.value = mergingPersonId.value === pendingId ? null : pendingId
+  mergeTargetId.value = null
+  error.value = ''
+}
+
+async function submitMergePerson(pendingId: number) {
+  const targetId = mergeTargetId.value
+  if (!targetId) {
+    error.value = '先选要合并进哪位已有联系人'
+    return
+  }
+  busy.value = pendingId
+  error.value = ''
+  try {
+    await api.post(`/confirmations/persons/${pendingId}/merge`, { target_person_id: targetId })
+    mergingPersonId.value = null
+    mergeTargetId.value = null
+    toast.success('已合并到已有联系人，待确认条目已一并迁移')
+    await load()
+    void loadPersons().catch(() => undefined)
+  } catch (err) {
+    showError(err, '合并失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+function pollAssignedRawInput(rawId: number) {
+  let rounds = 0
+  const maxRounds = 12
+  const tick = async () => {
+    rounds += 1
+    try {
+      const row = await api.get<RawInputOut>(`/raw-inputs/${rawId}`)
+      if (row.status === 'done' || row.status === 'failed' || rounds >= maxRounds) {
+        await load()
+        return
+      }
+    } catch {
+      await load()
+      return
+    }
+    const id = window.setTimeout(() => {
+      activeTimers.delete(id)
+      void tick()
+    }, 1200)
+    activeTimers.add(id)
+  }
+  const firstId = window.setTimeout(() => {
+    activeTimers.delete(firstId)
+    void tick()
+  }, 1200)
+  activeTimers.add(firstId)
+}
 
 const CATEGORIES = [
   { value: 'permanent', label: '基本' },
@@ -356,7 +447,7 @@ async function assignOne(rawId: number) {
     delete pickedPerson.value[rawId]
     dropItem({ kind: 'unassigned', id: rawId })
     toast.success('已指派，正在按这个人重新抽取')
-    window.setTimeout(() => void load(), 3000)
+    pollAssignedRawInput(rawId)
   } catch (err) {
     showError(err, '指派失败')
   } finally {
@@ -385,6 +476,8 @@ onMounted(async () => {
   await load()
   await loadPersons().catch(() => undefined)
 })
+
+onUnmounted(clearTimers)
 </script>
 
 <template>
@@ -455,14 +548,26 @@ onMounted(async () => {
               {{ group.items.length }} 条
             </small>
           </div>
-          <RouterLink
-            v-if="group.person_id && canViewProfile(group)"
-            :to="{ name: 'person', params: { id: group.person_id } }"
-            class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
-          >
-            <span>看档案</span>
-            <KIcon name="chev" :size="13" />
-          </RouterLink>
+          <div class="flex items-center gap-3">
+            <button
+              v-if="group.items.filter((i) => i.kind === 'fact').length >= 2"
+              type="button"
+              class="text-[12.5px] font-medium text-ink-2 hover:text-ink hover:underline disabled:opacity-40"
+              :disabled="busy !== null"
+              data-testid="confirm-group-all"
+              @click="confirmGroup(group)"
+            >
+              本组全记
+            </button>
+            <RouterLink
+              v-if="group.person_id && canViewProfile(group)"
+              :to="{ name: 'person', params: { id: group.person_id } }"
+              class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
+            >
+              <span>看档案</span>
+              <KIcon name="chev" :size="13" />
+            </RouterLink>
+          </div>
         </div>
 
         <div
@@ -557,6 +662,17 @@ onMounted(async () => {
               </button>
             </div>
             <KButton
+              v-if="item.kind === 'new_person' && personOptions.length"
+              variant="line"
+              size="sm"
+              class="flex-1 @[900px]/app:flex-none"
+              :disabled="busy !== null || Boolean(animState[itemKey(item)])"
+              data-testid="merge-pending-person-toggle"
+              @click="startMergePerson(item.id)"
+            >
+              合并到已有
+            </KButton>
+            <KButton
               variant="text"
               size="sm"
               class="flex-1 @[900px]/app:min-w-[88px] @[900px]/app:flex-none"
@@ -576,6 +692,30 @@ onMounted(async () => {
               <KIcon name="check" :size="15" :stroke-width="2.2" />
               <span>记下</span>
             </KButton>
+            <div
+              v-if="item.kind === 'new_person' && mergingPersonId === item.id"
+              class="mt-2 flex w-full items-center gap-2 border-t border-line pt-2.5"
+              data-testid="merge-pending-person-panel"
+            >
+              <div class="min-w-0 flex-1">
+                <KSelect
+                  :model-value="mergeTargetId"
+                  :options="personOptions"
+                  placeholder="选择要合并进哪位已有联系人…"
+                  :disabled="busy !== null"
+                  @update:model-value="(v) => { mergeTargetId = typeof v === 'number' ? v : null }"
+                />
+              </div>
+              <KButton
+                variant="primary"
+                size="sm"
+                :disabled="busy !== null || !mergeTargetId"
+                data-testid="merge-pending-person-submit"
+                @click="submitMergePerson(item.id)"
+              >
+                确认合并
+              </KButton>
+            </div>
           </div>
 
           <!-- 就地编辑 -->
