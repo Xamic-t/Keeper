@@ -26,7 +26,7 @@ function onUpdate(val: boolean | 'indeterminate') {
     :model-value="modelValue"
     :disabled="disabled"
     :aria-label="ariaLabel"
-    class="relative mt-0.5 grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-[1.5px] transition-all duration-200 after:absolute after:-inset-[11px] after:content-[''] disabled:opacity-40"
+    class="relative mt-0.5 grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-[1.5px] transition-all duration-200 after:absolute after:-inset-[13px] after:content-[''] disabled:opacity-40"
     :class="
       modelValue
         ? 'border-ink bg-ink text-bg'
