@@ -378,7 +378,7 @@ onMounted(() => {
               <button
                 type="button"
                 data-testid="today-new-todo"
-                class="inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink"
+                class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
                 @click="openCreate"
               >
                 <KIcon name="plus" :size="14" />

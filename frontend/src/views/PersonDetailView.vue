@@ -904,7 +904,7 @@ watch(personId, (next, prev) => {
                 <button
                   type="button"
                   aria-label="删除标签"
-                  class="relative ml-0.5 text-ink-3 hover:text-ink before:absolute before:-inset-3 before:content-[''] sm:before:hidden"
+                  class="relative ml-0.5 text-ink-3 hover:text-ink before:absolute before:-inset-[17px] before:content-[''] sm:before:hidden"
                   @click="removeTag(tag)"
                 >
                   <KIcon name="x" :size="11" />
@@ -912,7 +912,7 @@ watch(personId, (next, prev) => {
               </KTag>
               <button
                 type="button"
-                class="relative inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-line-2 px-2.5 text-[12.5px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
+                class="relative inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-line-2 px-2.5 text-[12.5px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2.5 before:-inset-x-1 before:content-[''] sm:before:hidden"
                 @click="showTagAdder = !showTagAdder"
               >
                 <KIcon name="plus" :size="12" />

@@ -48,7 +48,7 @@ function onUpdate(val: unknown) {
       :key="opt.value"
       :value="opt.value"
       :disabled="opt.disabled"
-      class="relative h-[30px] whitespace-nowrap rounded-[7px] px-3 text-[13px] transition-all duration-150 before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] sm:before:hidden disabled:opacity-40"
+      class="relative h-[30px] whitespace-nowrap rounded-[7px] px-3 text-[13px] transition-all duration-150 before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] sm:before:hidden disabled:opacity-40"
       :class="[
         fullWidth ? 'flex-1 text-center' : '',
         props.modelValue === opt.value

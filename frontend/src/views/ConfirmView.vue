@@ -618,7 +618,7 @@ onUnmounted(clearTimers)
             <button
               v-if="group.items.filter((i) => i.kind === 'fact').length >= 2"
               type="button"
-              class="text-[12.5px] font-medium text-ink-2 hover:text-ink hover:underline disabled:opacity-40"
+              class="relative text-[12.5px] font-medium text-ink-2 hover:text-ink hover:underline before:absolute before:-inset-y-3 before:-inset-x-1 before:content-[''] sm:before:hidden disabled:opacity-40"
               :disabled="busy !== null"
               data-testid="confirm-group-all"
               @click="confirmGroup(group)"
