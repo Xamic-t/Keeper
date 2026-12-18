@@ -98,7 +98,7 @@ async def test_derive_tags_is_idempotent(single_user: Account) -> None:
 
     async with rls_session(single_user.id) as session:
         await confirm_service.confirm_fact(session, fact_id, single_user.id)
-        await profile_service.rebuild_tags(session, person_id, single_user.id)
+        await profile_service.rebuild_tags(session, person_id=person_id, user_id=single_user.id)
 
     async with rls_session(single_user.id) as session:
         from sqlalchemy import select

@@ -46,8 +46,8 @@ async def test_manual_fact_is_confirmed_with_layer(single_user: Account) -> None
     async with rls_session(single_user.id) as session:
         fact = await facts_service.create_manual_fact(
             session,
-            single_user.id,
-            person_id,
+            user_id=single_user.id,
+            person_id=person_id,
             content="交期比价格重要",
             category="preference",
             layer="attitude",

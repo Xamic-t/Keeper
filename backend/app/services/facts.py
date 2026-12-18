@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 
 async def create_manual_fact(
     session: AsyncSession,
+    *,
     user_id: int,
     person_id: int,
-    *,
     content: str,
     category: str,
     layer: str | None = None,
@@ -50,7 +50,7 @@ async def create_manual_fact(
     session.add(fact)
     await session.flush()
     # B-08：手填事实直接 confirmed，必须同步重算派生标签并标综述过期
-    await profile_service.rebuild_tags(session, person_id, user_id)
+    await profile_service.rebuild_tags(session, person_id=person_id, user_id=user_id)
     person.summary_stale = True
     session.add(person)
     await session.commit()
@@ -97,7 +97,9 @@ async def update_fact(
             person.summary_stale = True
             session.add(person)
         if fact.status == "confirmed":
-            await profile_service.rebuild_tags(session, fact.person_id, fact.user_id)
+            await profile_service.rebuild_tags(
+                session, person_id=fact.person_id, user_id=fact.user_id
+            )
 
     await session.commit()
 
@@ -131,7 +133,9 @@ async def delete_fact(session: AsyncSession, fact_id: int) -> None:
     await session.flush()
     if was_confirmed:
         # B-08：删除已确认事实后必须重算派生标签并标综述过期
-        await profile_service.rebuild_tags(session, owner_person_id, owner_user_id)
+        await profile_service.rebuild_tags(
+            session, person_id=owner_person_id, user_id=owner_user_id
+        )
         person = await session.get(Person, owner_person_id)
         if person is not None:
             person.summary_stale = True

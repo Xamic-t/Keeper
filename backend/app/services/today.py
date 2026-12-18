@@ -149,27 +149,29 @@ def rank_tasks(tasks: list[TaskItem], limit: int = TASK_LIMIT) -> tuple[list[Tas
 
 
 async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | None]:
-    """待确认数量（Fact + Event + Ledger + Person 四类合计，与确认页一致）+ 第一条预览。"""
-    fact_count = (
+    """待确认数量（单次 SQL 合并统计 Fact + Event + Ledger + Person 四类）+ 第一条预览。"""
+    fact_count, event_count, ledger_count, person_count = (
         await session.execute(
-            select(func.count()).select_from(Fact).where(Fact.status == "pending")
+            select(
+                select(func.count())
+                .select_from(Fact)
+                .where(Fact.status == "pending")
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Event)
+                .where(Event.status == "pending")
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Ledger)
+                .where(Ledger.status == "pending")
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Person)
+                .where(Person.status == "pending")
+                .scalar_subquery(),
+            )
         )
-    ).scalar_one()
-    event_count = (
-        await session.execute(
-            select(func.count()).select_from(Event).where(Event.status == "pending")
-        )
-    ).scalar_one()
-    ledger_count = (
-        await session.execute(
-            select(func.count()).select_from(Ledger).where(Ledger.status == "pending")
-        )
-    ).scalar_one()
-    person_count = (
-        await session.execute(
-            select(func.count()).select_from(Person).where(Person.status == "pending")
-        )
-    ).scalar_one()
+    ).one()
 
     count = int(fact_count + event_count + ledger_count + person_count)
     if count == 0:

@@ -159,7 +159,7 @@ async def test_rebuild_tags_removes_tags_of_rejected_facts(single_user: Account)
         await session.commit()
 
     async with rls_session(single_user.id) as session:
-        await profile_service.rebuild_tags(session, person_id, single_user.id)
+        await profile_service.rebuild_tags(session, person_id=person_id, user_id=single_user.id)
 
     async with rls_session(single_user.id) as session:
         tags = list(

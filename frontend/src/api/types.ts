@@ -346,6 +346,7 @@ export interface SettingsOut {
   prompt_versions?: {
     extract: string
     assistant: string
+    harness_task?: string
     reminder: string
     summary: string
     infer_preference?: string

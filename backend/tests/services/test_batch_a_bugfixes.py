@@ -171,7 +171,9 @@ async def test_b05_replace_plans_skips_sent_day_and_to_todo_creates_plan(
         await session.commit()
         assert rem.id is not None
 
-        converted = await reminder_service.to_todo(session, rem.id, single_user.id)
+        converted = await reminder_service.to_todo(
+            session, reminder_id=rem.id, user_id=single_user.id
+        )
         assert converted.id is not None
         rem_plans = await todo_service.list_reminders(session, converted.id)
         assert len(rem_plans) == 1
@@ -310,8 +312,8 @@ async def test_b08_dismiss_cleans_pending_events_ledgers_chunks_and_facts_sync_t
         # 手填事实派生标签，删除事实同步清理标签并标 summary_stale
         f = await facts_service.create_manual_fact(
             session,
-            single_user.id,
-            person.id,
+            user_id=single_user.id,
+            person_id=person.id,
             content="喜欢喝白茶",
             category="preference",
             layer="attitude",

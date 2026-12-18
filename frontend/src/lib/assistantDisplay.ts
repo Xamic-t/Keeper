@@ -19,7 +19,7 @@ export interface ActionDisplay {
 
 /** 每类动作成功后该把用户带到哪儿。带错地方比不带更糟。 */
 const LINKS: Record<string, { label: string; to: string }> = {
-  create_todo: { label: '去看待办', to: '/todos' },
+  create_todo: { label: '去看待办', to: '/today' },
   create_event: { label: '去看日历', to: '/calendar' },
   add_fact: { label: '去确认', to: '/confirm' },
   // 批次 4：独立往来页上线后直接落到 /ledger
