@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
@@ -79,6 +79,16 @@ const saving = ref(false)
 const tagBusy = ref(false)
 const addingField = ref(false)
 const ptab = ref<'timeline' | 'facts' | 'ledger' | 'events'>('timeline')
+const loadedLedger = ref(false)
+const loadedEvents = ref(false)
+const profileFieldsLoaded = ref(false)
+const isDesktop = ref(
+  typeof window !== 'undefined' ? window.matchMedia('(min-width: 900px)').matches : true,
+)
+let desktopMql: MediaQueryList | null = null
+const onDesktopMqlChange = (ev: MediaQueryListEvent) => {
+  isDesktop.value = ev.matches
+}
 const tempOpen = ref(false)
 const expandedFacts = ref<Set<number>>(new Set())
 const factLightboxOpen = ref(false)
@@ -293,8 +303,16 @@ const lastContactText = computed(() => {
 const tabItems = computed<TabItem[]>(() => [
   { key: 'timeline', label: '时间线', count: timeline.value.length },
   { key: 'facts', label: '事实', count: facts.value.length },
-  { key: 'ledger', label: '往来', count: ledger.value.length },
-  { key: 'events', label: '事件', count: events.value.length },
+  {
+    key: 'ledger',
+    label: '往来',
+    count: loadedLedger.value ? ledger.value.length : (detail.value?.counts.ledger ?? 0),
+  },
+  {
+    key: 'events',
+    label: '事件',
+    count: loadedEvents.value ? events.value.length : (detail.value?.counts.events ?? 0),
+  },
 ])
 
 /** 事实按 layer 三层分组 */
@@ -500,42 +518,96 @@ function openProductCatalogItem(label: string) {
   void router.push({ name: 'products', query: { q: label } })
 }
 
-async function load() {
-  loading.value = true
-  poolMatchTriggered.value = false
+async function ensureLedgerLoaded(force = false) {
+  if (loadedLedger.value && !force) return
   try {
-    const [person, factList, ledgerList, timelineList, eventList, temperatureData, prefList] =
+    ledger.value = await api.get<LedgerOut[]>(`/persons/${personId.value}/ledger`)
+    loadedLedger.value = true
+  } catch {
+    if (!loadedLedger.value) ledger.value = []
+  }
+}
+
+async function ensureEventsLoaded(force = false) {
+  if (loadedEvents.value && !force) return
+  try {
+    events.value = await api.get<PersonEventOut[]>(`/persons/${personId.value}/events`)
+    loadedEvents.value = true
+  } catch {
+    if (!loadedEvents.value) events.value = []
+  }
+}
+
+async function refreshDetailOnly() {
+  const person = await api.get<PersonDetail>(`/persons/${personId.value}`)
+  detail.value = person
+  for (const key of Object.keys(profileForm)) delete profileForm[key]
+  Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
+}
+
+async function refreshFactsAndTimeline() {
+  const [factList, timelineList] = await Promise.all([
+    api.get<FactOut[]>(`/persons/${personId.value}/facts`),
+    api.get<TimelineItem[]>(`/persons/${personId.value}/timeline`),
+  ])
+  facts.value = factList
+  timeline.value = timelineList
+  if (detail.value) {
+    detail.value = {
+      ...detail.value,
+      counts: { ...detail.value.counts, facts: factList.length },
+    }
+  }
+}
+
+async function refreshLedgerAndDetail() {
+  const [person, ledgerList, timelineList] = await Promise.all([
+    api.get<PersonDetail>(`/persons/${personId.value}`),
+    api.get<LedgerOut[]>(`/persons/${personId.value}/ledger`),
+    api.get<TimelineItem[]>(`/persons/${personId.value}/timeline`),
+  ])
+  detail.value = person
+  ledger.value = ledgerList
+  loadedLedger.value = true
+  timeline.value = timelineList
+}
+
+async function load(opts?: { silent?: boolean }) {
+  if (!opts?.silent) loading.value = true
+  poolMatchTriggered.value = false
+  loadedLedger.value = false
+  loadedEvents.value = false
+  try {
+    const [person, factList, timelineList, temperatureData, prefList, fieldList] =
       await Promise.all([
         api.get<PersonDetail>(`/persons/${personId.value}`),
         api.get<FactOut[]>(`/persons/${personId.value}/facts`),
-        api.get<LedgerOut[]>(`/persons/${personId.value}/ledger`),
         api.get<TimelineItem[]>(`/persons/${personId.value}/timeline`),
-        api.get<PersonEventOut[]>(`/persons/${personId.value}/events`).catch(() => []),
         api.get<TemperatureOut>(`/persons/${personId.value}/temperature`).catch(() => null),
         api.get<InferredPreferenceOut[]>(`/persons/${personId.value}/inferred-preferences`).catch(
           () => [],
         ),
-        productsStore.refresh(),
+        profileFieldsLoaded.value
+          ? Promise.resolve(profileFields.value)
+          : api.get<ProfileFieldOut[]>('/profile-fields').catch(() => []),
+        productsStore.ensureLoaded(),
       ])
     detail.value = person
     temperature.value = temperatureData
     inferredPrefs.value = prefList
+    profileFields.value = fieldList
+    profileFieldsLoaded.value = true
     for (const key of Object.keys(profileForm)) delete profileForm[key]
     Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
-    try {
-      profileFields.value = await api.get<ProfileFieldOut[]>('/profile-fields')
-    } catch {
-      profileFields.value = []
-    }
     facts.value = factList
-    ledger.value = ledgerList
     timeline.value = timelineList
-    events.value = eventList
+    if (ptab.value === 'ledger') void ensureLedgerLoaded(true)
+    if (ptab.value === 'events') void ensureEventsLoaded(true)
     applyRouteFactFocus()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '加载失败')
   } finally {
-    loading.value = false
+    if (!opts?.silent) loading.value = false
   }
 }
 
@@ -676,7 +748,7 @@ async function saveArchive() {
     await api.patch(`/persons/${personId.value}/relationship`, relBody)
     editSheetOpen.value = false
     toast.success('已保存')
-    await load()
+    await load({ silent: true })
     void listPaneRef.value?.reload()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没保存成功')
@@ -719,7 +791,7 @@ async function addTag() {
     await api.post(`/persons/${personId.value}/tags`, { label, category: newTag.category })
     newTag.label = ''
     toast.success('标签已加')
-    await load()
+    await refreshDetailOnly()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '标签没加上')
   } finally {
@@ -732,7 +804,7 @@ async function togglePin(tag: PersonTagOut) {
   tagBusy.value = true
   try {
     await api.patch(`/persons/${personId.value}/tags/${tag.id}`, { is_pinned: !tag.is_pinned })
-    await load()
+    await refreshDetailOnly()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '置顶没改成功')
   } finally {
@@ -746,7 +818,7 @@ async function removeTag(tag: PersonTagOut) {
   try {
     await api.delete(`/persons/${personId.value}/tags/${tag.id}`)
     toast.success('标签已删')
-    await load()
+    await refreshDetailOnly()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '标签删不掉')
   } finally {
@@ -763,7 +835,7 @@ async function tagFromEvent(item: PersonEventOut) {
       category: 'custom',
     })
     toast.success(`已把「${item.title}」设为标签`)
-    await load()
+    await refreshDetailOnly()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '设为标签失败')
   } finally {
@@ -791,7 +863,7 @@ async function saveFact(id: number) {
     })
     editingFactId.value = null
     toast.success('事实已更新')
-    await load()
+    await refreshFactsAndTimeline()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没保存成功')
   } finally {
@@ -831,7 +903,7 @@ async function createManualFact() {
     manualFact.content = ''
     manualFactOpen.value = false
     toast.success('已补录一条事实')
-    await load()
+    await refreshFactsAndTimeline()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '补录失败')
   } finally {
@@ -861,7 +933,7 @@ async function addLedger() {
     ledgerForm.note = ''
     ptab.value = 'ledger'
     toast.success('已记一笔')
-    await load()
+    await refreshLedgerAndDetail()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没记上')
   } finally {
@@ -881,7 +953,7 @@ async function deleteLedger(item: LedgerOut) {
   try {
     await api.delete(`/ledger/${item.id}`)
     toast.success('已删除')
-    await load()
+    await refreshLedgerAndDetail()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没删掉')
   } finally {
@@ -895,7 +967,7 @@ async function rewriteSummary() {
   try {
     await api.post(`/persons/${personId.value}/summary/rewrite`, undefined, { timeoutMs: 90_000 })
     toast.success('综述已重新生成')
-    await load()
+    await refreshDetailOnly()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '生成失败（可能还没配模型 Key）')
   } finally {
@@ -961,7 +1033,21 @@ function onMoreSelect(key: string) {
   if (key === 'delete') void removePerson()
 }
 
-onMounted(load)
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    desktopMql = window.matchMedia('(min-width: 900px)')
+    isDesktop.value = desktopMql.matches
+    desktopMql.addEventListener('change', onDesktopMqlChange)
+  }
+  void load()
+})
+onUnmounted(() => {
+  desktopMql?.removeEventListener('change', onDesktopMqlChange)
+})
+watch(ptab, (next) => {
+  if (next === 'ledger') void ensureLedgerLoaded()
+  if (next === 'events') void ensureEventsLoaded()
+})
 watch(personId, (next, prev) => {
   if (next && next !== prev) {
     ptab.value = 'timeline'
@@ -976,8 +1062,9 @@ watch(personId, (next, prev) => {
   <div
     class="mx-auto max-w-[1040px] @[900px]/app:-mx-14 @[900px]/app:grid @[900px]/app:min-h-full @[900px]/app:max-w-none @[900px]/app:grid-cols-[300px_minmax(0,1fr)]"
   >
-    <!-- 桌面左列表 -->
+    <!-- 桌面左列表（移动端不挂载，避免隐身发起 3 次无用 API 请求） -->
     <div
+      v-if="isDesktop"
       class="hidden @[900px]/app:sticky @[900px]/app:top-0 @[900px]/app:block @[900px]/app:max-h-[100dvh] @[900px]/app:overflow-y-auto @[900px]/app:border-r @[900px]/app:border-line @[900px]/app:px-5 @[900px]/app:pb-10"
     >
       <PersonsListPane ref="listPaneRef" :selected-id="personId" />
@@ -1082,7 +1169,7 @@ watch(personId, (next, prev) => {
                 <button
                   type="button"
                   aria-label="删除标签"
-                  class="ml-0.5 text-ink-3 hover:text-ink"
+                  class="relative ml-0.5 text-ink-3 hover:text-ink before:absolute before:-inset-3 before:content-[''] sm:before:hidden"
                   @click="removeTag(tag)"
                 >
                   <KIcon name="x" :size="11" />
@@ -1090,7 +1177,7 @@ watch(personId, (next, prev) => {
               </KTag>
               <button
                 type="button"
-                class="inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-line-2 px-2.5 text-[12.5px] text-ink-2 transition-colors hover:bg-line hover:text-ink"
+                class="relative inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-line-2 px-2.5 text-[12.5px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
                 @click="showTagAdder = !showTagAdder"
               >
                 <KIcon name="plus" :size="12" />

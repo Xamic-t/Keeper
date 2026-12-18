@@ -1051,7 +1051,7 @@ onMounted(() => {
             aria-label="发送"
             data-testid="assistant-send"
             :disabled="!canSend"
-            class="grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full bg-ink text-bg transition-opacity disabled:opacity-25"
+            class="relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full bg-ink text-bg transition-opacity before:absolute before:-inset-1 before:content-[''] sm:before:hidden disabled:opacity-25"
             @click="send"
           >
             <KIcon name="up" :size="19" :stroke-width="2" />

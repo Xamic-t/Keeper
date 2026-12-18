@@ -159,10 +159,10 @@ function dueInfo(due: string | null): { text: string; tone: 'seal' | 'ochre' | '
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const diff = Math.round((at.getTime() - today.getTime()) / 86400000)
-  if (diff === 0) return { text: '今天', tone: 'seal' }
+  if (diff === 0) return { text: '今天', tone: 'ochre' }
   if (diff === 1) return { text: '明天', tone: 'mute' }
-  if (diff === -1) return { text: '逾期 1 天', tone: 'ochre' }
-  if (diff < 0) return { text: `逾期 ${-diff} 天`, tone: 'ochre' }
+  if (diff === -1) return { text: '逾期 1 天', tone: 'seal' }
+  if (diff < 0) return { text: `逾期 ${-diff} 天`, tone: 'seal' }
   return { text: `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`, tone: 'mute' }
 }
 
@@ -294,7 +294,11 @@ onMounted(() => {
             <article v-for="task in openReminders" :key="keyOf(task)" class="py-[18px]">
               <div
                 class="flex items-center gap-2 text-[12px] font-semibold tracking-[0.05em]"
-                :class="dueInfo(task.due)?.tone === 'seal' ? 'text-seal' : 'text-ink-3'"
+                :class="
+                  dueInfo(task.due)?.tone === 'seal' || dueInfo(task.due)?.text === '今天'
+                    ? 'text-seal'
+                    : 'text-ink-3'
+                "
               >
                 <span class="h-3 w-[3px] rounded-sm bg-current" />
                 <span>提醒</span>
@@ -405,7 +409,12 @@ onMounted(() => {
                   >
                     {{ task.subtitle || '看档案' }}
                   </RouterLink>
-                  <span v-else-if="task.subtitle" class="text-ink-2">{{ task.subtitle }}</span>
+                  <span
+                    v-else-if="task.subtitle && task.subtitle !== task.detail"
+                    class="text-ink-2"
+                  >
+                    {{ task.subtitle }}
+                  </span>
                   <span
                     v-if="dueInfo(task.due)"
                     :class="

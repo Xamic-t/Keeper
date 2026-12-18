@@ -211,3 +211,107 @@ async def test_delete_person_keeps_todo_with_null_person(
     assert len(items) == 1
     assert items[0].person_id is None
     assert datetime.now(UTC).date() == datetime.now(UTC).date()
+
+
+async def test_get_today_counts_all_four_pending_types_and_fallbacks(
+    two_users: tuple[Account, Account],
+) -> None:
+    """QA-001：pending_count 统计四类 pending，预览按顺序回退，且严守 RLS。"""
+    from decimal import Decimal
+
+    from app.models.event import Event
+    from app.models.fact import Fact
+    from app.models.ledger import Ledger
+    from app.models.person import Person
+
+    user_a, user_b = two_users
+    person_id = await _person(user_a, "张哥")
+
+    # 1) 仅有待确认往来时，预览回退到 Ledger
+    async with rls_session(user_a.id) as session:
+        session.add(
+            Ledger(
+                user_id=user_a.id,
+                person_id=person_id,
+                direction="in",
+                kind="order",
+                amount=Decimal("288.00"),
+                occurred_at=date(2026, 5, 1),
+                status="pending",
+            )
+        )
+        await session.commit()
+
+    async with rls_session(user_a.id) as session:
+        view_ledger = await today_service.get_today(session, user_a.id, date(2026, 5, 1))
+    assert view_ledger.pending_count == 1
+    assert view_ledger.pending_preview is not None
+    assert view_ledger.pending_preview["nickname"] == "张哥"
+    assert "288" in view_ledger.pending_preview["content"]
+
+    # 2) 再加待确认事件：总数变 2，预览优先回退到 Event
+    async with rls_session(user_a.id) as session:
+        session.add(
+            Event(
+                user_id=user_a.id,
+                person_id=person_id,
+                type="birthday",
+                title="张哥生日",
+                occurs_on=date(2026, 6, 18),
+                status="pending",
+            )
+        )
+        await session.commit()
+
+    async with rls_session(user_a.id) as session:
+        view_event = await today_service.get_today(session, user_a.id, date(2026, 5, 1))
+    assert view_event.pending_count == 2
+    assert view_event.pending_preview is not None
+    assert "张哥生日" in view_event.pending_preview["content"]
+
+    # 3) 再加待确认新联系人：总数变 3，预览优先回退到 Person
+    async with rls_session(user_a.id) as session:
+        session.add(
+            Person(
+                user_id=user_a.id,
+                nickname="新客李总",
+                status="pending",
+            )
+        )
+        await session.commit()
+
+    async with rls_session(user_a.id) as session:
+        view_person = await today_service.get_today(session, user_a.id, date(2026, 5, 1))
+    assert view_person.pending_count == 3
+    assert view_person.pending_preview is not None
+    assert view_person.pending_preview["content"] == "新联系人：新客李总"
+
+    # 4) 再加待确认事实：总数变 4，预览优先取 Fact
+    async with rls_session(user_a.id) as session:
+        session.add(
+            Fact(
+                user_id=user_a.id,
+                person_id=person_id,
+                content="不吃香菜",
+                category="taboo",
+                confidence=0.95,
+                weight=1.0,
+                source_type="manual",
+                evidence="原文：别放香菜",
+                status="pending",
+            )
+        )
+        await session.commit()
+
+    async with rls_session(user_a.id) as session:
+        view_all = await today_service.get_today(session, user_a.id, date(2026, 5, 1))
+    assert view_all.pending_count == 4
+    assert view_all.pending_preview is not None
+    assert view_all.pending_preview["content"] == "不吃香菜"
+    assert view_all.pending_preview["fact_id"] > 0
+
+    # 5) 第二账号 RLS 隔离：看不到 user_a 的 4 条待确认
+    async with rls_session(user_b.id) as session:
+        view_b = await today_service.get_today(session, user_b.id, date(2026, 5, 1))
+    assert view_b.pending_count == 0
+    assert view_b.pending_preview is None

@@ -540,8 +540,7 @@ const headerSubtitle = computed(() =>
 )
 
 onMounted(async () => {
-  await load()
-  await loadPersons().catch(() => undefined)
+  await Promise.all([load(), loadPersons().catch(() => undefined)])
 })
 
 onUnmounted(clearTimers)
