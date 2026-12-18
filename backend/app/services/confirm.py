@@ -164,8 +164,15 @@ async def record_extraction_feedback(
     action: str,
     *,
     edits: dict[str, Any] | None = None,
+    category: str | None = None,
+    category_diff: tuple[str, str] | None = None,
+    layer_diff: tuple[str | None, str | None] | None = None,
+    count_delta: int = 1,
 ) -> None:
-    """回写最新一条 extraction_logs 的用户处置（confirmed/rejected/edited），不写原文/姓名。"""
+    """回写最新一条 extraction_logs 的脱敏用户反馈（confirmed/rejected/edited）。
+
+    严格零隐私：只记录动作计数、分类/层级变更枚举与字段名，绝不写原文、证据或人名。
+    """
     if not raw_input_id:
         return
     log_row = (
@@ -179,12 +186,35 @@ async def record_extraction_feedback(
     if log_row is None:
         return
     log_row.user_action = action
+    prev = dict(log_row.user_edits) if isinstance(log_row.user_edits, dict) else {}
+
+    counts = dict(prev.get("counts") or {})
+    counts[action] = int(counts.get(action, 0)) + max(1, count_delta)
+    prev["counts"] = counts
+
+    if category:
+        by_cat = dict(prev.get("by_category") or {})
+        cat_bucket = dict(by_cat.get(category) or {})
+        cat_bucket[action] = int(cat_bucket.get(action, 0)) + max(1, count_delta)
+        by_cat[category] = cat_bucket
+        prev["by_category"] = by_cat
+
+    if category_diff and category_diff[0] != category_diff[1]:
+        cat_diffs = list(prev.get("category_diffs") or [])
+        cat_diffs.append({"from": category_diff[0], "to": category_diff[1]})
+        prev["category_diffs"] = cat_diffs[-20:]
+
+    if layer_diff and layer_diff[0] != layer_diff[1]:
+        layer_diffs = list(prev.get("layer_diffs") or [])
+        layer_diffs.append({"from": layer_diff[0], "to": layer_diff[1]})
+        prev["layer_diffs"] = layer_diffs[-20:]
+
     if edits:
-        prev = dict(log_row.user_edits) if isinstance(log_row.user_edits, dict) else {}
         events_list = list(prev.get("events", []))
         events_list.append(edits)
-        prev["events"] = events_list[-20:]
-        log_row.user_edits = prev
+        prev["events"] = events_list[-30:]
+
+    log_row.user_edits = prev
     session.add(log_row)
 
 
@@ -256,7 +286,13 @@ async def confirm_fact(
         summary_stale = True
 
     if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
-        await record_extraction_feedback(session, fact.source_id, "confirmed")
+        await record_extraction_feedback(
+            session,
+            fact.source_id,
+            "confirmed",
+            category=fact.category,
+            edits={"fact_id": fact_id, "action": "confirmed", "category": fact.category},
+        )
 
     await session.commit()
 
@@ -295,7 +331,13 @@ async def reject_fact(session: AsyncSession, fact_id: int) -> ConfirmResult:
     fact.status = "rejected"
     session.add(fact)
     if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
-        await record_extraction_feedback(session, fact.source_id, "rejected")
+        await record_extraction_feedback(
+            session,
+            fact.source_id,
+            "rejected",
+            category=fact.category,
+            edits={"fact_id": fact_id, "action": "rejected", "category": fact.category},
+        )
     await session.commit()
     return ConfirmResult(fact_id=fact_id, status="rejected", cascaded={})
 
@@ -316,6 +358,8 @@ async def reassign_fact(
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待确认", status_code=404)
 
     original_person_id = fact.person_id
+    original_category = fact.category
+    original_layer = fact.layer
     changed_fields: list[str] = []
     if person_id is not None:
         if await session.get(Person, person_id) is None:
@@ -354,13 +398,30 @@ async def reassign_fact(
         )
 
     if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
+        cat_diff = (
+            (original_category, fact.category) if fact.category != original_category else None
+        )
+        lay_diff = (original_layer, fact.layer) if fact.layer != original_layer else None
+        edit_payload: dict[str, Any] = {
+            "fact_id": fact_id,
+            "action": "edited" if changed_fields else "confirmed",
+            "category": fact.category,
+            "changed_fields": changed_fields,
+        }
+        if cat_diff:
+            edit_payload["from_category"] = cat_diff[0]
+            edit_payload["to_category"] = cat_diff[1]
+        if lay_diff:
+            edit_payload["from_layer"] = lay_diff[0]
+            edit_payload["to_layer"] = lay_diff[1]
         await record_extraction_feedback(
             session,
             fact.source_id,
             "edited" if changed_fields else "confirmed",
-            edits={"fact_id": fact_id, "changed_fields": changed_fields}
-            if changed_fields
-            else None,
+            category=fact.category,
+            category_diff=cat_diff,
+            layer_diff=lay_diff,
+            edits=edit_payload if changed_fields else None,
         )
 
     await session.commit()
@@ -711,13 +772,6 @@ async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int
     pref_person_ids = sorted(
         {fact.person_id for fact in to_confirm if fact.category == "preference"}
     )
-    source_ids = sorted(
-        {
-            fact.source_id
-            for fact in to_confirm
-            if fact.source_type in ("screenshot", "text") and fact.source_id is not None
-        }
-    )
 
     now = datetime.now(UTC)
     try:
@@ -748,8 +802,15 @@ async def batch_confirm(session: AsyncSession, fact_ids: list[int], user_id: int
                 update(Person).where(Person.id.in_(person_ids)).values(summary_stale=True)
             )
 
-        for sid in source_ids:
-            await record_extraction_feedback(session, sid, "confirmed")
+        source_counts: dict[tuple[int, str], int] = {}
+        for fact in to_confirm:
+            if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
+                key = (fact.source_id, fact.category)
+                source_counts[key] = source_counts.get(key, 0) + 1
+        for (sid, cat), cnt in sorted(source_counts.items()):
+            await record_extraction_feedback(
+                session, sid, "confirmed", category=cat, count_delta=cnt
+            )
 
         await session.commit()
     except Exception:

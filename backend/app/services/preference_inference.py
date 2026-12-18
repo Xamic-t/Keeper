@@ -36,7 +36,7 @@ from app.models.preference import InferredPreference
 from app.models.product import Product
 from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
-from app.services import embedding, product_guard, rag, rerank
+from app.services import embedding, festival, product_guard, rag, rerank
 from app.services import product as product_service
 from app.services import profile as profile_service
 from app.services.product_guard import (
@@ -139,22 +139,43 @@ _TEMPLATE_PREFIXES: tuple[str, ...] = (
     "只吃",
 )
 
-# 簇级负反馈主题词簇（同类被用户连续忽略 >=2 次时对同品类做轻降权，不误杀跨品类）
+# 簇级负反馈主题词簇（同类被用户连续忽略 >=2 次时对同品类做递进降权，不误杀跨品类）
 _THEME_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "tea": ("茶", "普洱", "龙井", "乌龙", "岩茶", "茶具", "紫砂"),
-    "coffee": ("咖啡", "手冲", "拿铁", "美式", "挂耳"),
-    "fragrance": ("香薰", "香水", "精油", "蜡烛", "护手霜", "扩香"),
-    "dessert": ("巧克力", "甜点", "蛋糕", "欧包", "吐司", "糕点", "饼干", "礼盒"),
+    "tea": ("茶", "普洱", "龙井", "乌龙", "岩茶", "茶具", "紫砂", "白茶"),
+    "coffee": ("咖啡", "手冲", "拿铁", "美式", "挂耳", "冷萃"),
+    "fragrance": ("香薰", "香水", "精油", "蜡烛", "护手霜", "扩香", "香氛"),
+    "dessert": ("巧克力", "甜点", "蛋糕", "欧包", "吐司", "糕点", "饼干", "月饼"),
     "skincare": ("护肤", "面霜", "精华", "面膜", "眼罩", "防晒"),
-    "alcohol": ("酒", "威士忌", "红酒", "精酿", "清酒"),
+    "alcohol": ("酒", "威士忌", "红酒", "精酿", "清酒", "白酒"),
     "outdoor": ("露营", "徒步", "登山", "滑雪", "羽毛球", "网球", "瑜伽"),
+    "health_tonic": ("燕窝", "枸杞", "花胶", "阿胶", "滋补", "保健", "人参", "润燥"),
+    "home_living": ("摆件", "茶盘", "保温杯", "餐具", "丝巾", "抱枕", "家居"),
+    "fruits": ("车厘子", "草莓", "水果", "果篮", "柚子", "大闸蟹", "鲜果"),
 }
 
-# 确定性节令窗口（按月份匹配，对 is_seasonal 或对应场景词做轻量加权）
+# 农历重大节令窗口：(节日名, 提前天数, 节后宽限, 命中关键词, 加权幅度)
+# 注意：绝不放“礼盒”这类泛词，避免把非应季日常礼盒误抬为节令商品
+_FESTIVAL_BOOST_RULES: tuple[tuple[str, int, int, tuple[str, ...], float], ...] = (
+    ("春节", 28, 3, ("春节", "年货", "新年", "拜年", "贺岁", "新春"), 0.08),
+    ("中秋", 25, 2, ("中秋", "月饼", "秋茶", "桂花", "团圆", "大闸蟹"), 0.08),
+    ("端午", 21, 2, ("端午", "粽", "艾草", "香囊", "初夏", "冷泡"), 0.08),
+    ("七夕", 14, 1, ("七夕", "玫瑰", "情人节", "浪漫"), 0.06),
+    ("重阳", 14, 1, ("重阳", "长辈", "润燥", "滋补", "养生"), 0.06),
+)
+
+_SEASON_TRANSITION_TERMS: dict[str, tuple[str, ...]] = {
+    "立春": ("春茶", "春季", "樱花", "换季", "踏青"),
+    "立夏": ("初夏", "冷泡", "冰饮", "消暑", "换季"),
+    "立秋": ("秋茶", "润燥", "换季", "滋补", "桂花"),
+    "立冬": ("秋冬", "保温", "润燥", "滋补", "暖饮", "换季"),
+}
+
+# 兜底确定性月度节令窗口（当不处于农历节日前夕时按月份匹配换季场景）
 _SEASONAL_WINDOWS: tuple[tuple[frozenset[int], tuple[str, ...]], ...] = (
-    (frozenset({1, 2}), ("春节", "年货", "新年", "拜年", "贺岁", "礼盒")),
+    (frozenset({1, 2}), ("春节", "年货", "新年", "拜年", "贺岁")),
+    (frozenset({3, 4}), ("春季", "春茶", "樱花", "明前", "龙井", "踏青")),
     (frozenset({5, 6}), ("端午", "粽", "母亲节", "520", "初夏", "冷泡")),
-    (frozenset({8, 9}), ("中秋", "月饼", "秋茶", "桂花", "团圆", "礼盒")),
+    (frozenset({8, 9}), ("中秋", "月饼", "秋茶", "桂花", "团圆")),
     (frozenset({10, 11, 12}), ("秋冬", "换季", "润燥", "滋补", "保温", "圣诞", "元旦")),
 )
 
@@ -184,28 +205,57 @@ def _detect_themes(text: str) -> set[str]:
     }
 
 
+def active_seasonal_context(today: date | None = None) -> tuple[str | None, tuple[str, ...], float]:
+    """基于农历真实节令（春节/端午/中秋/换季节气）计算当前生效的应季加权上下文。"""
+    ref_date = today or local_today()
+    upcoming = festival.get_festivals(ref_date.year)
+    if ref_date.month == 12:
+        upcoming.extend(festival.get_festivals(ref_date.year + 1))
+
+    for fest_name, lead_days, lag_days, kws, boost in _FESTIVAL_BOOST_RULES:
+        for item in upcoming:
+            if item.kind != "festival" or item.name != fest_name:
+                continue
+            delta = (item.day - ref_date).days
+            if -lag_days <= delta <= lead_days:
+                return fest_name, kws, boost
+
+    for item in upcoming:
+        if item.kind == "solar_term" and item.name in _SEASON_TRANSITION_TERMS:
+            delta = (item.day - ref_date).days
+            if -5 <= delta <= 12:
+                return item.name, _SEASON_TRANSITION_TERMS[item.name], 0.06
+
+    for months, kws in _SEASONAL_WINDOWS:
+        if ref_date.month in months:
+            return f"month_{ref_date.month}", kws, 0.06
+    return None, (), 0.0
+
+
 def apply_seasonal_and_feedback_adjustments(
     candidates: list[dict[str, Any]],
     dismissed_labels: Sequence[str],
     *,
     today: date | None = None,
+    dismissed_summaries: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """对候选软建议施加确定性簇级负反馈轻降权与节令窗口轻加权（不改硬闸门）。"""
+    """对候选软建议施加确定性簇级负反馈递进降权与农历节令轻加权（严守四道硬闸门不放宽）。"""
     if not candidates:
         return candidates
 
     theme_dismiss_counts: dict[str, int] = {}
+    summary_dismiss_counts: dict[str, int] = {}
     for label in dismissed_labels:
         for theme in _detect_themes(label):
             theme_dismiss_counts[theme] = theme_dismiss_counts.get(theme, 0) + 1
-    penalized_themes = {t for t, cnt in theme_dismiss_counts.items() if cnt >= 2}
+    for summary in dismissed_summaries or ():
+        clean_s = (summary or "").strip().lower()
+        if clean_s:
+            summary_dismiss_counts[clean_s] = summary_dismiss_counts.get(clean_s, 0) + 1
+            for theme in _detect_themes(clean_s):
+                theme_dismiss_counts[theme] = theme_dismiss_counts.get(theme, 0) + 1
 
-    ref_date = today or local_today()
-    active_season_kws: tuple[str, ...] = ()
-    for months, kws in _SEASONAL_WINDOWS:
-        if ref_date.month in months:
-            active_season_kws = kws
-            break
+    _season_name, active_season_kws, season_boost = active_seasonal_context(today)
 
     adjusted: list[dict[str, Any]] = []
     for cand in candidates:
@@ -213,16 +263,22 @@ def apply_seasonal_and_feedback_adjustments(
         score = float(item.get("confidence", 0.7))
         blob = f"{item.get('label', '')} {item.get('reason', '')} {item.get('cluster_summary', '')}"
 
-        # 簇级负反馈：同主题历史忽略 >=2 次，下调 0.08（保留最低 0.15，不直接误杀）
+        # 簇级负反馈：同品类/同簇历史忽略 >=2 次下调 0.08，>=3 次下调 0.15（底线 0.15）
         cand_themes = _detect_themes(blob)
-        if cand_themes & penalized_themes:
+        max_dismiss = max((theme_dismiss_counts.get(t, 0) for t in cand_themes), default=0)
+        cand_summary = str(item.get("cluster_summary") or "").strip().lower()
+        if cand_summary:
+            max_dismiss = max(max_dismiss, summary_dismiss_counts.get(cand_summary, 0))
+        if max_dismiss >= 3:
+            score = max(0.15, score - 0.15)
+        elif max_dismiss >= 2:
             score = max(0.15, score - 0.08)
 
-        # 节令轻量加权：当前处于节令窗口且命中季节限定或节令关键词时微调 +0.06
+        # 农历节令 / 换季轻加权：命中季节限定或当前节令词时上浮 +0.06~0.08
         if active_season_kws and (
             bool(item.get("is_seasonal")) or any(kw in blob for kw in active_season_kws)
         ):
-            score = min(0.99, score + 0.06)
+            score = min(0.99, score + season_boost)
 
         item["confidence"] = round(score, 4)
         adjusted.append(item)
@@ -341,6 +397,14 @@ async def search_catalog(
                 vec_s = float(it.get("score") or 0.0)
                 it["score"] = round(0.65 * float(rr) + 0.35 * vec_s, 4)
             items.sort(key=lambda x: -float(x.get("score") or 0.0))
+    # 节令轻量加权：临近传统节日或换季时对匹配应季关键词的 catalog_chunks 轻上浮 +0.05
+    _season_name, active_kws, _boost = active_seasonal_context()
+    if active_kws and items:
+        for it in items:
+            blob = f"{it.get('label', '')} {it.get('content', '')}"
+            if any(kw in blob for kw in active_kws):
+                it["score"] = round(min(1.0, float(it.get("score") or 0.0) + 0.05), 4)
+        items.sort(key=lambda x: -float(x.get("score") or 0.0))
     return items[:limit]
 
 
@@ -437,9 +501,24 @@ async def search_active_products(
         budget_max=budget_max,
         recent_ledger_notes=recent_ledger_notes,
         dismissed_labels=dismissed_labels,
-        limit=limit,
+        limit=max(limit * 2, 10),
     )
-    return passed
+    # 严守 M4 四道硬闸门之后，再对应季自有商品做轻加权（+0.05），绝不绕过禁忌/预算/防重
+    _season_name, active_kws, _boost = active_seasonal_context()
+    if active_kws and passed:
+        for item in passed:
+            blob = " ".join(
+                [
+                    str(item.get("name") or ""),
+                    str(item.get("category") or ""),
+                    str(item.get("selling_points") or ""),
+                    " ".join(str(t) for t in (item.get("scene_tags") or [])),
+                ]
+            )
+            if bool(item.get("is_seasonal")) or any(kw in blob for kw in active_kws):
+                item["score"] = round(min(1.0, float(item.get("score") or 0.0) + 0.05), 4)
+        passed.sort(key=lambda x: -float(x.get("score") or 0.0))
+    return passed[:limit]
 
 
 def _render_infer_prompt(
@@ -664,6 +743,7 @@ async def refresh_inferred_preferences(
         .all()
     )
     dismissed_labels = [row.label for row in dismissed_rows]
+    dismissed_summaries = [row.cluster_summary for row in dismissed_rows if row.cluster_summary]
     dismissed_lower = {row.label.strip().lower() for row in dismissed_rows}
     recent_ledger_notes = await _load_recent_ledger_notes(session, person_id)
     behavior_habits, taboos, confirmed_contents = _collect_profile_constraints(
@@ -880,7 +960,9 @@ async def refresh_inferred_preferences(
         return await list_active_preferences(session, person_id)
 
     filtered = await _filter_semantic_dismissed(raw_candidates, dismissed_labels)
-    adjusted = apply_seasonal_and_feedback_adjustments(filtered, dismissed_labels)
+    adjusted = apply_seasonal_and_feedback_adjustments(
+        filtered, dismissed_labels, dismissed_summaries=dismissed_summaries
+    )
     deduped: dict[str, dict[str, Any]] = {}
     for cand in adjusted:
         norm_key = cand["label"].lower()
