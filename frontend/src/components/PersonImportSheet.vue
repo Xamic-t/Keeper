@@ -49,6 +49,28 @@ const headerOptions = computed(() => [
   ...headers.value.map((h) => ({ label: h, value: h })),
 ])
 
+const ROLE_LABELS: Record<string, string> = {
+  customer: '客户',
+  ge_jie: '哥姐',
+  dealer: '经销商',
+  supplier: '供应商',
+  decision_maker: '决策人',
+  end_user: '终端用户',
+}
+
+function formatRoles(roles: string[]): string {
+  return roles.map((r) => ROLE_LABELS[r] ?? r).join(' / ')
+}
+
+const duplicateSummary = computed(() => {
+  const matched = rows.value.filter((r) => r.matched_person_id !== null).length
+  const inFile = rows.value.filter((r) => r.matched_person_id === null && Boolean(r.match_reason)).length
+  const parts: string[] = []
+  if (matched > 0) parts.push(`${matched} 位命中已有档案（默认合并）`)
+  if (inFile > 0) parts.push(`${inFile} 行表内重复（默认跳过）`)
+  return parts.join('，')
+})
+
 const summaryCounts = computed(() => {
   let create = 0
   let merge = 0
@@ -223,8 +245,8 @@ function close() {
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3 text-[13px]">
           <span class="text-ink">
             共识别 <strong class="num">{{ rows.length }}</strong> 位联系人
-            <span v-if="duplicateCount > 0" class="text-seal">
-              · {{ duplicateCount }} 位疑似重复（默认合并补全）
+            <span v-if="duplicateSummary" class="text-seal">
+              · {{ duplicateSummary }}
             </span>
           </span>
           <KButton variant="text" size="sm" @click="step = 'upload'">重选文件</KButton>
@@ -304,7 +326,7 @@ function close() {
 
             <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-ink-3">
               <span v-if="row.aliases.length">别名：{{ row.aliases.join('、') }}</span>
-              <span v-if="row.roles.length">角色：{{ row.roles.join(' / ') }}</span>
+              <span v-if="row.roles.length">角色：{{ formatRoles(row.roles) }}</span>
               <span v-if="formatBirthday(row)">生日：{{ formatBirthday(row) }}</span>
               <span v-if="formatBudget(row)">预算：{{ formatBudget(row) }}</span>
               <span v-if="row.taboo.length" class="text-seal">禁忌：{{ row.taboo.join('、') }}</span>

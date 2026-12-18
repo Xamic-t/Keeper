@@ -5,6 +5,44 @@
 
 ---
 
+## [v1.5.0] - 2026-12-19
+
+### Added（Week 2 · 商业化上线冲刺：风控 / 转化 / 留存 / 运营 / 安全 / 运维闭环）
+- **租户级 AI 配额闸门与一次性邀请码自助注册（Day 8 · Migration `0031`）**：
+  - 新增 `tenant_quotas` 与 `ai_usage_daily` 双租户表（均开 `ENABLE + FORCE RLS` + `keeper_app` 授权）及 `invite_codes` 一次性邀请码表，审计动作扩展 `create_invite` / `revoke_invite` / `update_quota`；
+  - 在 `ingest`（图/文/语音）、`conversation`、`assistant_stream` 全入口落 **80% 软预警 + 100% 硬拦截（HTTP 429 `QUOTA_EXCEEDED`）**，提供 `GET /api/settings/quota` 与设置页用量面板；
+  - 新增 `POST /api/auth/register`（`FOR UPDATE` 行锁防并发复用 + IP 限流 + 自动激活套餐配额）与 Owner `/api/admin/invites` 生成/作废接口；登录页支持「账号登录 / 凭邀请码注册」切换。
+- **老客名单 Excel/CSV 批量导入与新手 3 步开箱引导（Day 9）**：
+  - 新增 `GET /api/persons/import/template`、`POST /api/persons/import/preview`（零写库，支持中文农历生日与已有档案昵称/别名查重）与 `POST /api/persons/import/confirm`（单事务非破坏性合并/新建/跳过）；
+  - 前端新增懒加载抽屉 `PersonImportSheet.vue` 与「今日」页 0 联系人 3 步开箱引导卡（入档后自动隐身）。
+- **AI 抽取脱敏反馈回写、簇级递进负反馈与农历节令推品加权（Day 10）**：
+  - `services/confirm.py::record_extraction_feedback` 脱敏聚合 `counts` / `by_category` / `category_diffs` / `layer_diffs`（严禁落原文与人名）；
+  - `services/preference_inference.py` 接入 `lunar-python` 真实农历节令窗口（春节/中秋/端午/换季节气，剔除泛词「礼盒」误抬）与簇级递进负反馈（忽略 2 次 `-0.08`、≥3 次 `-0.15`），严格位于 M4 四道硬闸门之后；
+  - `scripts/eval_rag.py` 新增 `--eval-retention` 离线回放对比（Top-1 `0.0% → 100.0%`，禁忌误推 `0.0%`）。
+- **Owner 商业运营与 AI 成本驾驶舱（Day 11）**：
+  - 新增 `GET /api/admin/commercial-metrics`、`PATCH /api/admin/users/{user_id}/quota`、`GET /api/admin/commercial-metrics/export`（全单元格防公式注入转义、严守零隐私原文边界与零 RLS 旁路）；
+  - `AdminConsoleView.vue` 新增「运营与成本」「邀请码」双页签及「调整 AI 配额」抽屉。
+- **商业级安全渗透加固与生产网关收紧（Day 12）**：
+  - 强化 Webhook SSRF 防护（域名白名单 + 禁非 443/凭证 + 发送前 DNS 解析拦内网/回环/云元数据 IP + `follow_redirects=False`）；
+  - 全仓 CSV/XLSX 导入导出防公式注入（`app/core/sanitize.py`）+ XLSX 解压体积/成员数上限防 ZIP 炸弹；
+  - `APP_ENV=prod` 下关闭 `/docs`、`/redoc` 与 `/openapi.json`；升级 `Caddyfile` 支持 `encode zstd gzip`、`/assets/*` 不可变缓存及 `HSTS / CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy`。
+- **登录限流持久化与商业化运维手册（Day 13 · Migration `0032`）**：
+  - 新增 `rate_limit_buckets` 表持久化登录/注册 IP 限流窗口，发版重启不丢安全限流；`lifespan` 启动日志输出完整 `runtime posture` 安全态势；
+  - 编写 `docs/运维与交接/生产上线与商业化运营手册.md`，更新 `verify_backup.sh` 覆盖 31 表 / 27 RLS 表并实跑 `backup.sh` + 恢复演练通过。
+
+### Fixed（Day 14 Hydrogen 真机复测闭环）
+- 修复设置页 AI 额度面板套餐档位徽章未渲染（`SectionHeader` 插槽名 `#right` → `#action`，`DEF-01`）；
+- 优化老客名单预览角色中文化展示（`DEF-02`）与区分「命中已有档案（默认合并）」和「表内重复（默认跳过）」文案（`DEF-03`）；
+- 保持 `assistant_stream.stream_events(user_id, text)` 向后兼容签名，将 80% 配额软预警 `notice` 事件前置在 `_to_sse` 发出。
+
+### Verification（v1.5.0 全量回归门禁）
+- Alembic `0032 (head)` · `ruff` 0 错 · `check_api_docs.py` **133/133** 无漂移
+- 后端 `pytest -q` **791 passed** · `eval_rag.py`（Recall@1 `88.9%` / Recall@3 `100.0%` / MRR `94.4%` / 跨层噪声 `0.0%` / 禁忌误推 `0.0%` / Day 10 回放 `100.0%`）
+- 前端 `vue-tsc` 0 错 / `vitest` **87 passed** / `vite build` 通过 · `desktop-sync` **8 passed** + ruff 0 错
+- Hydrogen 全站真机 Chromium 复测（桌面 `1440×900` + 手机 `390×844` · 10 模块 0 console/page/5xx 错误 · 0 溢出 · 189 次 API 平均 `21ms` / P95 `64ms`）· Playwright E2E **16/16** 通过并 `--purge` 清场
+
+---
+
 ## [v1.4.0] - 2026-12-19
 
 ### Performance & Architecture（Week 1 · 商业化性能与架构打磨，0 新增功能）

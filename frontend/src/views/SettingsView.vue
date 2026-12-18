@@ -424,8 +424,10 @@ const keepOriginal = computed({
         <section v-if="group === 'account'" class="space-y-8">
           <div v-if="quota" data-testid="settings-quota-panel">
             <SectionHeader title="AI 额度与用量">
-              <template #right>
-                <KBadge>{{ PLAN_LABELS[quota.plan_tier] ?? quota.plan_tier }}</KBadge>
+              <template #action>
+                <KBadge data-testid="settings-quota-tier">
+                  {{ PLAN_LABELS[quota.plan_tier] ?? quota.plan_tier }}
+                </KBadge>
               </template>
             </SectionHeader>
             <div
