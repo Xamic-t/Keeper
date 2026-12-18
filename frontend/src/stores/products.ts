@@ -5,12 +5,15 @@ import { api } from '@/api/client'
 import type { ProductOut } from '@/api/types'
 
 /**
- * 全局轻量产品库计数：决定全站「空库自隐」（PRD §1.2 / §2）。
- * activeCount === 0 时，全站推品区块隐身，主播自用界面与 v1.0 完全一致。
+ * 全局轻量产品库计数 + 列表 SWR 内存缓存：
+ * - activeCount 决定全站「空库自隐」（PRD §1.2 / §2）
+ * - items 缓存默认「全部商品」列表，切回 /products 时 0ms 瞬开并后台静默更新
  */
 export const useProductsStore = defineStore('products', () => {
   const activeCount = ref(0)
   const loaded = ref(false)
+  const items = ref<ProductOut[]>([])
+  const listLoaded = ref(false)
 
   async function refresh() {
     try {
@@ -18,6 +21,8 @@ export const useProductsStore = defineStore('products', () => {
         data: ProductOut[]
         meta?: { total?: number; active_count?: number }
       }>('/products')
+      items.value = payload.data
+      listLoaded.value = true
       activeCount.value = payload.meta?.active_count ?? 0
       loaded.value = true
     } catch {
@@ -36,5 +41,28 @@ export const useProductsStore = defineStore('products', () => {
     loaded.value = true
   }
 
-  return { activeCount, loaded, refresh, ensureLoaded, setActiveCount }
+  function setListCache(rows: ProductOut[], count?: number) {
+    items.value = rows
+    listLoaded.value = true
+    if (typeof count === 'number') setActiveCount(count)
+  }
+
+  function reset() {
+    activeCount.value = 0
+    loaded.value = false
+    items.value = []
+    listLoaded.value = false
+  }
+
+  return {
+    activeCount,
+    loaded,
+    items,
+    listLoaded,
+    refresh,
+    ensureLoaded,
+    setActiveCount,
+    setListCache,
+    reset,
+  }
 })

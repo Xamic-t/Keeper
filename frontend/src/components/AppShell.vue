@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import IngestPanel from '@/components/IngestPanel.vue'
-import SearchSheet from '@/components/SearchSheet.vue'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
+import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
 import { KButton, KIcon, KSheet, type IconName } from '@/ui'
+
+const IngestPanel = defineAsyncComponent(() => import('@/components/IngestPanel.vue'))
+const SearchSheet = defineAsyncComponent(() => import('@/components/SearchSheet.vue'))
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const todayStore = useTodayStore()
 const todayBadge = useTodayBadgeStore()
 
 const navItems = BUSINESS_NAV
@@ -48,14 +51,18 @@ const displayName = computed(() => auth.user?.display_name || auth.user?.usernam
 const avatarLetter = computed(() => displayName.value.slice(0, 1).toUpperCase())
 const roleText = computed(() => (isOwner.value ? '所有者' : '成员'))
 const ingestOpen = ref(false)
+const ingestMounted = ref(false)
 const searchOpen = ref(false)
+const searchMounted = ref(false)
 
 function openIngest() {
   if (route.name === 'ingest') return
+  ingestMounted.value = true
   ingestOpen.value = true
 }
 
 function openSearch() {
+  searchMounted.value = true
   searchOpen.value = true
 }
 
@@ -67,7 +74,11 @@ async function signOut() {
 function onGlobalKeydown(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
-    searchOpen.value = !searchOpen.value
+    if (!searchOpen.value) {
+      openSearch()
+    } else {
+      searchOpen.value = false
+    }
     return
   }
   if (event.metaKey || event.ctrlKey || event.altKey) return
@@ -91,8 +102,8 @@ function onGlobalKeydown(event: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('keeper:open-search', openSearch)
-  if (auth.user) {
-    void todayBadge.ensureLoaded()
+  if (auth.user && !todayBadge.loaded) {
+    void todayStore.fetchToday().catch(() => undefined)
   }
 })
 
@@ -270,13 +281,13 @@ onUnmounted(() => {
       <span>投喂</span>
     </button>
 
-    <!-- 快捷投喂面板（与 /ingest 共享 IngestPanel，IA 中仍算单一入口） -->
+    <!-- 快捷投喂面板（按需懒载，与 /ingest 共享 IngestPanel） -->
     <KSheet v-model:open="ingestOpen" title="投喂" center>
-      <IngestPanel @navigate-confirm="ingestOpen = false" />
+      <IngestPanel v-if="ingestMounted" @navigate-confirm="ingestOpen = false" />
     </KSheet>
 
-    <!-- 全局分层检索面板（⌘K / Ctrl+K） -->
-    <SearchSheet v-model:open="searchOpen" />
+    <!-- 全局分层检索面板（⌘K / Ctrl+K，按需懒载） -->
+    <SearchSheet v-if="searchMounted" v-model:open="searchOpen" />
 
     <!-- 手机底部 5 tab 导航 -->
     <nav

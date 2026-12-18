@@ -83,5 +83,16 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('@fullcalendar')) return 'vendor-fullcalendar'
+          if (id.includes('markdown-it')) return 'vendor-markdown'
+          if (id.includes('reka-ui') || id.includes('@floating-ui')) return 'vendor-reka'
+          if (id.includes('vue') || id.includes('pinia')) return 'vendor-vue'
+        },
+      },
+    },
   },
 })

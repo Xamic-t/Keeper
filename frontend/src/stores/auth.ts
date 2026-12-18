@@ -5,6 +5,10 @@ import { ref } from 'vue'
 
 import { api } from '@/api/client'
 import type { UserOut } from '@/api/types'
+import { usePersonsStore } from '@/stores/persons'
+import { useProductsStore } from '@/stores/products'
+import { useTodayStore } from '@/stores/today'
+import { useTodayBadgeStore } from '@/stores/todayBadge'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<UserOut | null>(null)
@@ -20,11 +24,15 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user
   }
 
-  /** 清本地登录态。401 时由 client 的回调调用，logout 也走这里。 */
+  /** 清本地登录态与视图 SWR 缓存。401 时由 client 的回调调用，logout 也走这里。 */
   function reset() {
     user.value = null
     // checked 保持 true：会话确实无效，没必要再拿 /auth/me 试一次
     checked.value = true
+    useTodayStore().reset()
+    usePersonsStore().reset()
+    useProductsStore().reset()
+    useTodayBadgeStore().reset()
   }
 
   async function logout() {
