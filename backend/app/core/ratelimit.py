@@ -1,34 +1,45 @@
-"""登录限流：每 IP 每分钟最多 N 次尝试。
+"""登录与注册限流：每 IP 每分钟最多 N 次尝试（v1.5.0 Day 13 升级 Postgres 持久化兜底）。
 
-为什么自己写：框架没有现成的限流机制（19.6 第 1 条）。
-为什么不做成中间件：只有登录接口需要限流，中间件要自己维护路径白名单，
-用 `Depends` 挂在单个路由上更简单（框架的依赖注入就是干这个的）。
-
-局限（要写在文档里）：计数存在进程内存里，多副本部署时会按副本数放大。
-真要精确就把状态放进 Redis——V1 单容器，不值得。
+设计权衡：
+  · 同步接口 `check()` / `reset()` 保留进程内滑动窗口（供纯单测或 DB 不可用兜底）。
+  · 异步接口 `check_persistent()` / `reset_persistent()` 走 `rate_limit_buckets` 表，
+    确保容器重启或发版瞬间不丢失活跃防爆破窗口，且单次认证失败事务回滚不影响限流计数。
 """
 
+from __future__ import annotations
+
+import logging
 import time
 from collections import defaultdict, deque
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, select
 
 from app.config import settings
+from app.db import SessionLocal
+from app.models.rate_limit import RateLimitBucket
 
-# 每多少次 check 顺手扫一遍死 key。64 是折中：
-# 太小 → 每次请求都要遍历全表；太大 → 攻击期间多留一会儿垃圾。
+logger = logging.getLogger(__name__)
+
+# 每多少次 check 顺手扫一遍死 key
 _SWEEP_EVERY = 64
 
 
 class RateLimiter:
-    """滑动窗口计数。同一个 key 的请求时间戳留在队列里。"""
+    """滑动窗口计数 + PostgreSQL 持久化兜底。"""
 
-    def __init__(self, limit: int, window_seconds: int = 60) -> None:
+    def __init__(self, limit: int, window_seconds: int = 60, *, namespace: str = "login") -> None:
         self.limit = limit
         self.window_seconds = window_seconds
+        self.namespace = namespace
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._checks = 0
 
+    def _bucket_key(self, key: str) -> str:
+        return f"{self.namespace}:{key}"[:128]
+
     def check(self, key: str) -> tuple[bool, int]:
-        """返回 (是否放行, 还要等多少秒)。"""
+        """进程内滑动窗口校验，返回 (是否放行, 还要等多少秒)。"""
         now = time.monotonic()
 
         self._checks += 1
@@ -46,16 +57,65 @@ class RateLimiter:
         window.append(now)
         return True, 0
 
+    async def check_persistent(self, key: str) -> tuple[bool, int]:
+        """Postgres 持久化窗口校验（独立短事务，不受主请求 401 回滚影响；异常时回退内存）。"""
+        bkey = self._bucket_key(key)
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(seconds=self.window_seconds)
+
+        try:
+            async with SessionLocal() as session:
+                row = (
+                    await session.execute(
+                        select(RateLimitBucket)
+                        .where(RateLimitBucket.bucket_key == bkey)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+
+                if row is None:
+                    session.add(
+                        RateLimitBucket(bucket_key=bkey, attempts=1, window_started_at=now)
+                    )
+                    await session.commit()
+                    return True, 0
+
+                if row.window_started_at <= cutoff:
+                    row.attempts = 1
+                    row.window_started_at = now
+                    session.add(row)
+                    await session.commit()
+                    return True, 0
+
+                if row.attempts >= self.limit:
+                    elapsed = (now - row.window_started_at).total_seconds()
+                    retry_after = max(1, int(self.window_seconds - elapsed) + 1)
+                    await session.commit()
+                    return False, retry_after
+
+                row.attempts += 1
+                session.add(row)
+                await session.commit()
+                return True, 0
+        except Exception as exc:  # noqa: BLE001 — 库短暂异常时退回内存限流，不让登录页 500
+            logger.warning("persistent ratelimit fallback error=%s", type(exc).__name__)
+            return self.check(key)
+
+    async def reset_persistent(self, key: str) -> None:
+        """登录/注册成功后清除该 IP 的持久化与内存限流计数。"""
+        self.reset(key)
+        bkey = self._bucket_key(key)
+        try:
+            async with SessionLocal() as session:
+                await session.execute(
+                    delete(RateLimitBucket).where(RateLimitBucket.bucket_key == bkey)
+                )
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("persistent ratelimit reset error=%s", type(exc).__name__)
+
     def _sweep(self, now: float) -> None:
-        """删掉已经滑出窗口的空 key。
-
-        为什么必须做：`_hits` 的 key 由外部输入决定（IP）。不清理时，
-        扫 10 万个 IP 就在内存里留 10 万个 deque，内存只涨不落；
-        登录接口是唯一一个"未登录也能打到"的写入口，正好是最容易被扫的。
-
-        判定用「最后一次命中已滑出窗口」：这种 key 下次再来请求时，
-        deque 本来就会被 while 循环清空再重建，现在删掉不改变任何限流结果。
-        """
+        """删掉已经滑出窗口的空 key。"""
         dead = [
             key
             for key, window in self._hits.items()
@@ -65,18 +125,18 @@ class RateLimiter:
             del self._hits[key]
 
     def reset(self, key: str) -> None:
-        """登录成功后清掉计数。"""
+        """登录成功后清掉内存计数。"""
         self._hits.pop(key, None)
 
     def clear(self) -> None:
-        """清空全部计数（测试用）。"""
+        """清空全部内存计数（测试用）。"""
         self._hits.clear()
         self._checks = 0
 
     @property
     def size(self) -> int:
-        """当前占用的 key 数量（测试与监控用）。"""
+        """当前占用的内存 key 数量（测试与监控用）。"""
         return len(self._hits)
 
 
-login_limiter = RateLimiter(limit=settings.login_rate_limit, window_seconds=60)
+login_limiter = RateLimiter(limit=settings.login_rate_limit, window_seconds=60, namespace="login")

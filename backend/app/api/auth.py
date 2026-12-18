@@ -135,7 +135,7 @@ async def login(
     两道防线分别挡"同账号爆破"和"批量扫号"。
     """
     client_ip = request.client.host if request.client else "unknown"
-    allowed, retry_after = login_limiter.check(client_ip)
+    allowed, retry_after = await login_limiter.check_persistent(client_ip)
     if not allowed:
         raise AppError(
             ErrorCode.RATE_LIMITED,
@@ -145,7 +145,7 @@ async def login(
         )
 
     user = await auth_service.authenticate(session, payload.username, payload.password)
-    login_limiter.reset(client_ip)
+    await login_limiter.reset_persistent(client_ip)
     user_out = _user_out(user)
     csrf_token = generate_csrf_token()
     _set_auth_cookies(response, user_out.id, csrf_token)
@@ -169,7 +169,7 @@ async def register_with_invite(
 ) -> dict[str, Any]:
     """核销一次性邀请码并创建普通账号，自动激活对应套餐配额与登录态。"""
     client_ip = request.client.host if request.client else "unknown"
-    allowed, retry_after = login_limiter.check(client_ip)
+    allowed, retry_after = await login_limiter.check_persistent(client_ip)
     if not allowed:
         raise AppError(
             ErrorCode.RATE_LIMITED,
@@ -184,7 +184,7 @@ async def register_with_invite(
         password=payload.password,
         display_name=payload.display_name,
     )
-    login_limiter.reset(client_ip)
+    await login_limiter.reset_persistent(client_ip)
     user_out = _user_out(user)
     csrf_token = generate_csrf_token()
     _set_auth_cookies(response, user_out.id, csrf_token)

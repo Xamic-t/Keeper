@@ -34,7 +34,21 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         settings.app_version,
     )
     _assert_secret_key_is_safe()
-    await _assert_database_role_respects_rls()
+    db_role = await _assert_database_role_respects_rls()
+    logger.info(
+        "runtime posture worker_mode=single app_env=%s rls_role=%s docs_enabled=%s "
+        "openapi_enabled=%s secure_cookie=%s harness_enabled=%s db_pool=%s+%s "
+        "bg_concurrency=%s persistent_state=postgres(quotas,jobs,lockout,ratelimit)",
+        settings.app_env,
+        db_role,
+        settings.is_dev,
+        settings.app_env != "prod",
+        settings.app_env == "prod",
+        harness.available(),
+        settings.db_pool_size,
+        settings.db_max_overflow,
+        settings.bg_task_concurrency,
+    )
     yield
     await harness.shutdown_all()
     await close_http_client()
@@ -58,8 +72,8 @@ def _assert_secret_key_is_safe() -> None:
         )
 
 
-async def _assert_database_role_respects_rls() -> None:
-    """确认应用连接角色不能绕过 RLS。
+async def _assert_database_role_respects_rls() -> str:
+    """确认应用连接角色不能绕过 RLS，并返回当前数据库角色名供启动日志记录。
 
     keeper（owner）在 Postgres 里是 BYPASSRLS，用它跑应用会让多用户隔离静默失效。
     开发环境只告警（本地可能还没建 keeper_app），生产环境直接拒启动。
@@ -67,14 +81,18 @@ async def _assert_database_role_respects_rls() -> None:
     async with engine.connect() as conn:
         row = (
             await conn.execute(
-                text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+                text(
+                    "SELECT current_user, rolsuper, rolbypassrls "
+                    "FROM pg_roles WHERE rolname = current_user"
+                )
             )
         ).first()
 
     if row is None:
-        return
+        return "unknown"
+    role_name = str(row.current_user)
     if not (bool(row.rolsuper) or bool(row.rolbypassrls)):
-        return
+        return role_name
 
     message = (
         "应用正在用可绕过 RLS 的数据库角色运行（current_user 是 superuser/owner）。"
@@ -82,7 +100,7 @@ async def _assert_database_role_respects_rls() -> None:
     )
     if settings.is_dev:
         logger.warning(message)
-        return
+        return role_name
     raise RuntimeError(message)
 
 

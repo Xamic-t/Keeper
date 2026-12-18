@@ -183,8 +183,10 @@ async def raw_session() -> AsyncIterator[AsyncSession]:
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter() -> None:
-    """登录限流是进程级状态，不清会让用例之间互相影响。"""
+    """登录限流（内存 + 持久化桶）在用例之间清干净，防止互相干扰。"""
     login_limiter.clear()
+    with _sync_engine.begin() as conn:
+        conn.execute(text("DELETE FROM rate_limit_buckets"))
 
 
 @pytest.fixture
