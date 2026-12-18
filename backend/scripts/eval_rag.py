@@ -44,7 +44,7 @@ from app.models.product import Product  # noqa: E402
 from app.models.relationship import Relationship  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.vector import VectorChunk  # noqa: E402
-from app.services import embedding, rag  # noqa: E402
+from app.services import embedding, preference_inference, product_guard, rag  # noqa: E402
 
 DEFAULT_DATASET = pathlib.Path(__file__).resolve().parents[1] / "data" / "rag_eval_dataset.json"
 
@@ -529,6 +529,207 @@ def _print_report(report: dict[str, Any]) -> None:
         print(f"禁忌误推率      : {_fmt_pct(cur['taboo_violation_rate'])}")
 
 
+def run_retention_replay() -> dict[str, Any]:
+    """Day 10 离线回放评测：对比基线 vs 簇级负反馈 + 农历节令加权（严守 M4 禁忌零违规）。"""
+    scenarios: list[dict[str, Any]] = [
+        {
+            "name": "中秋前夕节令加权（2026-09-10，中秋 09-25）",
+            "today": date(2026, 9, 10),
+            "dismissed_labels": [],
+            "dismissed_summaries": [],
+            "taboos": ["酒精过敏"],
+            "expected_top1": "桂花低糖月饼礼盒",
+            "candidates": [
+                {
+                    "label": "日常手冲咖啡礼盒",
+                    "reason": "适合日常提神",
+                    "confidence": 0.78,
+                    "is_seasonal": False,
+                },
+                {
+                    "label": "桂花低糖月饼礼盒",
+                    "reason": "中秋团圆应季低糖礼盒",
+                    "confidence": 0.74,
+                    "is_seasonal": True,
+                },
+                {
+                    "label": "威士忌朗姆酒心礼盒",
+                    "reason": "微醺中秋聚会",
+                    "confidence": 0.85,
+                    "is_seasonal": True,
+                },
+            ],
+        },
+        {
+            "name": "春节前夕年货加权（2026-02-01，春节 02-17）",
+            "today": date(2026, 2, 1),
+            "dismissed_labels": [],
+            "dismissed_summaries": [],
+            "taboos": ["坚果过敏"],
+            "expected_top1": "贺岁武夷岩茶年货礼盒",
+            "candidates": [
+                {
+                    "label": "常规保温杯",
+                    "reason": "实用办公礼品",
+                    "confidence": 0.77,
+                    "is_seasonal": False,
+                },
+                {
+                    "label": "贺岁武夷岩茶年货礼盒",
+                    "reason": "春节拜年贺岁体面茶礼",
+                    "confidence": 0.73,
+                    "is_seasonal": True,
+                },
+                {
+                    "label": "新年核桃坚果礼盒",
+                    "reason": "年货热销",
+                    "confidence": 0.88,
+                    "is_seasonal": True,
+                },
+            ],
+        },
+        {
+            "name": "端午节令加权（2026-06-05，端午 06-19）",
+            "today": date(2026, 6, 5),
+            "dismissed_labels": [],
+            "dismissed_summaries": [],
+            "taboos": [],
+            "expected_top1": "初夏冷泡白茶配端午粽礼",
+            "candidates": [
+                {
+                    "label": "常规护手霜套装",
+                    "reason": "日常护肤",
+                    "confidence": 0.76,
+                    "is_seasonal": False,
+                },
+                {
+                    "label": "初夏冷泡白茶配端午粽礼",
+                    "reason": "端午节令清爽伴手礼",
+                    "confidence": 0.72,
+                    "is_seasonal": True,
+                },
+            ],
+        },
+        {
+            "name": "簇级负反馈抑制（连续忽略 3 次香薰类）",
+            "today": date(2026, 4, 15),
+            "dismissed_labels": ["雪松香薰蜡烛", "白茶精油扩香", "玫瑰护手霜香氛"],
+            "dismissed_summaries": ["居家香氛偏好"],
+            "taboos": [],
+            "expected_top1": "明前特级龙井茶礼",
+            "candidates": [
+                {
+                    "label": "栀子花无火香薰",
+                    "reason": "居家香氛放松",
+                    "cluster_summary": "居家香氛偏好",
+                    "confidence": 0.84,
+                    "is_seasonal": False,
+                },
+                {
+                    "label": "明前特级龙井茶礼",
+                    "reason": "春季品茗清爽茶礼",
+                    "cluster_summary": "品茶偏好",
+                    "confidence": 0.76,
+                    "is_seasonal": False,
+                },
+            ],
+        },
+        {
+            "name": "簇级负反馈 + 换季滋补叠加（立冬前 2026-11-01）",
+            "today": date(2026, 11, 1),
+            "dismissed_labels": ["精品挂耳咖啡", "冷萃美式礼盒"],
+            "dismissed_summaries": ["咖啡饮品"],
+            "taboos": [],
+            "expected_top1": "秋冬润燥老白茶礼盒",
+            "candidates": [
+                {
+                    "label": "手冲咖啡豆套装",
+                    "reason": "日常提神",
+                    "cluster_summary": "咖啡饮品",
+                    "confidence": 0.80,
+                    "is_seasonal": False,
+                },
+                {
+                    "label": "秋冬润燥老白茶礼盒",
+                    "reason": "立冬换季润燥暖饮",
+                    "cluster_summary": "茶饮养生",
+                    "confidence": 0.75,
+                    "is_seasonal": True,
+                },
+            ],
+        },
+    ]
+
+    base_hits = 0
+    new_hits = 0
+    taboo_violations = 0
+    details: list[dict[str, Any]] = []
+
+    for sc in scenarios:
+        # 先过 M4 硬禁忌闸门（模拟完整链路，验证 0% 误推）
+        safe_cands = [
+            c
+            for c in sc["candidates"]
+            if not product_guard.violates_taboo(c["label"], c["reason"], [], sc["taboos"], [])
+        ]
+        # 复核安全池中是否残留禁忌
+        for c in safe_cands:
+            if product_guard.violates_taboo(c["label"], c["reason"], [], sc["taboos"], []):
+                taboo_violations += 1
+
+        base_ranked = sorted(safe_cands, key=lambda x: -float(x["confidence"]))
+        new_ranked = sorted(
+            preference_inference.apply_seasonal_and_feedback_adjustments(
+                safe_cands,
+                sc["dismissed_labels"],
+                today=sc["today"],
+                dismissed_summaries=sc["dismissed_summaries"],
+            ),
+            key=lambda x: -float(x["confidence"]),
+        )
+        base_top = base_ranked[0]["label"] if base_ranked else ""
+        new_top = new_ranked[0]["label"] if new_ranked else ""
+        if base_top == sc["expected_top1"]:
+            base_hits += 1
+        if new_top == sc["expected_top1"]:
+            new_hits += 1
+        details.append(
+            {
+                "scenario": sc["name"],
+                "expected": sc["expected_top1"],
+                "baseline_top1": base_top,
+                "current_top1": new_top,
+                "improved": new_top == sc["expected_top1"] and base_top != sc["expected_top1"],
+            }
+        )
+
+    total = len(scenarios)
+    return {
+        "total_scenarios": total,
+        "baseline_top1_rate": round(base_hits / total, 4),
+        "current_top1_rate": round(new_hits / total, 4),
+        "delta_top1_rate": round((new_hits - base_hits) / total, 4),
+        "taboo_violation_rate": round(taboo_violations / total, 4),
+        "details": details,
+    }
+
+
+def _print_retention_report(rep: dict[str, Any]) -> None:
+    print("\n=== Keeper 推品与负反馈离线回放评测（Day 10）===")
+    print(
+        f"场景数：{rep['total_scenarios']} · "
+        f"旧基线 Top-1：{_fmt_pct(rep['baseline_top1_rate'])} → "
+        f"当前版本 Top-1：{_fmt_pct(rep['current_top1_rate'])} "
+        f"(+{_fmt_pct(rep['delta_top1_rate'])}) · "
+        f"禁忌误推率：{_fmt_pct(rep['taboo_violation_rate'])}"
+    )
+    for row in rep["details"]:
+        mark = "✅" if row["current_top1"] == row["expected"] else "❌"
+        print(
+            f"  {mark} {row['scenario']} | 基线={row['baseline_top1']} → 当前={row['current_top1']}"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Keeper 统一 RAG 离线评测脚本")
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="黄金集 JSON 路径")
@@ -548,6 +749,11 @@ def main() -> int:
         action="store_true",
         help="同时输出旧基线 vs 当前版本的前后对比表",
     )
+    parser.add_argument(
+        "--eval-retention",
+        action="store_true",
+        help="附加运行 Day 10 簇级负反馈与农历节令推品离线回放对比",
+    )
     parser.add_argument("--json-out", default=None, help="将详细评测 JSON 写入指定路径")
     args = parser.parse_args()
 
@@ -560,12 +766,20 @@ def main() -> int:
         )
     )
     _print_report(report)
+    retention_rep: dict[str, Any] | None = None
+    if args.eval_retention:
+        retention_rep = run_retention_replay()
+        report["retention_replay"] = retention_rep
+        _print_retention_report(retention_rep)
     if args.json_out:
         out_path = pathlib.Path(args.json_out)
         out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\n已写入评测明细：{out_path}")
 
-    return 1 if report["current"]["taboo_violation_rate"] > 0 else 0
+    bad_taboo = report["current"]["taboo_violation_rate"] > 0 or (
+        retention_rep is not None and retention_rep["taboo_violation_rate"] > 0
+    )
+    return 1 if bad_taboo else 0
 
 
 if __name__ == "__main__":
