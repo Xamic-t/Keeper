@@ -16,7 +16,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,29 @@ class UserUpdateIn(BaseModel):
     is_active: bool | None = None
     role: Literal["owner", "member"] | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class UserQuotaUpdateIn(BaseModel):
+    plan_tier: Literal["trial", "standard", "pro", "unlimited"] | None = None
+    daily_extract_limit: int | None = Field(default=None, ge=0, le=1000000)
+    monthly_extract_limit: int | None = Field(default=None, ge=0, le=10000000)
+    daily_chat_limit: int | None = Field(default=None, ge=0, le=1000000)
+    monthly_chat_limit: int | None = Field(default=None, ge=0, le=10000000)
+    daily_asr_limit: int | None = Field(default=None, ge=0, le=100000)
+    monthly_asr_limit: int | None = Field(default=None, ge=0, le=1000000)
+    monthly_asr_minutes_limit: int | None = Field(default=None, ge=0, le=1000000)
+
+
+class UserQuotaOut(BaseModel):
+    user_id: int
+    plan_tier: str
+    daily_extract_limit: int
+    monthly_extract_limit: int
+    daily_chat_limit: int
+    monthly_chat_limit: int
+    daily_asr_limit: int
+    monthly_asr_limit: int
+    monthly_asr_minutes_limit: int
 
 
 def _user_out(user: User) -> UserOut:
@@ -124,6 +147,37 @@ async def update_user(
         password=payload.password,
     )
     return ok(_user_out(user))
+
+
+@router.patch(
+    "/{user_id}/quota",
+    response_model=DataResponse[UserQuotaOut],
+    dependencies=[Depends(require_csrf)],
+    summary="调整指定用户的套餐档位与 AI 配额（仅 owner）",
+)
+async def update_user_quota(
+    user_id: int,
+    payload: UserQuotaUpdateIn,
+    actor: Annotated[CurrentUser, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """调整租户套餐档位与日/月额度上限并记审计日志。"""
+    tq = await admin_service.update_user_quota(
+        session, user_id, actor_id=actor.id, **payload.model_dump()
+    )
+    return ok(
+        UserQuotaOut(
+            user_id=tq.user_id,
+            plan_tier=tq.plan_tier,
+            daily_extract_limit=tq.daily_extract_limit,
+            monthly_extract_limit=tq.monthly_extract_limit,
+            daily_chat_limit=tq.daily_chat_limit,
+            monthly_chat_limit=tq.monthly_chat_limit,
+            daily_asr_limit=tq.daily_asr_limit,
+            monthly_asr_limit=tq.monthly_asr_limit,
+            monthly_asr_minutes_limit=tq.monthly_asr_minutes_limit,
+        )
+    )
 
 
 class AuditLogOut(BaseModel):
@@ -234,6 +288,72 @@ class InviteCodeOut(BaseModel):
     used_at: datetime | None = None
     revoked_at: datetime | None = None
     created_at: datetime
+
+
+class CommercialTotalsOut(BaseModel):
+    total_users: int
+    active_users_7d: int
+    active_users_30d: int
+    total_extract_30d: int
+    total_chat_30d: int
+    total_asr_minutes_30d: int
+    total_estimated_cost_cny: float
+    avg_acceptance_rate_pct: float | None = None
+    active_invites: int
+    used_invites: int
+
+
+class CommercialRuntimeOut(BaseModel):
+    harness_runs: int
+    native_runs: int
+    degraded_runs: int
+    failed_runs: int
+    harness_ratio_pct: float
+    extraction_total: int
+    extraction_fallback: int
+    extraction_failed: int
+    fallback_rate_pct: float
+    failure_rate_pct: float
+    scheduler_status: str
+    last_temperature_snapshot_day: str | None = None
+    last_reminder_sent_at: str | None = None
+    jobs_pending: int
+    jobs_failed: int
+
+
+class CommercialUserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str | None = None
+    role: str
+    is_active: bool
+    plan_tier: str
+    daily_extract_limit: int
+    monthly_extract_limit: int
+    daily_chat_limit: int
+    monthly_chat_limit: int
+    daily_asr_limit: int
+    monthly_asr_limit: int
+    monthly_asr_minutes_limit: int
+    active_7d: bool
+    active_30d: bool
+    active_days_30d: int
+    extract_30d: int
+    chat_30d: int
+    asr_30d: int
+    asr_minutes_30d: int
+    extraction_confirmed: int
+    extraction_edited: int
+    extraction_rejected: int
+    acceptance_rate_pct: float | None = None
+    estimated_cost_cny: float
+
+
+class CommercialMetricsOut(BaseModel):
+    totals: CommercialTotalsOut
+    runtime: CommercialRuntimeOut
+    users: list[CommercialUserOut]
+    generated_at: str
 
 
 @overview_router.get(
@@ -376,3 +496,33 @@ async def revoke_invite(
     """作废指定邀请码；已被使用的不可作废。"""
     row = await invite_service.revoke_invite(session, invite_id=invite_id, actor_id=actor.id)
     return ok(_invite_out(row))
+
+
+@overview_router.get(
+    "/commercial-metrics",
+    response_model=DataResponse[CommercialMetricsOut],
+    summary="商业运营与 AI 成本驾驶舱（仅 owner）",
+)
+async def get_commercial_metrics(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """返回脱敏商业运营聚合指标与 AI 成本估算，不含任何客户原文隐私。"""
+    return ok(CommercialMetricsOut(**(await admin_service.commercial_metrics(session))))
+
+
+@overview_router.get(
+    "/commercial-metrics/export",
+    summary="导出脱敏商业运营汇总 CSV（仅 owner）",
+)
+async def export_commercial_metrics_csv(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> Response:
+    """导出防公式注入转义后的脱敏运营汇总 CSV。"""
+    csv_text = await admin_service.export_commercial_csv(session)
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="keeper-commercial-metrics.csv"'},
+    )
