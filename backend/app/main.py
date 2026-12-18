@@ -86,56 +86,53 @@ async def _assert_database_role_respects_rls() -> None:
     raise RuntimeError(message)
 
 
-app = FastAPI(
-    title=settings.app_name,
-    version=settings.app_version,
-    description="私域关系维护 Agent —— 投喂、记住、判断、提醒",
-    lifespan=lifespan,
-    # 生产环境关掉交互文档，减少暴露面
-    docs_url="/docs" if settings.is_dev else None,
-    redoc_url=None,
-)
-
-# 开发时允许 Vite 开发服务器跨域；生产同域部署，不需要 CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if settings.is_dev else [],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.middleware("http")
-async def access_log(request: Request, call_next: RequestResponseEndpoint) -> Response:
-    """每个请求记一行日志，并下发 trace_id。
-
-    这里不捕获异常：未捕获异常由 core/errors.py 的全局 handler 统一记一次。
-    中间件再 try/except 一次会导致同一异常记两遍（W1 遗留 G7）。
-    """
-    trace_id = uuid.uuid4().hex[:12]
-    request.state.trace_id = trace_id
-    started = time.perf_counter()
-
-    response = await call_next(request)
-
-    duration = int((time.perf_counter() - started) * 1000)
-    logger.info(
-        "request",
-        extra={
-            "trace_id": trace_id,
-            "method": request.method,
-            "path": request.url.path,
-            "status": response.status_code,
-            "duration_ms": duration,
-        },
+def create_app(*, app_env: str | None = None) -> FastAPI:
+    """构造 FastAPI 实例；prod 环境关闭 /docs、/redoc 与 /openapi.json 减少暴露面。"""
+    env = app_env or settings.app_env
+    is_dev = env == "dev"
+    is_prod = env == "prod"
+    instance = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description="私域关系维护 Agent —— 投喂、记住、判断、提醒",
+        lifespan=lifespan,
+        docs_url="/docs" if is_dev else None,
+        redoc_url=None,
+        openapi_url=None if is_prod else "/openapi.json",
     )
-    response.headers["X-Trace-Id"] = trace_id
-    return response
+    instance.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if is_dev else [],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @instance.middleware("http")
+    async def access_log(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        trace_id = uuid.uuid4().hex[:12]
+        request.state.trace_id = trace_id
+        started = time.perf_counter()
+
+        response = await call_next(request)
+
+        duration = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "request",
+            extra={
+                "trace_id": trace_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": duration,
+            },
+        )
+        response.headers["X-Trace-Id"] = trace_id
+        return response
+
+    register_exception_handlers(instance)
+    instance.include_router(api_router)
+    return instance
 
 
-# 六个全局异常处理器：AppError / 参数校验 / HTTPException / 唯一约束 / 兜底
-register_exception_handlers(app)
-
-# 所有业务路由挂在 /api 下
-app.include_router(api_router)
+app = create_app()

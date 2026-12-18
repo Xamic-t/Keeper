@@ -1,6 +1,7 @@
 """设置与推送通道的业务规则。API 层只取参数、调这里。"""
 
 import ipaddress
+import socket
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
@@ -18,32 +19,95 @@ from app.services import notify as notify_service
 WEBHOOK_HOST_ALLOWLIST = frozenset({"qyapi.weixin.qq.com"})
 
 
-def validate_webhook(url: str) -> str:
-    """校验 webhook：必须 https + 域名在白名单里，且不是 IP 字面量 / 内网地址。"""
-    parsed = urlparse(url.strip())
+def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """判定是否为内网 / 回环 / 链路本地 / 云元数据 / 保留地址（防 SSRF）。"""
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def assert_safe_resolved_ips(host: str, *, port: int = 443) -> list[str]:
+    """解析域名并确保全部结果 IP 均为公网可达地址，防 DNS Rebinding / 内网探测。"""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "webhook 域名解析失败，已拒绝发送",
+            status_code=400,
+        ) from exc
+
+    resolved: list[str] = []
+    for _fam, _kind, _proto, _canon, sockaddr in infos:
+        raw_ip = str(sockaddr[0])
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        if _is_forbidden_ip(ip_obj):
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                "webhook 解析到内网或保留地址，已拦截（SSRF 防护）",
+                status_code=400,
+            )
+        if raw_ip not in resolved:
+            resolved.append(raw_ip)
+
+    if not resolved:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "webhook 域名未解析到有效公网地址",
+            status_code=400,
+        )
+    return resolved
+
+
+def validate_webhook(url: str, *, resolve_dns: bool = False) -> str:
+    """校验 webhook：必须 https + 官方白名单域名 + 禁非 443 端口/凭证 + 禁内网/元数据 IP。"""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
     if parsed.scheme != "https":
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
             "webhook 必须是 https:// 开头的地址",
             status_code=400,
         )
+    if parsed.username or parsed.password:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "webhook 不允许携带用户名或口令",
+            status_code=400,
+        )
+    if parsed.port not in (None, 443):
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "webhook 只允许使用标准 443 端口",
+            status_code=400,
+        )
     host = (parsed.hostname or "").lower()
     if not host:
         raise AppError(ErrorCode.VALIDATION_ERROR, "webhook 缺主机名", status_code=400)
-    if host not in WEBHOOK_HOST_ALLOWLIST:
-        raise AppError(
-            ErrorCode.VALIDATION_ERROR,
-            "webhook 域名不在允许列表里（目前只支持企业微信官方域名 qyapi.weixin.qq.com）",
-            status_code=400,
-        )
-    # 白名单是域名，理论上不会是 IP 字面量；这里再挡一层，防止白名单被改宽后漏出内网。
+    # 白名单外一律拦截；IP 字面量也再挡一层，防止白名单被改宽后漏出内网
     try:
         ipaddress.ip_address(host)
     except ValueError:
         pass
     else:
         raise AppError(ErrorCode.VALIDATION_ERROR, "webhook 不接受 IP 地址", status_code=400)
-    return url.strip()
+    if host not in WEBHOOK_HOST_ALLOWLIST:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "webhook 域名不在允许列表里（目前只支持企业微信官方域名 qyapi.weixin.qq.com）",
+            status_code=400,
+        )
+    if resolve_dns:
+        assert_safe_resolved_ips(host, port=443)
+    return cleaned
 
 
 async def list_channels(session: AsyncSession, user_id: int) -> list[NotificationChannel]:

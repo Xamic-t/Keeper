@@ -113,12 +113,15 @@ def _redacted() -> Outgoing:
 
 
 async def _send_wecom(webhook: str, message: Outgoing) -> bool:
+    from app.services.settings import validate_webhook
+
+    safe_url = validate_webhook(webhook, resolve_dns=True)
     payload: dict[str, Any] = {
         "msgtype": "markdown",
         "markdown": {"content": f"**{message.title}**\n{message.markdown}"},
     }
-    async with httpx.AsyncClient(timeout=WECOM_TIMEOUT) as client:
-        response = await client.post(webhook, json=payload)
+    async with httpx.AsyncClient(timeout=WECOM_TIMEOUT, follow_redirects=False) as client:
+        response = await client.post(safe_url, json=payload)
     if response.status_code != 200:
         return False
     body = response.json()
@@ -127,7 +130,7 @@ async def _send_wecom(webhook: str, message: Outgoing) -> bool:
 
 async def _send_pushplus(token: str, message: Outgoing) -> bool:
     payload = {"token": token, "title": message.title, "content": message.text, "template": "txt"}
-    async with httpx.AsyncClient(timeout=WECOM_TIMEOUT) as client:
+    async with httpx.AsyncClient(timeout=WECOM_TIMEOUT, follow_redirects=False) as client:
         response = await client.post("https://www.pushplus.plus/send", json=payload)
     if response.status_code != 200:
         return False
