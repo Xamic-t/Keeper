@@ -419,3 +419,46 @@ async def provision_quota_for_new_user(user_id: int, plan_tier: str) -> TenantQu
         row = await ensure_quota(session, user_id=user_id, plan_tier=plan_tier)
         await session.commit()
         return row
+
+
+async def update_user_quota(
+    target_user_id: int,
+    *,
+    plan_tier: str | None = None,
+    daily_extract_limit: int | None = None,
+    monthly_extract_limit: int | None = None,
+    daily_chat_limit: int | None = None,
+    monthly_chat_limit: int | None = None,
+    daily_asr_limit: int | None = None,
+    monthly_asr_limit: int | None = None,
+    monthly_asr_minutes_limit: int | None = None,
+) -> TenantQuota:
+    """在目标租户的 RLS 会话中更新配额配置（由 Owner 运营服务校验权限后调用）。"""
+    if plan_tier is not None and plan_tier not in PLAN_LIMITS:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "套餐档位不支持", status_code=400)
+
+    async with scoped_session(target_user_id) as scoped:
+        row = await ensure_quota(scoped, user_id=target_user_id, plan_tier=plan_tier)
+        if plan_tier is not None and plan_tier != row.plan_tier:
+            defaults = _tier_defaults(plan_tier)
+            row.plan_tier = plan_tier
+            for key, val in defaults.items():
+                setattr(row, key, val)
+
+        overrides = {
+            "daily_extract_limit": daily_extract_limit,
+            "monthly_extract_limit": monthly_extract_limit,
+            "daily_chat_limit": daily_chat_limit,
+            "monthly_chat_limit": monthly_chat_limit,
+            "daily_asr_limit": daily_asr_limit,
+            "monthly_asr_limit": monthly_asr_limit,
+            "monthly_asr_minutes_limit": monthly_asr_minutes_limit,
+        }
+        for key, val in overrides.items():
+            if val is not None:
+                setattr(row, key, int(val))
+
+        scoped.add(row)
+        await scoped.commit()
+        await scoped.refresh(row)
+        return row

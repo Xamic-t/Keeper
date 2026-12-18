@@ -9,10 +9,13 @@ import { useRouter } from 'vue-router'
 import { api } from '@/api/client'
 import type {
   AdminAuditLog,
+  AdminCommercialMetrics,
+  AdminCommercialUser,
   AdminOverview,
   AdminSystemHealth,
   AdminUserOut,
   AdminUserStats,
+  InviteCodeOut,
 } from '@/api/types'
 import {
   formatNumber,
@@ -42,11 +45,13 @@ const auth = useAuthStore()
 const toast = useToast()
 const confirm = useConfirm()
 
-type Tab = 'overview' | 'accounts' | 'behavior' | 'system' | 'audit'
+type Tab = 'overview' | 'commercial' | 'invites' | 'accounts' | 'behavior' | 'system' | 'audit'
 const tab = ref<Tab>('overview')
 
 const TAB_ITEMS: TabItem[] = [
   { key: 'overview', label: '概览' },
+  { key: 'commercial', label: '运营与成本', testId: 'admin-tab-commercial' },
+  { key: 'invites', label: '邀请码', testId: 'admin-tab-invites' },
   { key: 'accounts', label: '账号' },
   { key: 'behavior', label: '行为' },
   { key: 'system', label: '系统' },
@@ -58,6 +63,19 @@ const ROLE_OPTIONS = [
   { label: '管理员', value: 'owner' },
 ]
 
+const TIER_OPTIONS = [
+  { label: '体验版 (trial)', value: 'trial' },
+  { label: '标准版 (standard)', value: 'standard' },
+  { label: '专业版 (pro)', value: 'pro' },
+  { label: '无上限 (unlimited)', value: 'unlimited' },
+]
+
+const INVITE_TIER_OPTIONS = [
+  { label: '体验版 (trial)', value: 'trial' },
+  { label: '标准版 (standard)', value: 'standard' },
+  { label: '专业版 (pro)', value: 'pro' },
+]
+
 const AUDIT_ACTIONS: Record<string, string> = {
   create_user: '建号',
   disable_user: '停用',
@@ -66,10 +84,29 @@ const AUDIT_ACTIONS: Record<string, string> = {
   update_role: '改角色',
   update_user: '改资料',
   retry_failed_jobs: '重试失败任务',
+  create_invite: '生成邀请码',
+  revoke_invite: '作废邀请码',
+  update_quota: '调整配额',
 }
 
 const overview = ref<AdminOverview | null>(null)
 const systemHealth = ref<AdminSystemHealth | null>(null)
+const commercial = ref<AdminCommercialMetrics | null>(null)
+const commercialLoading = ref(false)
+const invites = ref<InviteCodeOut[]>([])
+const invitesLoading = ref(false)
+const creatingInvites = ref(false)
+const inviteForm = ref({ count: '1', plan_tier: 'standard', expires_in_days: '30', note: '' })
+const quotaTarget = ref<AdminCommercialUser | null>(null)
+const quotaForm = ref({
+  plan_tier: 'standard',
+  daily_extract_limit: '100',
+  monthly_extract_limit: '1500',
+  daily_chat_limit: '150',
+  monthly_chat_limit: '3000',
+  monthly_asr_minutes_limit: '120',
+})
+const savingQuota = ref(false)
 const retryingJobs = ref(false)
 const users = ref<AdminUserOut[]>([])
 const loading = ref(true)
@@ -169,9 +206,118 @@ async function loadAudits() {
   auditLoading.value = false
 }
 
+async function loadCommercial() {
+  commercialLoading.value = true
+  const data = await guard(
+    () => api.get<AdminCommercialMetrics>('/admin/commercial-metrics'),
+    '商业运营指标没取到',
+  )
+  if (data) commercial.value = data
+  commercialLoading.value = false
+}
+
+async function loadInvites() {
+  invitesLoading.value = true
+  const data = await guard(() => api.get<InviteCodeOut[]>('/admin/invites'), '邀请码列表没取到')
+  if (data) invites.value = data
+  invitesLoading.value = false
+}
+
+async function generateInvites() {
+  if (creatingInvites.value) return
+  const count = Math.min(20, Math.max(1, Number.parseInt(inviteForm.value.count, 10) || 1))
+  const days = Number.parseInt(inviteForm.value.expires_in_days, 10) || 30
+  creatingInvites.value = true
+  try {
+    const created = await api.post<InviteCodeOut[]>('/admin/invites', {
+      count,
+      plan_tier: inviteForm.value.plan_tier,
+      expires_in_days: days,
+      note: inviteForm.value.note.trim() || null,
+    })
+    toast.success(`已生成 ${created.length} 个一次性邀请码`)
+    inviteForm.value.note = ''
+    await loadInvites()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '生成邀请码失败')
+  } finally {
+    creatingInvites.value = false
+  }
+}
+
+async function revokeInvite(item: InviteCodeOut) {
+  const ok = await confirm({
+    title: `作废邀请码 ${item.code}`,
+    content: '作废后该码将无法再用于新账号注册。',
+    confirmText: '作废',
+    danger: true,
+  })
+  if (!ok) return
+  try {
+    await api.post(`/admin/invites/${item.id}/revoke`)
+    toast.success(`已作废 ${item.code}`)
+    await loadInvites()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '作废失败')
+  }
+}
+
+async function copyCode(code: string) {
+  try {
+    await navigator.clipboard.writeText(code)
+    toast.success(`已复制 ${code}`)
+  } catch {
+    toast.info(code)
+  }
+}
+
+function openQuotaEditor(u: AdminCommercialUser) {
+  quotaTarget.value = u
+  quotaForm.value = {
+    plan_tier: u.plan_tier,
+    daily_extract_limit: String(u.daily_extract_limit),
+    monthly_extract_limit: String(u.monthly_extract_limit),
+    daily_chat_limit: String(u.daily_chat_limit),
+    monthly_chat_limit: String(u.monthly_chat_limit),
+    monthly_asr_minutes_limit: String(u.monthly_asr_minutes_limit),
+  }
+}
+
+async function saveQuota() {
+  const target = quotaTarget.value
+  if (!target || savingQuota.value) return
+  savingQuota.value = true
+  try {
+    await api.patch(`/admin/users/${target.id}/quota`, {
+      plan_tier: quotaForm.value.plan_tier,
+      daily_extract_limit: Number.parseInt(quotaForm.value.daily_extract_limit, 10) || 0,
+      monthly_extract_limit: Number.parseInt(quotaForm.value.monthly_extract_limit, 10) || 0,
+      daily_chat_limit: Number.parseInt(quotaForm.value.daily_chat_limit, 10) || 0,
+      monthly_chat_limit: Number.parseInt(quotaForm.value.monthly_chat_limit, 10) || 0,
+      monthly_asr_minutes_limit: Number.parseInt(quotaForm.value.monthly_asr_minutes_limit, 10) || 0,
+    })
+    toast.success(`已更新 ${target.username} 的配额`)
+    quotaTarget.value = null
+    await loadCommercial()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '更新配额失败')
+  } finally {
+    savingQuota.value = false
+  }
+}
+
+const INVITE_STATUS_LABELS: Record<string, string> = {
+  active: '可用',
+  used: '已核销',
+  expired: '已过期',
+  revoked: '已作废',
+}
+
 function onTabChange(next: string) {
   tab.value = next as Tab
   if (tab.value === 'audit' && !audits.value.length) void loadAudits()
+  if (tab.value === 'commercial' && !commercial.value) void loadCommercial()
+  if (tab.value === 'invites' && !invites.value.length) void loadInvites()
 }
 
 async function createUser() {
@@ -587,6 +733,225 @@ onMounted(loadAll)
           </div>
         </section>
 
+        <!-- 运营与成本 -->
+        <section
+          v-else-if="tab === 'commercial'"
+          class="space-y-8"
+          data-testid="admin-commercial-panel"
+        >
+          <div v-if="commercialLoading" class="flex items-center gap-2 py-8 text-[13.5px] text-ink-3">
+            <KSpinner size="sm" />
+            <span>正在聚合商业运营与成本数据…</span>
+          </div>
+          <template v-else-if="commercial">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <p class="text-[13px] text-ink-3">
+                全部为脱敏聚合计数与预估 API 成本（近 30 日），不含任何客户原文隐私。
+              </p>
+              <div class="flex items-center gap-2">
+                <KButton variant="line" size="sm" @click="loadCommercial">刷新</KButton>
+                <a
+                  href="/api/admin/commercial-metrics/export"
+                  download="keeper-commercial-metrics.csv"
+                  data-testid="admin-export-csv"
+                  class="inline-flex h-8 items-center rounded-[8px] border border-line px-3 text-[13px] font-medium text-ink transition-colors hover:bg-bg-2"
+                >
+                  导出脱敏 CSV
+                </a>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-4 border-t border-b border-line py-5 sm:grid-cols-4">
+              <div>
+                <div class="text-[12px] text-ink-3">7d / 30d 活跃租户</div>
+                <div class="num mt-1 font-serif text-[26px] font-bold text-ink">
+                  {{ commercial.totals.active_users_7d }} / {{ commercial.totals.active_users_30d }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[12px] text-ink-3">30d 预估总 API 成本</div>
+                <div class="num mt-1 font-serif text-[26px] font-bold text-ink">
+                  ¥{{ commercial.totals.total_estimated_cost_cny.toFixed(2) }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[12px] text-ink-3">平均抽取采纳率</div>
+                <div class="num mt-1 font-serif text-[26px] font-bold text-ink">
+                  {{
+                    commercial.totals.avg_acceptance_rate_pct !== null
+                      ? `${commercial.totals.avg_acceptance_rate_pct.toFixed(1)}%`
+                      : '—'
+                  }}
+                </div>
+              </div>
+              <div>
+                <div class="text-[12px] text-ink-3">邀请码（可用 / 已核销）</div>
+                <div class="num mt-1 font-serif text-[26px] font-bold text-ink">
+                  {{ commercial.totals.active_invites }} / {{ commercial.totals.used_invites }}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <SectionHeader title="运行时与模型健康（近 30 日）" />
+              <dl class="mt-2 divide-y divide-line border-b border-line text-[13.5px]">
+                <div class="flex justify-between py-2.5">
+                  <dt class="text-ink-3">Harness 命中 vs 原生降级</dt>
+                  <dd class="num text-ink">
+                    {{ commercial.runtime.harness_ratio_pct.toFixed(1) }}%（Harness
+                    {{ commercial.runtime.harness_runs }} · 原生 {{ commercial.runtime.native_runs }} · 降级
+                    {{ commercial.runtime.degraded_runs }}）
+                  </dd>
+                </div>
+                <div class="flex justify-between py-2.5">
+                  <dt class="text-ink-3">模型主备切换率 / 抽取失败率</dt>
+                  <dd class="num text-ink">
+                    备模型 {{ commercial.runtime.fallback_rate_pct.toFixed(1) }}%（{{ commercial.runtime.extraction_fallback }}/{{ commercial.runtime.extraction_total }}）·
+                    失败 {{ commercial.runtime.failure_rate_pct.toFixed(1) }}%
+                  </dd>
+                </div>
+                <div class="flex justify-between py-2.5">
+                  <dt class="text-ink-3">Scheduler 每日巡检状态</dt>
+                  <dd class="num text-ink">
+                    {{ commercial.runtime.scheduler_status }} · 最近温度快照
+                    {{ commercial.runtime.last_temperature_snapshot_day ?? '尚无' }}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div>
+              <SectionHeader title="租户用量与成本明细" :count="commercial.users.length" />
+              <div class="mt-3 overflow-x-auto">
+                <table class="w-full min-w-[780px] border-collapse text-[13.5px]">
+                  <thead>
+                    <tr class="border-b border-line text-left text-[12px] font-semibold tracking-[0.04em] text-ink-3">
+                      <th class="py-2.5 pr-3">账号</th>
+                      <th class="py-2.5 px-2">套餐</th>
+                      <th class="py-2.5 px-2">活跃 (7d/30d)</th>
+                      <th class="py-2.5 px-2">30d 抽/聊/语音分</th>
+                      <th class="py-2.5 px-2">采纳率</th>
+                      <th class="py-2.5 px-2">30d 估算成本</th>
+                      <th class="py-2.5 pl-2 text-right">配额</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-line">
+                    <tr v-for="u in commercial.users" :key="u.id" class="hover:bg-line/40">
+                      <td class="py-3 pr-3 font-medium text-ink">
+                        {{ u.username }}
+                        <span v-if="u.display_name" class="ml-1 text-[12px] text-ink-3">
+                          ({{ u.display_name }})
+                        </span>
+                      </td>
+                      <td class="py-3 px-2">
+                        <KBadge>{{ u.plan_tier }}</KBadge>
+                      </td>
+                      <td class="py-3 px-2 text-ink-2">
+                        {{ u.active_7d ? '7d活跃' : u.active_30d ? '30d活跃' : '沉睡' }}
+                      </td>
+                      <td class="num py-3 px-2 text-ink">
+                        {{ u.extract_30d }} / {{ u.chat_30d }} / {{ u.asr_minutes_30d }}m
+                      </td>
+                      <td class="num py-3 px-2 text-ink-2">
+                        {{ u.acceptance_rate_pct !== null ? `${u.acceptance_rate_pct.toFixed(1)}%` : '—' }}
+                      </td>
+                      <td class="num py-3 px-2 font-medium text-ink">
+                        ¥{{ u.estimated_cost_cny.toFixed(2) }}
+                      </td>
+                      <td class="py-3 pl-2 text-right">
+                        <KButton variant="line" size="sm" @click="openQuotaEditor(u)">
+                          调配额
+                        </KButton>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <!-- 邀请码 -->
+        <section
+          v-else-if="tab === 'invites'"
+          class="space-y-6"
+          data-testid="admin-invites-panel"
+        >
+          <div class="rounded-[12px] border border-line bg-surface p-4">
+            <SectionHeader title="批量生成一次性邀请码" />
+            <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <KSelect
+                v-model="inviteForm.plan_tier"
+                label="套餐档位"
+                :options="INVITE_TIER_OPTIONS"
+                @update:model-value="(v) => { if (typeof v === 'string') inviteForm.plan_tier = v }"
+              />
+              <KInput v-model="inviteForm.count" label="数量（1-20）" type="number" />
+              <KInput v-model="inviteForm.expires_in_days" label="有效天数" type="number" />
+              <KInput v-model="inviteForm.note" label="发放备注（选填）" placeholder="如：小红书首批" />
+            </div>
+            <div class="mt-3 flex justify-end">
+              <KButton
+                variant="primary"
+                size="sm"
+                :loading="creatingInvites"
+                data-testid="admin-create-invite-btn"
+                @click="generateInvites"
+              >
+                生成邀请码
+              </KButton>
+            </div>
+          </div>
+
+          <div v-if="invitesLoading" class="flex items-center gap-2 py-8 text-[13.5px] text-ink-3">
+            <KSpinner size="sm" />
+            <span>正在读取邀请码…</span>
+          </div>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full min-w-[700px] border-collapse text-[13.5px]">
+              <thead>
+                <tr class="border-b border-line text-left text-[12px] font-semibold tracking-[0.04em] text-ink-3">
+                  <th class="py-2.5 pr-3">邀请码</th>
+                  <th class="py-2.5 px-2">套餐</th>
+                  <th class="py-2.5 px-2">状态</th>
+                  <th class="py-2.5 px-2">备注</th>
+                  <th class="py-2.5 px-2">核销账号</th>
+                  <th class="py-2.5 pl-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-line">
+                <tr v-for="inv in invites" :key="inv.id" class="hover:bg-line/40">
+                  <td class="py-3 pr-3 font-mono text-[13px] font-semibold text-ink">
+                    {{ inv.code }}
+                  </td>
+                  <td class="py-3 px-2"><KBadge>{{ inv.plan_tier }}</KBadge></td>
+                  <td class="py-3 px-2">
+                    <KBadge :tone="inv.status === 'active' ? 'moss' : inv.status === 'revoked' ? 'seal' : 'mute'">
+                      {{ INVITE_STATUS_LABELS[inv.status] ?? inv.status }}
+                    </KBadge>
+                  </td>
+                  <td class="py-3 px-2 text-ink-2">{{ inv.note || '—' }}</td>
+                  <td class="py-3 px-2 text-ink-2">{{ inv.used_by_username || '—' }}</td>
+                  <td class="py-3 pl-2 text-right">
+                    <div class="inline-flex items-center gap-1.5">
+                      <KButton variant="text" size="sm" @click="copyCode(inv.code)">复制</KButton>
+                      <KButton
+                        v-if="inv.status === 'active'"
+                        variant="text"
+                        size="sm"
+                        class="!text-seal"
+                        @click="revokeInvite(inv)"
+                      >
+                        作废
+                      </KButton>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <!-- 审计 -->
         <section v-else-if="tab === 'audit'" class="space-y-4">
           <p class="text-[13px] text-ink-3">
@@ -673,6 +1038,35 @@ onMounted(loadAll)
         <KButton variant="line" class="flex-1" @click="createOpen = false">取消</KButton>
         <KButton variant="primary" class="flex-1" :loading="creating" @click="createUser">
           创建
+        </KButton>
+      </template>
+    </KSheet>
+
+    <!-- 调整配额抽屉 -->
+    <KSheet
+      :open="Boolean(quotaTarget)"
+      :title="`调整 AI 配额 · ${quotaTarget?.username ?? ''}`"
+      @update:open="(v) => { if (!v) quotaTarget = null }"
+    >
+      <div class="space-y-3.5">
+        <KSelect
+          v-model="quotaForm.plan_tier"
+          label="套餐档位"
+          :options="TIER_OPTIONS"
+          @update:model-value="(v) => { if (typeof v === 'string') quotaForm.plan_tier = v }"
+        />
+        <div class="grid grid-cols-2 gap-3">
+          <KInput v-model="quotaForm.daily_extract_limit" label="每日抽取上限" type="number" />
+          <KInput v-model="quotaForm.monthly_extract_limit" label="每月抽取上限" type="number" />
+          <KInput v-model="quotaForm.daily_chat_limit" label="每日对话上限" type="number" />
+          <KInput v-model="quotaForm.monthly_chat_limit" label="每月对话上限" type="number" />
+        </div>
+        <KInput v-model="quotaForm.monthly_asr_minutes_limit" label="每月语音时长上限（分钟）" type="number" />
+      </div>
+      <template #footer>
+        <KButton variant="line" class="flex-1" @click="quotaTarget = null">取消</KButton>
+        <KButton variant="primary" class="flex-1" :loading="savingQuota" @click="saveQuota">
+          保存配额
         </KButton>
       </template>
     </KSheet>

@@ -317,6 +317,68 @@ export interface AdminSystemHealth {
   generated_at: string
 }
 
+export interface AdminCommercialUser {
+  id: number
+  username: string
+  display_name: string | null
+  role: string
+  is_active: boolean
+  plan_tier: string
+  daily_extract_limit: number
+  monthly_extract_limit: number
+  daily_chat_limit: number
+  monthly_chat_limit: number
+  daily_asr_limit: number
+  monthly_asr_limit: number
+  monthly_asr_minutes_limit: number
+  active_7d: boolean
+  active_30d: boolean
+  active_days_30d: number
+  extract_30d: number
+  chat_30d: number
+  asr_30d: number
+  asr_minutes_30d: number
+  extraction_confirmed: number
+  extraction_edited: number
+  extraction_rejected: number
+  acceptance_rate_pct: number | null
+  estimated_cost_cny: number
+}
+
+export interface AdminCommercialMetrics {
+  totals: {
+    total_users: number
+    active_users_7d: number
+    active_users_30d: number
+    total_extract_30d: number
+    total_chat_30d: number
+    total_asr_minutes_30d: number
+    total_estimated_cost_cny: number
+    avg_acceptance_rate_pct: number | null
+    active_invites: number
+    used_invites: number
+  }
+  runtime: {
+    harness_runs: number
+    native_runs: number
+    degraded_runs: number
+    failed_runs: number
+    harness_ratio_pct: number
+    extraction_total: number
+    extraction_fallback: number
+    extraction_failed: number
+    fallback_rate_pct: number
+    failure_rate_pct: number
+    scheduler_status: string
+    last_temperature_snapshot_day: string | null
+    last_reminder_sent_at: string | null
+    jobs_pending: number
+    jobs_failed: number
+  }
+  users: AdminCommercialUser[]
+  generated_at: string
+}
+
 export interface AdminUserOut {
   id: number
   username: string
