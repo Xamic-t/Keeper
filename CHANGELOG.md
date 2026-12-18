@@ -5,6 +5,34 @@
 
 ---
 
+## [v1.4.0] - 2026-12-19
+
+### Performance & Architecture（Week 1 · 商业化性能与架构打磨，0 新增功能）
+- **批量确认 2,000× 提速与后台并发护栏**：
+  - 重构 `services/confirm.py::batch_confirm` 为单事务批量更新 + 批量派生标签 + 按去重 `person_id` 触发综述/偏好刷新 + `rag.schedule_index_facts_batch` 后台每批 20 条调用 Embedding；200 条批量确认实测从 **~110,000 ms 降至 53.4 ms**；
+  - 新建 `app/core/http.py` 全局复用 `httpx.AsyncClient`（keep-alive + HTTP/2 自动探测 + 429/5xx 抖动退避），接入 `vision`/`embedding`/`rerank` 并在 FastAPI `lifespan` 优雅关闭；
+  - 升级 `app/db.py` 连接池（`pool_size=10, max_overflow=10, pool_recycle=1800, pool_timeout=15`）并引入 `asyncio.Semaphore(4)` 后台抽取/刷新并发护栏。
+- **高频只读 SQL 瘦身与 Prompt 治理**：
+  - 合并 `temperature._is_stale()`（3→1 SQL）、`temperature._amounts()`（2 扫表→1 SQL 聚合）、`today._pending_block()`（4 COUNT→1 SQL）、`person.get_person_detail()`（9→4 SQL）及 `list_persons()` 首页免 `COUNT(*)`；
+  - 将 Harness 主任务头 `_TASK_HEAD` 抽出至 `backend/prompts/v1_harness_task.md`（纳入 `PROMPT_VERSION="v1"`、写入 `keeper_temperature` 核查 SOP 并在设置页透出）；
+  - 为 `profile.rebuild_tags` / `reminder.to_todo` / `facts.create_manual_fact` 强制关键字参数护栏；`assistantDisplay.ts` `create_todo` 直达 `/today`。
+- **前端架构瘦身、SWR 瞬开缓存与档案级交互手感**：
+  - 拆解 ~2128 行 `PersonDetailView.vue` 为 4 个高内聚子组件（`PersonTemperatureCard`、`PersonRecommendSection`、懒载 `PersonEditSheet`/`PersonLedgerSheet`）与动态导出模块；`AppShell` 懒载 `IngestPanel`/`SearchSheet`，`vite.config.ts` 拆出 vendor 包（`index.js` `278.97 kB → 33.15 kB`，`PersonDetailView` `76.22 kB → 43.20 kB`）；
+  - 新增 `today`/`persons`/`products` Pinia SWR 内存缓存（切页 38–48ms 瞬开零白屏，登出/401 自动清空）；
+  - 升级纸/夜档案美学骨架屏 `KSkeleton`（5 变体）、待办勾选/标签置顶删/软建议忽略 0ms 乐观更新（失败自动回滚）及克制微动效（全量尊重 `prefers-reduced-motion`）。
+- **QA-001 ~ QA-008 全量闭环与运维加固**：
+  - 闭环全部 8 项真机审计缺陷（四类 pending 统一口径、移动端隐藏列表不挂载与局部静默刷新、重复传图状态、并行加载、全量 `≥44px` 移动端触控热区、逾期印章红、搜索防抖）；
+  - 新增 10 并发压测脚本 `backend/scripts/load_test.py`；修复生产 Docker 镜像 `uv run --no-sync` 离线启动隐患并显式锁定 `--workers 1`。
+
+### Verification（验证基线）
+- Alembic `0030 (head)` · `ruff` 0 错 · `check_api_docs.py` **122/122** 无漂移
+- 后端 `pytest` **754 passed** · RAG 离线评测 `Recall@1=88.9% / Recall@3=100% / MRR=94.4% / 禁忌误推 0%`
+- 前端 `vue-tsc` 0 错 / `vitest` **87 passed** / `vite build` 通过 · `desktop-sync` **8 passed** + ruff 0 错
+- 10 并发压测 260 请求 **100% 成功**（`100 RPS` / P50 `60ms` / P95 `265ms` / 200 条批量确认 `53.4ms`）
+- Docker `app` 镜像真机构建与离线校验通过 · `backup.sh` + `verify_backup.sh` 恢复演练通过 · Playwright E2E **16/16** 通过并 `--purge` 清场
+
+---
+
 ## [v1.3.0] - 2026-12-17
 
 ### Added（生产级可靠性与运维治理）
