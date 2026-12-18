@@ -11,7 +11,7 @@
 |---|---|---|---|
 | 抽取 | `v7_extract.md` | `services/extract.py::PROMPT_VERSION` | 截图 / 一句话 → 脱水抽取 + 多图同批上下文串联 + 报价与个人偏好分离 + 短词 `tag_hint` + 禁止企业产出 `attitude`（`v6_extract.md` / `v5_extract.md` 保留回滚） |
 | 助理（内置 / 降级） | `v3_assistant.md` | `services/conversation.py::PROMPT_VERSION` | 内置对话一轮：回话 + 4 种写动作 + 注入过四道闸门的自有推品依据（`v2_assistant.md` 保留回滚） |
-| 助理（Harness 任务头） | 代码常量 `_TASK_HEAD` | `services/assistant_stream.py` | 文字回答的主路径：交给侧车前的任务说明（含方案类回答规范） |
+| 助理（Harness 任务头） | `v1_harness_task.md` | `services/assistant_stream.py::PROMPT_VERSION` | 文字回答的主路径：交给侧车前的任务说明（含推品核查 SOP、关系温度 `keeper_temperature` 打扰时机核查 SOP 与方案类回答规范） |
 | 提醒 | `v3_reminder.md` | `services/reminder.py::PROMPT_VERSION` | 双轨建议文案 + 核心圈高匹配自有产品软建议切入点（区块 A 偏好/推品 vs 区块 B 行为/禁忌；`v2_reminder.md` 保留回滚，Batch M4） |
 | 综述 | `v2_summary.md` | `services/profile.py::PROMPT_VERSION` | 人物综述重写（纳入人工标签、启用自定义字段、累计往来与近期事件；`v1_summary.md` 保留回滚） |
 | 偏好推断 | `v2_infer_preference.md` | `services/preference_inference.py::PROMPT_VERSION` | 「以人找货」自有产品优先 + 公共礼赠回落软建议精排（仅落 `inferred_preferences`；`v1_infer_preference.md` 保留回滚，Batch M4） |
@@ -45,8 +45,7 @@
 - **输出**：JSON `{reply, actions[]}`；`reply` 直接给用户看（前端按 Markdown 渲染）
 - **版本史**：v1 → **v2** 新增「方案类回答规范」（结论 → 2–3 方案 + 好处/代价 → 为什么推荐 → 下一步）
 - **改动注意**：
-  - **只改这个文件不够**：文字回答的主路径是 Harness，`services/assistant_stream.py::_TASK_HEAD`
-    必须同步同一套口径，否则用户仍然只看到一句结论（2026-12-09 实测）
+  - **只改这个文件不够**：文字回答的主路径是 Harness，需同步核对 `prompts/v1_harness_task.md`（`services/assistant_stream.py::PROMPT_VERSION`），否则用户仍然只看到旧口径（2026-12-09 实测）
   - 动作白名单与「一轮最多 3 个」由代码兜底，prompt 只负责让模型别乱提
 
 ### 提醒 `v3_reminder.md` / 综述 `v1_summary.md` / 偏好推断 `v2_infer_preference.md`

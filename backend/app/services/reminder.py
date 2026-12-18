@@ -504,7 +504,7 @@ async def run_daily(session: AsyncSession, today: date | None = None) -> ScanRes
     return result
 
 
-async def to_todo(session: AsyncSession, reminder_id: int, user_id: int) -> Todo:
+async def to_todo(session: AsyncSession, *, reminder_id: int, user_id: int) -> Todo:
     """提醒转待办。重复转返回 409。
 
     允许 pending：没发出去不代表这件事不用做。用户恰恰是在

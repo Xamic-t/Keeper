@@ -16,6 +16,7 @@ from app.config import settings as app_settings
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.models.notification import NotificationChannel
+from app.services import assistant_stream as assistant_stream_service
 from app.services import conversation as conversation_service
 from app.services import extract as extract_service
 from app.services import preference_inference as preference_service
@@ -31,6 +32,7 @@ class PromptVersionsOut(BaseModel):
 
     extract: str
     assistant: str
+    harness_task: str
     reminder: str
     summary: str
     infer_preference: str
@@ -89,6 +91,7 @@ def _settings_out(
         prompt_versions=PromptVersionsOut(
             extract=extract_service.PROMPT_VERSION,
             assistant=conversation_service.PROMPT_VERSION,
+            harness_task=assistant_stream_service.PROMPT_VERSION,
             reminder=reminder_service.PROMPT_VERSION,
             summary=profile_service.PROMPT_VERSION,
             infer_preference=preference_service.PROMPT_VERSION,

@@ -30,35 +30,34 @@
 
 import logging
 from collections.abc import AsyncIterator
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
+from app.core.errors import AppError, ErrorCode
 from app.services import agent_runs, chat_intent, harness, turn_budget
 from app.services import conversation as conversation_service
 
 logger = logging.getLogger(__name__)
 
-_TASK_HEAD = (
-    "你是 Keeper 的私人助理。用中文说话，平时简短（≤3 句）。"
-    "需要数据时调用 keeper_* 工具，不要凭空回答；查不到就说没记着。"
-    # Batch M4（docs/67 §5.5 触点三）：选礼/推品固定核查 SOP
-    "当用户问「适合推什么 / 给某人送什么 / 店里哪款适合 TA」时，必须严格按顺序核查："
-    "① 先调 keeper_person 查预算与圈层；② 调 keeper_facts 查全量禁忌与已确认偏好；"
-    "③ 调 keeper_ledger 查近一年往来避免重复；④ 调 keeper_recommendations"
-    "（带当下场景 q 或 realtime=true 走统一 RAG 实时推品）或 "
-    "keeper_search(include_products=true, person_id=...)，"
-    "绝不推荐触碰禁忌或已下架商品，每条推荐必须附真实档案依据与商品出处，语气像私人备忘而非硬广。"
-    # 口径与 prompts/v2_assistant.md 的「方案类回答规范」一致（docs/50 A3）：
-    # 侧车这条才是文字回答的主路径，只改 prompt 文件的话用户仍然看到一句结论。
-    "用户问「怎么办 / 给个建议 / 出个方案 / 该不该」时不要只给一句结论："
-    "先给结论，再给 2–3 个方案并各写好处与代价，说明为什么推荐它，"
-    "最后给一个能立刻做的下一步（能建成待办就直接建）。"
-    "回答正文可以用 Markdown（加粗、有序列表、表格），不要用 # 大标题。"
-)
+PROMPT_VERSION = "v1"
+PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
+
+
+@lru_cache(maxsize=4)
+def _load_task_head(version: str = PROMPT_VERSION) -> str:
+    """从版本化 prompt 文件加载 Harness 任务头（严禁原地改 prompt，改口径升 vN）。"""
+    template_path = PROMPTS_DIR / f"{version}_harness_task.md"
+    try:
+        return template_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.error("harness task prompt missing version=%s", version)
+        raise AppError(ErrorCode.INTERNAL_ERROR, "助理编排模板缺失", status_code=500) from exc
 
 
 def build_task(text: str, dialogue: str, *, intent_hint: str | None = None) -> str:
     """拼成给侧车的任务：最近几轮 + 显式意图提示 + 本轮，并交代"用工具查、不要编"。"""
-    parts = [_TASK_HEAD]
+    parts = [_load_task_head(PROMPT_VERSION)]
     if intent_hint:
         parts.append(f"意图路由提示：{intent_hint}")
     if dialogue:

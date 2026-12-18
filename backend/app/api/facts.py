@@ -156,8 +156,8 @@ async def create_fact(
     """
     fact = await facts_service.create_manual_fact(
         session,
-        user.id,
-        person_id,
+        user_id=user.id,
+        person_id=person_id,
         content=payload.content,
         category=payload.category,
         layer=payload.layer,

@@ -236,7 +236,9 @@ async def confirm_fact(
 
     await session.flush()
     if replaced_fact_id is not None:
-        tags_derived = await profile_service.rebuild_tags(session, fact.person_id, user_id)
+        tags_derived = await profile_service.rebuild_tags(
+            session, person_id=fact.person_id, user_id=user_id
+        )
     else:
         tags_derived = await derive_tags(session, fact, user_id)
 
@@ -346,8 +348,10 @@ async def reassign_fact(
 
     # D-32 A：改了归属就必须重算两个人的标签——原主人那边会留下过期标签。
     if person_id is not None and person_id != original_person_id:
-        await profile_service.rebuild_tags(session, person_id, user_id)
-        await profile_service.rebuild_tags(session, original_person_id, user_id)
+        await profile_service.rebuild_tags(session, person_id=person_id, user_id=user_id)
+        await profile_service.rebuild_tags(
+            session, person_id=original_person_id, user_id=user_id
+        )
 
     if fact.source_type in ("screenshot", "text") and fact.source_id is not None:
         await record_extraction_feedback(

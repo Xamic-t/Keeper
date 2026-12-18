@@ -409,8 +409,8 @@ async def test_all_three_ingestion_paths_write_chunks(single_user: Account) -> N
         # 1) 手填事实直接 confirmed，必须自动写切片
         await fact_service.create_manual_fact(
             session,
-            single_user.id,
-            person_id,
+            user_id=single_user.id,
+            person_id=person_id,
             content="陈姐忌口海鲜",
             category="taboo",
         )

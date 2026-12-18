@@ -222,7 +222,11 @@ async def list_persons(
         rows_stmt.order_by(Person.updated_at.desc(), Person.id.desc()).offset(offset).limit(limit)
     )
     rows = (await session.execute(rows_stmt)).all()
-    total = (await session.execute(count_stmt)).scalar_one()
+    # 首页且未满页时总数即为当前行数，省去一次冗余 COUNT(*) 查询
+    if offset == 0 and len(rows) < limit:
+        total = len(rows)
+    else:
+        total = (await session.execute(count_stmt)).scalar_one()
 
     tag_map = await _tags_of(session, [person.id for person, _ in rows if person.id is not None])
     items = [
@@ -261,32 +265,82 @@ async def resolve_by_name(session: AsyncSession, name: str) -> int | None:
 
 
 async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDetailData:
-    """一次拿齐档案页数据：身份 + 关系 + 标签 + 四类计数。"""
-    person = await session.get(Person, person_id)
+    """一次拿齐档案页数据：身份 + 关系 + 标签 + 四类计数（合并冗余查询，9 SQL → 4 SQL）。"""
+    row = (
+        await session.execute(
+            select(Person, Relationship)
+            .outerjoin(Relationship, Relationship.person_id == Person.id)
+            .where(Person.id == person_id)
+        )
+    ).first()
     # D-11：不存在、越权、**还没确认**三种情况统一 404——
     # 待确认的人只在确认队列里出现，档案页 / 助理都不该看到它。
-    if person is None or person.status != "confirmed":
+    if row is None or row[0].status != "confirmed":
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
-    relationship = await _relationship_of(session, person_id)
-    tag_map = await _tags_of(session, [person_id])
+    person, relationship = row
+    if relationship is None:
+        logger.error("relationship missing person_id=%s", person_id)
+        raise AppError(
+            ErrorCode.INTERNAL_ERROR,
+            "档案数据不一致，请联系管理员",
+            status_code=500,
+        )
 
-    counts: dict[str, int] = {}
-    for name, model in (
-        ("facts", Fact),
-        ("ledger", Ledger),
-        ("events", Event),
-        ("todos", Todo),
-    ):
-        stmt = select(func.count()).select_from(model).where(model.person_id == person_id)
-        counts[name] = (await session.execute(stmt)).scalar_one()
+    person_tags = await person_tag_service.list_tags(session, person_id)
+    now = datetime.now(UTC)
+    derived_values = list(
+        (
+            await session.execute(
+                select(Tag.value)
+                .where(
+                    Tag.person_id == person_id,
+                    Tag.key == "preference",
+                    or_(Tag.expires_at.is_(None), Tag.expires_at > now),
+                )
+                .order_by(Tag.created_at.desc())
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    tags = [tag.label for tag in person_tags] + derived_values
+
+    facts_cnt, ledger_cnt, events_cnt, todos_cnt = (
+        await session.execute(
+            select(
+                select(func.count())
+                .select_from(Fact)
+                .where(Fact.person_id == person_id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Ledger)
+                .where(Ledger.person_id == person_id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Event)
+                .where(Event.person_id == person_id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Todo)
+                .where(Todo.person_id == person_id)
+                .scalar_subquery(),
+            )
+        )
+    ).one()
 
     return PersonDetailData(
         person=person,
         relationship=relationship,
-        tags=tag_map.get(person_id, []),
-        counts=counts,
-        person_tags=await person_tag_service.list_tags(session, person_id),
+        tags=tags,
+        counts={
+            "facts": int(facts_cnt),
+            "ledger": int(ledger_cnt),
+            "events": int(events_cnt),
+            "todos": int(todos_cnt),
+        },
+        person_tags=person_tags,
     )
 
 

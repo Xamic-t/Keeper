@@ -345,7 +345,7 @@ async def refresh_weights(session: AsyncSession) -> int:
     return updated
 
 
-async def rebuild_tags(session: AsyncSession, person_id: int, user_id: int) -> int:
+async def rebuild_tags(session: AsyncSession, *, person_id: int, user_id: int) -> int:
     """按 person_id 从**已确认**事实重算这个人的派生标签（`docs/29` D-32 A）。
 
     **为什么要先删再派生**：`tags` 是派生表。改归属 / 合并人之后，

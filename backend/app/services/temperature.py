@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -199,18 +199,26 @@ async def _aggregate_sessions(
     return sessions
 
 
-async def _amount(
-    session: AsyncSession, person_id: int, since: date | None, until: date | None = None
-) -> float:
-    stmt = select(Ledger.amount).where(
-        Ledger.person_id == person_id,
-        Ledger.status == "confirmed",
-    )
-    if since is not None:
-        stmt = stmt.where(Ledger.occurred_at >= since)
-    if until is not None:
-        stmt = stmt.where(Ledger.occurred_at <= until)
-    return float(sum((await session.execute(stmt)).scalars().all() or [0]))
+async def _amounts(
+    session: AsyncSession, person_id: int, recent_since: date, until: date
+) -> tuple[float, float]:
+    """一次 SQL 聚合同时算出历史总金额与近窗口金额，避免把所有往来行拉回内存。"""
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(Ledger.amount), 0),
+                func.coalesce(
+                    func.sum(case((Ledger.occurred_at >= recent_since, Ledger.amount), else_=0)),
+                    0,
+                ),
+            ).where(
+                Ledger.person_id == person_id,
+                Ledger.status == "confirmed",
+                Ledger.occurred_at <= until,
+            )
+        )
+    ).one()
+    return float(row[0] or 0), float(row[1] or 0)
 
 
 async def _has_scenario(session: AsyncSession, person_id: int, today: date) -> bool:
@@ -308,8 +316,7 @@ async def compute(
     median_turns = float(statistics.median(item.turns for item in sessions))
     proactive_ratio = sum(1 for item in sessions if item.initiated_by_other) / count
 
-    total_amount = await _amount(session, person_id, None, reference)
-    recent_amount = await _amount(
+    total_amount, recent_amount = await _amounts(
         session, person_id, reference - timedelta(days=VALUE_WINDOW_DAYS), reference
     )
     monthly_amount = total_amount / history_months
@@ -544,56 +551,51 @@ async def history(
 async def _is_stale(
     session: AsyncSession, person_id: int, computed_at: datetime | None
 ) -> bool:
-    """C-05：当天快照生成后若新入了材料、确认了场景事实或新增了往来，则视为过期需重算。"""
+    """C-05：单次 SQL 合并查 RawInput / Fact / Ledger 最新时间，判断当天快照是否过期。"""
     if computed_at is None:
         return True
     ref_ts = _to_utc(computed_at)
-    latest_input = (
+    latest_input, latest_fact, latest_ledger = (
         await session.execute(
-            select(func.max(RawInput.created_at)).where(
-                RawInput.person_id == person_id, RawInput.status == "done"
+            select(
+                select(func.max(RawInput.created_at))
+                .where(RawInput.person_id == person_id, RawInput.status == "done")
+                .scalar_subquery(),
+                select(func.max(Fact.last_confirmed_at))
+                .where(
+                    Fact.person_id == person_id,
+                    Fact.status == "confirmed",
+                    Fact.category == "situation",
+                )
+                .scalar_subquery(),
+                select(func.max(Ledger.created_at))
+                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+                .scalar_subquery(),
             )
         )
-    ).scalar_one_or_none()
-    if latest_input is not None and _to_utc(latest_input) > ref_ts:
-        return True
-
-    latest_fact = (
-        await session.execute(
-            select(func.max(Fact.last_confirmed_at)).where(
-                Fact.person_id == person_id,
-                Fact.status == "confirmed",
-                Fact.category == "situation",
-            )
-        )
-    ).scalar_one_or_none()
-    if latest_fact is not None and _to_utc(latest_fact) > ref_ts:
-        return True
-
-    latest_ledger = (
-        await session.execute(
-            select(func.max(Ledger.created_at)).where(
-                Ledger.person_id == person_id, Ledger.status == "confirmed"
-            )
-        )
-    ).scalar_one_or_none()
-    return latest_ledger is not None and _to_utc(latest_ledger) > ref_ts
+    ).one()
+    return any(
+        ts is not None and _to_utc(ts) > ref_ts
+        for ts in (latest_input, latest_fact, latest_ledger)
+    )
 
 
 async def read(session: AsyncSession, person_id: int, today: date | None = None) -> dict[str, Any]:
     """给接口用：今天有新鲜快照就读快照，缺失或过期（C-05）就现算一条并落库。"""
     reference = today or local_today()
-    person = await session.get(Person, person_id)
-    if person is None or person.status != "confirmed":
+    person_row = (
+        await session.execute(
+            select(Person, Relationship.circle)
+            .outerjoin(Relationship, Relationship.person_id == Person.id)
+            .where(Person.id == person_id)
+        )
+    ).first()
+    if person_row is None or person_row[0].status != "confirmed":
         from app.core.errors import AppError, ErrorCode
 
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
-    rel_circle = (
-        await session.execute(
-            select(Relationship.circle).where(Relationship.person_id == person_id)
-        )
-    ).scalar_one_or_none()
+    person, rel_circle = person_row
     if rel_circle == "pool":
         # Batch M1（docs/67 §3.2 / §3.5）：泛客池完全不计算温度，但保留历史快照可供追溯
         rows = await history(session, person_id, limit=30)

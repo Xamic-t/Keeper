@@ -71,7 +71,7 @@ async def to_todo(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """转成待办。重复转返回 409。"""
-    todo = await reminder_service.to_todo(session, reminder_id, user.id)
+    todo = await reminder_service.to_todo(session, reminder_id=reminder_id, user_id=user.id)
     return ok(
         TodoOut(
             id=todo.id or 0,

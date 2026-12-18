@@ -24,11 +24,11 @@ function action(overrides: Partial<AssistantAction> = {}): AssistantAction {
 }
 
 describe('describeAction', () => {
-  it('建待办成功 → 带待办图标和待办链接', () => {
+  it('建待办成功 → 带待办图标和今日待办直达链接（不再经 /todos 重定向）', () => {
     const display = describeAction(action())
     expect(display.icon).toBe('☑')
     expect(display.tone).toBe('ok')
-    expect(display.link).toEqual({ label: '去看待办', to: '/todos' })
+    expect(display.link).toEqual({ label: '去看待办', to: '/today' })
   })
 
   it('建事件成功 → 去日历（不是去待办）', () => {
