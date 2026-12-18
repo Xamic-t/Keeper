@@ -34,5 +34,5 @@ EXPOSE 8000
 # D-20：生产里请求经 Caddy 容器反代，不带这两个参数时 request.client.host 永远是
 # Caddy 的容器 IP —— 全站共用一个登录限流桶，任一用户打满 10 次所有人一分钟登不进。
 # app 端口只在 compose 内网可达、不对外发布，所以信任全部转发头是安全的。
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uv", "run", "--no-sync", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
