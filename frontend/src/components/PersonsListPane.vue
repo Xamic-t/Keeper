@@ -12,7 +12,7 @@ import {
   KSegmented,
   KSelect,
   KSheet,
-  KSpinner,
+  KSkeleton,
   useToast,
 } from '@/ui'
 
@@ -384,12 +384,9 @@ defineExpose({
       {{ listError }}
     </div>
 
-    <div v-if="loading" class="flex items-center gap-2 py-8 text-[13.5px] text-ink-3">
-      <KSpinner size="sm" />
-      <span>加载中…</span>
-    </div>
+    <KSkeleton v-if="loading" variant="list" />
 
-    <div v-else-if="visibleItems.length" class="mt-1">
+    <div v-else-if="visibleItems.length" class="k-fade-in mt-1">
       <RouterLink
         v-for="person in visibleItems"
         :key="person.id"

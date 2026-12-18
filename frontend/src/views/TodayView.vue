@@ -14,7 +14,7 @@ import {
   KCheck,
   KEmpty,
   KIcon,
-  KSpinner,
+  KSkeleton,
   SealMark,
   SectionHeader,
   useToast,
@@ -39,7 +39,7 @@ const error = ref('')
 const doneKeys = ref<Set<string>>(new Set())
 const convertedIds = ref<Set<number>>(new Set())
 const regeneratingId = ref<number | null>(null)
-const busyKey = ref<string | null>(null)
+const inFlightKeys = ref<Set<string>>(new Set())
 const showDone = ref(false)
 const weekLoaded = ref(false)
 
@@ -183,39 +183,43 @@ function remindLabel(task: TaskItem): string {
 }
 
 async function toggleDone(task: TaskItem) {
-  if (!task.source_id || busyKey.value) return
+  if (!task.source_id) return
   const key = keyOf(task)
+  if (inFlightKeys.value.has(key)) return
 
-  if (doneKeys.value.has(key)) {
-    if (task.type !== 'todo') return
-    busyKey.value = key
-    try {
-      await api.patch(`/todos/${task.source_id}`, { status: 'open' })
-      const next = new Set(doneKeys.value)
-      next.delete(key)
-      doneKeys.value = next
-    } catch (err) {
-      showError(err, '改回未完成失败')
-    } finally {
-      busyKey.value = null
-    }
-    return
+  const wasDone = doneKeys.value.has(key)
+  if (wasDone && task.type !== 'todo') return
+
+  // 乐观更新：零延迟即时生效，接口失败自动回滚并 Toast 提示
+  const prevDone = new Set(doneKeys.value)
+  const optimistic = new Set(doneKeys.value)
+  if (wasDone) {
+    optimistic.delete(key)
+  } else {
+    optimistic.add(key)
   }
-
-  busyKey.value = key
+  doneKeys.value = optimistic
+  inFlightKeys.value = new Set(inFlightKeys.value).add(key)
   error.value = ''
+
   try {
-    if (task.type === 'todo') {
+    if (wasDone) {
+      await api.patch(`/todos/${task.source_id}`, { status: 'open' })
+    } else if (task.type === 'todo') {
       await api.patch(`/todos/${task.source_id}`, { status: 'done' })
+      toast.success('做完了')
     } else {
       await api.post(`/reminders/${task.source_id}/done`)
+      toast.success('做完了')
     }
-    doneKeys.value = new Set(doneKeys.value).add(key)
-    toast.success('做完了')
   } catch (err) {
-    showError(err, '标记完成失败')
+    doneKeys.value = prevDone
+    const msg = err instanceof Error ? err.message : wasDone ? '改回未完成失败' : '标记完成失败'
+    toast.error(msg)
   } finally {
-    busyKey.value = null
+    const nextFlight = new Set(inFlightKeys.value)
+    nextFlight.delete(key)
+    inFlightKeys.value = nextFlight
   }
 }
 
@@ -283,21 +287,18 @@ onMounted(() => {
       {{ error }}
     </div>
 
-    <div v-if="loading" class="flex items-center gap-2 py-8 text-[14px] text-ink-3">
-      <KSpinner size="sm" />
-      <span>加载中…</span>
-    </div>
+    <KSkeleton v-if="loading" variant="today" />
 
     <div
       v-else-if="view"
-      class="flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-14"
+      class="k-fade-in flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-14"
     >
       <!-- 主栏 -->
       <div class="contents @[900px]/app:block">
         <!-- 该联系的（提醒） -->
         <section v-if="openReminders.length" class="order-1 mt-6 @[900px]/app:mt-0">
           <SectionHeader title="该联系的" :count="openReminders.length" />
-          <div class="divide-y divide-line">
+          <TransitionGroup name="k-list" tag="div" class="divide-y divide-line">
             <article v-for="task in openReminders" :key="keyOf(task)" class="py-[18px]">
               <div
                 class="flex items-center gap-2 text-[12px] font-semibold tracking-[0.05em]"
@@ -341,7 +342,7 @@ onMounted(() => {
                   variant="text"
                   size="sm"
                   :loading="regeneratingId === task.source_id"
-                  :disabled="busyKey !== null || regeneratingId !== null"
+                  :disabled="inFlightKeys.has(keyOf(task)) || regeneratingId !== null"
                   @click="regenerateReminder(task.source_id)"
                 >
                   换一句
@@ -349,7 +350,7 @@ onMounted(() => {
                 <KButton
                   variant="text"
                   size="sm"
-                  :disabled="busyKey !== null"
+                  :disabled="inFlightKeys.has(keyOf(task))"
                   @click="toggleDone(task)"
                 >
                   已处理
@@ -364,7 +365,7 @@ onMounted(() => {
                 </KBadge>
               </div>
             </article>
-          </div>
+          </TransitionGroup>
         </section>
 
         <!-- 待办 -->
@@ -386,7 +387,7 @@ onMounted(() => {
             </template>
           </SectionHeader>
 
-          <div v-if="openTodos.length" class="divide-y divide-line">
+          <TransitionGroup v-if="openTodos.length" name="k-list" tag="div" class="divide-y divide-line">
             <div
               v-for="task in openTodos"
               :key="keyOf(task)"
@@ -394,7 +395,7 @@ onMounted(() => {
             >
               <KCheck
                 :model-value="false"
-                :disabled="busyKey !== null"
+                :disabled="inFlightKeys.has(keyOf(task))"
                 :aria-label="`完成：${task.title}`"
                 @update:model-value="toggleDone(task)"
               />
@@ -441,7 +442,7 @@ onMounted(() => {
                 </div>
               </div>
             </div>
-          </div>
+          </TransitionGroup>
 
           <KEmpty
             v-else
@@ -466,7 +467,7 @@ onMounted(() => {
               >
                 <KCheck
                   :model-value="true"
-                  :disabled="busyKey !== null"
+                  :disabled="inFlightKeys.has(keyOf(task))"
                   :aria-label="`取消完成：${task.title}`"
                   @update:model-value="toggleDone(task)"
                 />

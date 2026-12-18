@@ -79,7 +79,7 @@ watch(
   <DialogRoot :open="open" @update:open="onOpenChange">
     <DialogPortal>
       <DialogOverlay
-        class="fixed inset-0 z-[60] bg-[var(--scrim-keeper)] transition-opacity duration-200"
+        class="k-sheet-overlay fixed inset-0 z-[60] bg-[var(--scrim-keeper)]"
       />
       <DialogContent
         v-bind="$attrs"
@@ -87,10 +87,10 @@ watch(
         :style="dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined"
         class="fixed z-[61] flex flex-col bg-surface text-ink shadow-[var(--shadow-keeper)] outline-none"
         :class="[
-          dragging ? 'transition-none' : 'transition-transform duration-200',
+          dragging ? 'transition-none' : 'transition-transform duration-200 ease-[var(--ease-keeper)]',
           center
-            ? 'inset-x-0 bottom-0 max-h-[90dvh] rounded-t-[20px] min-[900px]:inset-auto min-[900px]:top-1/2 min-[900px]:left-1/2 min-[900px]:max-h-[86dvh] min-[900px]:w-[560px] min-[900px]:-translate-x-1/2 min-[900px]:-translate-y-1/2 min-[900px]:rounded-[18px] min-[900px]:border min-[900px]:border-line'
-            : 'inset-x-0 bottom-0 max-h-[90dvh] rounded-t-[20px] min-[900px]:inset-y-0 min-[900px]:right-0 min-[900px]:left-auto min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:rounded-none min-[900px]:border-l min-[900px]:border-line',
+            ? 'k-sheet-center inset-x-0 bottom-0 max-h-[90dvh] rounded-t-[20px] min-[900px]:inset-auto min-[900px]:top-1/2 min-[900px]:left-1/2 min-[900px]:max-h-[86dvh] min-[900px]:w-[560px] min-[900px]:-translate-x-1/2 min-[900px]:-translate-y-1/2 min-[900px]:rounded-[18px] min-[900px]:border min-[900px]:border-line'
+            : 'k-sheet-drawer inset-x-0 bottom-0 max-h-[90dvh] rounded-t-[20px] min-[900px]:inset-y-0 min-[900px]:right-0 min-[900px]:left-auto min-[900px]:max-h-none min-[900px]:w-[440px] min-[900px]:rounded-none min-[900px]:border-l min-[900px]:border-line',
         ]"
       >
         <div

@@ -7,6 +7,7 @@ import {
   KInput,
   KSelect,
   KSheet,
+  KSkeleton,
   KTextarea,
   useConfirm,
 } from '@/ui'
@@ -214,5 +215,25 @@ describe('ui 基础组件', () => {
     okBtn.click()
 
     expect(await promise).toBe(true)
+  })
+
+  it('KSkeleton 支持 today / list / detail / products 纸面骨架变体并带无障碍状态', () => {
+    for (const variant of ['lines', 'today', 'list', 'detail', 'products'] as const) {
+      const root = mount(
+        defineComponent({
+          setup() {
+            return () => h(KSkeleton, { variant })
+          },
+        }),
+      )
+      const el = root.querySelector<HTMLElement>('[data-testid="k-skeleton"]')
+      expect(el).toBeTruthy()
+      expect(el?.getAttribute('data-variant')).toBe(variant)
+      expect(el?.getAttribute('role')).toBe('status')
+      expect(el?.getAttribute('aria-busy')).toBe('true')
+      expect(root.querySelectorAll('.k-skeleton-bar').length).toBeGreaterThanOrEqual(3)
+      activeApp?.unmount()
+      host?.remove()
+    }
   })
 })

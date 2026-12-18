@@ -177,7 +177,7 @@
 }
 
 .k-fade-in {
-  animation: k-fade-in 0.32s var(--ease-keeper) both;
+  animation: k-fade-in 0.2s var(--ease-keeper) both;
 }
 
 .k-stamp-anim {
@@ -192,6 +192,106 @@
   vertical-align: -2px;
   margin-left: 2px;
   animation: k-blink 1s steps(2) infinite;
+}
+
+/* 克制纸/夜档案骨架屏呼吸动效：无高对比流光，低饱和度微呼吸 */
+@keyframes k-skeleton-breathe {
+  0%,
+  100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 0.86;
+  }
+}
+
+.k-skeleton-bar {
+  background-color: var(--color-bg-2);
+  border-radius: 3px;
+  animation: k-skeleton-breathe 1.8s ease-in-out infinite;
+}
+
+/* 抽屉 / 居中面板统一克制过渡曲线（绑定 Reka Dialog data-state） */
+@keyframes k-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes k-sheet-up-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes k-sheet-right-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes k-sheet-center-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 10px)) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.k-sheet-overlay[data-state='open'] {
+  animation: k-overlay-in 0.18s var(--ease-keeper) both;
+}
+
+.k-sheet-drawer[data-state='open'] {
+  animation: k-sheet-up-in 0.22s var(--ease-keeper) both;
+}
+
+@media (min-width: 900px) {
+  .k-sheet-drawer[data-state='open'] {
+    animation: k-sheet-right-in 0.22s var(--ease-keeper) both;
+  }
+
+  .k-sheet-center[data-state='open'] {
+    animation: k-sheet-center-in 0.2s var(--ease-keeper) both;
+  }
+}
+
+@media (max-width: 899px) {
+  .k-sheet-center[data-state='open'] {
+    animation: k-sheet-up-in 0.22s var(--ease-keeper) both;
+  }
+}
+
+/* 列表项收起/移除过渡（待办勾选、软建议忽略） */
+.k-list-enter-active,
+.k-list-leave-active {
+  transition: opacity 0.18s var(--ease-keeper), transform 0.18s var(--ease-keeper);
+}
+
+.k-list-enter-from,
+.k-list-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.k-list-move {
+  transition: transform 0.2s var(--ease-keeper);
 }
 
 @media (prefers-reduced-motion: reduce) {
