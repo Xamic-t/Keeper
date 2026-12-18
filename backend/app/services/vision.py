@@ -21,6 +21,7 @@ import httpx
 
 from app.config import settings
 from app.core.errors import AppError, ErrorCode
+from app.core.http import post_with_retry
 from app.services.storage import sniff_image_suffix
 
 logger = logging.getLogger(__name__)
@@ -98,10 +99,15 @@ async def _post_once(provider: Provider, payload: dict[str, Any]) -> tuple[str |
         "Authorization": f"Bearer {provider.api_key}",
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=settings.vision_timeout_s) as client:
-        response = await client.post(
-            f"{provider.base_url}/chat/completions", json=payload, headers=headers
-        )
+    response = await post_with_retry(
+        f"{provider.base_url}/chat/completions",
+        json=payload,
+        headers=headers,
+        timeout=settings.vision_timeout_s,
+        max_retries=1,
+        base_delay_s=0.25,
+        retry_on_timeout=False,
+    )
     if response.status_code >= 500 or response.status_code == 429:
         # 让上层重试/切换
         raise httpx.HTTPStatusError(

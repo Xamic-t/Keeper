@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
-from app.db import scoped_session
+from app.db import get_bg_semaphore, scoped_session
 from app.models.fact import Fact
 from app.models.person import Person
 from app.models.preference import InferredPreference
@@ -956,52 +956,55 @@ async def schedule_preference_refresh(user_id: int, person_id: int) -> asyncio.T
 
     async def _run() -> None:
         try:
-            async with scoped_session(user_id) as session:
-                if await session.get(Person, person_id) is None:
-                    return
-                # Batch M1（docs/67 §3.2）：泛客池不自动刷新偏好推断，仅核心圈自动触发
-                rel_circle = (
-                    await session.execute(
-                        select(Relationship.circle).where(Relationship.person_id == person_id)
-                    )
-                ).scalar_one_or_none()
-                if rel_circle == "pool":
-                    return
-                last_created = (
-                    await session.execute(
-                        select(InferredPreference.created_at)
-                        .where(InferredPreference.person_id == person_id)
-                        .order_by(InferredPreference.created_at.desc())
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-
-                pref_facts = list(
-                    (
+            async with get_bg_semaphore():
+                async with scoped_session(user_id) as session:
+                    if await session.get(Person, person_id) is None:
+                        return
+                    # Batch M1（docs/67 §3.2）：泛客池不自动刷新偏好推断，仅核心圈自动触发
+                    rel_circle = (
                         await session.execute(
-                            select(Fact).where(
-                                Fact.person_id == person_id,
-                                Fact.status == "confirmed",
-                                Fact.category == "preference",
+                            select(Relationship.circle).where(
+                                Relationship.person_id == person_id
                             )
                         )
-                    )
-                    .scalars()
-                    .all()
-                )
-                if len(pref_facts) < MIN_PREFERENCE_FACTS:
-                    return
-                if last_created is not None:
-                    delta = sum(
-                        1
-                        for f in pref_facts
-                        if (f.last_confirmed_at or f.created_at) > last_created
-                    )
-                    if delta < AUTO_REFRESH_DELTA:
+                    ).scalar_one_or_none()
+                    if rel_circle == "pool":
                         return
-                await refresh_inferred_preferences(
-                    session, user_id, person_id, respect_cooldown=False
-                )
+                    last_created = (
+                        await session.execute(
+                            select(InferredPreference.created_at)
+                            .where(InferredPreference.person_id == person_id)
+                            .order_by(InferredPreference.created_at.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+
+                    pref_facts = list(
+                        (
+                            await session.execute(
+                                select(Fact).where(
+                                    Fact.person_id == person_id,
+                                    Fact.status == "confirmed",
+                                    Fact.category == "preference",
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if len(pref_facts) < MIN_PREFERENCE_FACTS:
+                        return
+                    if last_created is not None:
+                        delta = sum(
+                            1
+                            for f in pref_facts
+                            if (f.last_confirmed_at or f.created_at) > last_created
+                        )
+                        if delta < AUTO_REFRESH_DELTA:
+                            return
+                    await refresh_inferred_preferences(
+                        session, user_id, person_id, respect_cooldown=False
+                    )
         except Exception as exc:  # noqa: BLE001 — 后台增量刷新失败绝不影响主流程
             logger.warning(
                 "preference auto refresh failed person_id=%s error=%s",

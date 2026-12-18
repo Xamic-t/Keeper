@@ -3,9 +3,11 @@
 注意：echo 会把 SQL 连同参数一起打进日志，可能带出隐私数据，默认关闭。
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
@@ -24,9 +26,26 @@ engine: AsyncEngine = create_async_engine(
     settings.database_url,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
+    pool_recycle=settings.db_pool_recycle,
+    pool_timeout=settings.db_pool_timeout,
     pool_pre_ping=True,
     echo=settings.db_echo,
 )
+
+# 后台任务并发护栏（默认 Semaphore(4)），按事件循环隔离，防止同时开过多独立 session 挤爆连接池
+_BG_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+
+
+def get_bg_semaphore() -> asyncio.Semaphore:
+    """获取当前事件循环下的后台抽取/异步刷新并发信号量（默认 4）。"""
+    loop = asyncio.get_running_loop()
+    sem = _BG_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(settings.bg_task_concurrency)
+        _BG_SEMAPHORES[loop] = sem
+    return sem
 
 SessionLocal = async_sessionmaker(
     engine,

@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
-from app.db import scoped_session
+from app.db import get_bg_semaphore, scoped_session
 from app.models.event import Event
 from app.models.fact import Fact, Tag
 from app.models.person import Person
@@ -283,27 +283,30 @@ async def schedule_summary_refresh(user_id: int, person_id: int) -> asyncio.Task
         try:
             for _ in range(_MAX_SUMMARY_TAIL_RETRIES + 1):
                 _SUMMARY_REFRESH_DIRTY.discard(key)
-                async with scoped_session(user_id) as session:
-                    person = await session.get(Person, person_id)
-                    if person is None:
-                        return
-                    # Batch M1（docs/67 §3.2）：泛客池不自动刷新综述，仅核心圈自动触发
-                    rel_circle = (
-                        await session.execute(
-                            select(Relationship.circle).where(Relationship.person_id == person_id)
-                        )
-                    ).scalar_one_or_none()
-                    if rel_circle == "pool":
-                        return
-                    # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
-                    person.summary_stale = True
-                    session.add(person)
-                    await session.commit()
-                    await rewrite_summary(session, person_id)
-                    await session.refresh(person)
-                    if person.summary_stale:
-                        # 模型失败时保留 stale 等下次触发，不立刻连打多次
-                        return
+                async with get_bg_semaphore():
+                    async with scoped_session(user_id) as session:
+                        person = await session.get(Person, person_id)
+                        if person is None:
+                            return
+                        # Batch M1（docs/67 §3.2）：泛客池不自动刷新综述，仅核心圈自动触发
+                        rel_circle = (
+                            await session.execute(
+                                select(Relationship.circle).where(
+                                    Relationship.person_id == person_id
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if rel_circle == "pool":
+                            return
+                        # 先打上 stale：前端据此显示「更新中」，成功后会被清掉
+                        person.summary_stale = True
+                        session.add(person)
+                        await session.commit()
+                        await rewrite_summary(session, person_id)
+                        await session.refresh(person)
+                        if person.summary_stale:
+                            # 模型失败时保留 stale 等下次触发，不立刻连打多次
+                            return
                 if key not in _SUMMARY_REFRESH_DIRTY:
                     break
         except Exception as exc:  # noqa: BLE001 — 后台任务不许把异常抛给没人接的地方

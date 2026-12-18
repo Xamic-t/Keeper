@@ -39,8 +39,12 @@ class Settings(BaseSettings):
     db_password: SecretStr = SecretStr("keeper")
     # 应用连接角色 keeper_app 的密码
     app_db_password: SecretStr = SecretStr("keeper")
-    db_pool_size: int = 5
-    db_max_overflow: int = 5
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_recycle: int = 1800
+    db_pool_timeout: int = 15
+    # 后台抽取/异步刷新并发护栏上限，避免多用户同时投喂占满数据库连接池
+    bg_task_concurrency: int = Field(default=4, ge=1, le=32)
     # 打印 SQL（会带出插入的数据，默认关闭）
     db_echo: bool = False
 

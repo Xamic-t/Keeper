@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.clock import BUSINESS_TZ, local_today
 from app.core.errors import AppError, ErrorCode
+from app.db import get_bg_semaphore
 from app.models.event import Event
 from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
@@ -479,9 +480,10 @@ async def run_extraction(
     `forced_person_id`：归属待定被指定人后重抽，强制归属不再让模型猜。
     `skip_denoise`：强制重抽时绕过一级确定性降噪规则。
     """
-    await extract.extract_from_raw_input(
-        raw_input_id, user_id, forced_person_id, skip_denoise=skip_denoise
-    )
+    async with get_bg_semaphore():
+        await extract.extract_from_raw_input(
+            raw_input_id, user_id, forced_person_id, skip_denoise=skip_denoise
+        )
 
 
 async def run_extraction_batch(
@@ -491,21 +493,22 @@ async def run_extraction_batch(
 ) -> None:
     """多图同批顺序串联抽取（v1.2）：将上一张识别出的归属与末尾 3 句传给下一张。"""
     prior: extract.PriorContext | None = None
-    for raw_input_id in raw_input_ids:
-        res = await extract.extract_from_raw_input(
-            raw_input_id,
-            user_id,
-            forced_person_id,
-            prior_context=prior,
-        )
-        if res.is_chat and (res.person_id is not None or res.detected_name or res.segments):
-            prior = extract.PriorContext(
-                person_id=res.person_id if res.person_id is not None else (
-                    prior.person_id if prior else None
-                ),
-                detected_name=res.detected_name or (prior.detected_name if prior else None),
-                last_segments=[
-                    {"speaker": seg.speaker, "content": seg.content}
-                    for seg in res.segments[-3:]
-                ],
+    async with get_bg_semaphore():
+        for raw_input_id in raw_input_ids:
+            res = await extract.extract_from_raw_input(
+                raw_input_id,
+                user_id,
+                forced_person_id,
+                prior_context=prior,
             )
+            if res.is_chat and (res.person_id is not None or res.detected_name or res.segments):
+                prior = extract.PriorContext(
+                    person_id=res.person_id if res.person_id is not None else (
+                        prior.person_id if prior else None
+                    ),
+                    detected_name=res.detected_name or (prior.detected_name if prior else None),
+                    last_segments=[
+                        {"speaker": seg.speaker, "content": seg.content}
+                        for seg in res.segments[-3:]
+                    ],
+                )
