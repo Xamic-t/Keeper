@@ -193,7 +193,12 @@ async def _emit_routed_turn(
     yield {"type": "done"}
 
 
-async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]]:
+async def stream_events(
+    user_id: int,
+    text: str,
+    *,
+    quota_warning: str | None = None,
+) -> AsyncIterator[dict[str, Any]]:
     """一轮的完整事件流：先走显式意图路由，再由 Harness 编排（失败自动降级）。
 
     全程用 `TurnTracker` 观测，结束时在 `finally` 里写一行 `agent_runs`。
@@ -206,6 +211,8 @@ async def stream_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any]
     )
     decision = chat_intent.classify_chat_intent(text)
     try:
+        if quota_warning:
+            yield {"type": "notice", "text": quota_warning}
         # 显式意图前置分流：商品清单文本 → 暂存 pending；聊天记录投喂 → 抽取进确认队列
         if decision.intent == "ingest_product_text":
             staged_turn = await conversation_service.run_product_text_turn_scoped(

@@ -535,3 +535,43 @@ export interface SyncDeviceOut {
 export interface SyncDeviceCreatedOut extends SyncDeviceOut {
   token: string
 }
+
+export interface QuotaMetricOut {
+  used: number
+  limit: number
+  remaining: number
+  ratio: number
+  warning: boolean
+  exceeded: boolean
+}
+
+export interface QuotaPairOut {
+  daily: QuotaMetricOut
+  monthly: QuotaMetricOut
+}
+
+export interface QuotaStatusOut {
+  plan_tier: 'trial' | 'standard' | 'pro' | 'unlimited' | string
+  date: string
+  month: string
+  warn_ratio: number
+  extract: QuotaPairOut
+  chat: QuotaPairOut
+  asr: QuotaPairOut & { monthly_minutes: QuotaMetricOut }
+  warnings: string[]
+}
+
+export interface InviteCodeOut {
+  id: number
+  code: string
+  plan_tier: 'trial' | 'standard' | 'pro' | string
+  note: string | null
+  status: 'active' | 'used' | 'expired' | 'revoked' | string
+  expires_at: string | null
+  created_by_username: string | null
+  used_by: number | null
+  used_by_username: string | null
+  used_at: string | null
+  revoked_at: string | null
+  created_at: string
+}

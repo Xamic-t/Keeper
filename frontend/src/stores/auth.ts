@@ -24,6 +24,18 @@ export const useAuthStore = defineStore('auth', () => {
     return data.user
   }
 
+  async function registerWithInvite(payload: {
+    invite_code: string
+    username: string
+    password: string
+    display_name?: string
+  }) {
+    const data = await api.post<{ user: UserOut; csrf_token: string }>('/auth/register', payload)
+    user.value = data.user
+    checked.value = true
+    return data.user
+  }
+
   /** 清本地登录态与视图 SWR 缓存。401 时由 client 的回调调用，logout 也走这里。 */
   function reset() {
     user.value = null
@@ -61,5 +73,5 @@ export const useAuthStore = defineStore('auth', () => {
     return user.value
   }
 
-  return { user, checked, login, logout, ensureSession, reset }
+  return { user, checked, login, registerWithInvite, logout, ensureSession, reset }
 })
