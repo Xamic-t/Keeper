@@ -20,6 +20,7 @@ from app.models.preference import CatalogChunk, InferredPreference
 from app.models.product import Product
 from app.models.profile_field import ProfileField
 from app.models.quota import AiUsageDaily, TenantQuota
+from app.models.rate_limit import RateLimitBucket
 from app.models.relationship import Relationship
 from app.models.sync_device import SyncDevice
 from app.models.temperature import TemperatureSnapshot
@@ -48,6 +49,7 @@ __all__ = [
     "PersonTag",
     "Product",
     "ProfileField",
+    "RateLimitBucket",
     "RawInput",
     "Relationship",
     "SyncDevice",

@@ -29,6 +29,7 @@ RLS_EXEMPT: dict[str, str] = {
     "users": "登录前查询，此时无 app.user_id（ARCHITECTURE §15.5）",
     "catalog_chunks": "公共礼赠词典表（零用户数据，keeper_app 仅 SELECT，docs/06 §5.19）",
     "invite_codes": "自助注册前核销邀请码（无 app.user_id，零客户隐私，docs/06 §15.3）",
+    "rate_limit_buckets": "认证前 IP 限流持久化桶（无 app.user_id，零客户隐私，docs/06 §15.4）",
 }
 
 # 不是业务表：Alembic 自己的版本表，不参与隔离审计。
