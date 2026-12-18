@@ -171,9 +171,9 @@ def _sse(payload: dict[str, Any]) -> str:
 async def _to_sse(
     user_id: int, text: str, quota_warning: str | None = None
 ) -> AsyncIterator[str]:
-    async for event in assistant_stream.stream_events(
-        user_id, text, quota_warning=quota_warning
-    ):
+    if quota_warning:
+        yield _sse({"type": "notice", "text": quota_warning})
+    async for event in assistant_stream.stream_events(user_id, text):
         yield _sse(event)
 
 
