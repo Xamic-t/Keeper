@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.core.http import post_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -65,14 +66,17 @@ async def rerank_documents(
         payload["top_n"] = min(top_n, len(documents))
 
     try:
-        async with httpx.AsyncClient(timeout=settings.rerank_timeout_s) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {key}"},
-                json=payload,
-            )
-            response.raise_for_status()
-            body: dict[str, Any] = response.json()
+        response = await post_with_retry(
+            url,
+            headers={"Authorization": f"Bearer {key}"},
+            json=payload,
+            timeout=settings.rerank_timeout_s,
+            max_retries=1,
+            base_delay_s=0.15,
+            retry_on_timeout=False,
+        )
+        response.raise_for_status()
+        body: dict[str, Any] = response.json()
     except httpx.HTTPStatusError as exc:
         logger.warning("rerank failed: HTTPStatusError status=%s", exc.response.status_code)
         return None

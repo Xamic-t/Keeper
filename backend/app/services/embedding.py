@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.core.http import post_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -43,38 +44,42 @@ async def embed(texts: list[str]) -> list[list[float]] | None:
     assert key is not None
     url = _endpoint()
     vectors: list[list[float]] = []
-    async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
-        for start in range(0, len(texts), _BATCH):
-            batch = texts[start : start + _BATCH]
-            try:
-                response = await client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {key.get_secret_value()}"},
-                    json={
-                        "model": settings.embedding_model,
-                        "input": batch,
-                        "encoding_format": "float",
-                    },
-                )
-                response.raise_for_status()
-                payload: dict[str, Any] = response.json()
-                items = sorted(payload["data"], key=lambda item: int(item.get("index", 0)))
-                for item in items:
-                    vec = item["embedding"]
-                    if len(vec) != settings.embedding_dim:
-                        logger.warning(
-                            "embedding dim mismatch expected=%s got=%s",
-                            settings.embedding_dim,
-                            len(vec),
-                        )
-                        return None
-                    vectors.append(vec)
-            except httpx.HTTPStatusError as exc:
-                logger.warning(
-                    "embedding failed: HTTPStatusError status=%s", exc.response.status_code
-                )
-                return None
-            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-                logger.warning("embedding failed: %s", type(exc).__name__)
-                return None
+    headers = {"Authorization": f"Bearer {key.get_secret_value()}"}
+    for start in range(0, len(texts), _BATCH):
+        batch = texts[start : start + _BATCH]
+        try:
+            response = await post_with_retry(
+                url,
+                headers=headers,
+                json={
+                    "model": settings.embedding_model,
+                    "input": batch,
+                    "encoding_format": "float",
+                },
+                timeout=_TIMEOUT_S,
+                max_retries=2,
+                base_delay_s=0.25,
+                retry_on_timeout=False,
+            )
+            response.raise_for_status()
+            payload: dict[str, Any] = response.json()
+            items = sorted(payload["data"], key=lambda item: int(item.get("index", 0)))
+            for item in items:
+                vec = item["embedding"]
+                if len(vec) != settings.embedding_dim:
+                    logger.warning(
+                        "embedding dim mismatch expected=%s got=%s",
+                        settings.embedding_dim,
+                        len(vec),
+                    )
+                    return None
+                vectors.append(vec)
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "embedding failed: HTTPStatusError status=%s", exc.response.status_code
+            )
+            return None
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("embedding failed: %s", type(exc).__name__)
+            return None
     return vectors if len(vectors) == len(texts) else None

@@ -643,6 +643,7 @@ backend/
 │   ├── core/
 │   │   ├── security.py   # argon2、cookie、CSRF
 │   │   ├── errors.py     # AppError + 错误码
+│   │   ├── http.py       # 全局复用 httpx.AsyncClient + 退避重试
 │   │   └── logging.py    # 日志配置
 │   ├── models/           # SQLModel 表定义
 │   ├── api/              # 路由（薄）
@@ -684,6 +685,7 @@ scripts/                  # 仓库根：不 import app 的 shell 运维脚本（
 | `app/db.py` | 数据库连接 | 引擎、`SessionLocal`、连接池参数、连通性探测 | 查询语句、表定义、业务逻辑 | SQLAlchemy `create_async_engine` / `async_sessionmaker` | `db.py`（74 行） | 【项目】 |
 | `app/deps.py` | 请求级依赖 | 认证入口、RLS 会话开关、CSRF、分页、owner 校验 | 业务规则 | FastAPI `Depends` + `yield` 依赖 | `deps.py`（143 行） | 【框架】<br>（官方叫 `dependencies.py`） |
 | `app/core/errors.py` | 错误体系 | `AppError`、`ErrorCode` 枚举、全局异常处理器 | 具体业务错误文案、SQL | `@app.exception_handler` | `errors.py`（132 行） | 【项目】 |
+| `app/core/http.py` | 外呼连接池 | 全局复用 `httpx.AsyncClient`（keep-alive + 429/5xx 抖动退避重试）与 lifespan 优雅关闭 | 业务逻辑、API Key 明文 | `httpx.AsyncClient` / `httpx.Limits` | `http.py`（以文件为准） | 【项目】 |
 | `app/core/logging.py` | 日志体系 | `JsonFormatter`、`setup_logging` | 业务日志调用（应在各处 `logger.info`） | 标准库 `logging` | `logging.py`（以文件为准） | 【项目】 |
 | `app/core/response.py` | 响应包装 | `ok()`（分页等真有调用者时再加） | 具体接口的字段定义 | 无（纯工具函数） | `response.py`（以文件为准） | 【项目】 |
 | `app/core/security.py` | 安全原语 | argon2 哈希、cookie 签发、CSRF token | 登录流程编排（属 service） | 无（`argon2-cffi` / `itsdangerous`） | `security.py`（98 行） | 【项目】 |

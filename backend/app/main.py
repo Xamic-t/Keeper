@@ -15,6 +15,7 @@ from starlette.responses import Response
 from app.api.router import api_router
 from app.config import settings
 from app.core.errors import register_exception_handlers
+from app.core.http import close_http_client
 from app.core.logging import setup_logging
 from app.db import dispose_engine, engine
 from app.services import harness
@@ -36,6 +37,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await _assert_database_role_respects_rls()
     yield
     await harness.shutdown_all()
+    await close_http_client()
     await dispose_engine()
     logger.info("app stopped")
 

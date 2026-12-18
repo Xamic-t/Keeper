@@ -17,6 +17,8 @@
    模型回答时能说"这条来自 3 月 12 日的聊天记录"，也方便点回原文。
 """
 
+import asyncio
+import logging
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -27,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.errors import AppError, ErrorCode
+from app.db import get_bg_semaphore, scoped_session
 from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
 from app.models.person import Person
@@ -35,6 +38,11 @@ from app.models.vector import VectorChunk
 from app.services import embedding, product_guard, rerank
 from app.services import product as product_service
 from app.services import profile as profile_service
+
+logger = logging.getLogger(__name__)
+
+# 后台批量向量化任务引用集合，防止运行中被 GC 回收
+_INDEX_BATCH_TASKS: set[asyncio.Task[None]] = set()
 
 # 一段多少字。400 是中文的"一屏"：再长模型抓不住重点，再短检索会碎
 CHUNK_SIZE = 400
@@ -341,6 +349,161 @@ async def index_fact(session: AsyncSession, fact: Fact) -> int:
         layer=fact.layer,
         category=fact.category,
     )
+
+
+async def index_facts_batch(session: AsyncSession, facts: Sequence[Fact]) -> int:
+    """批量幂等索引多条已确认事实：单次查旧切片 + 每批 20 条调用 embedding + 单事务写库。"""
+    valid_facts = [
+        f for f in facts if f.status == "confirmed" and f.id is not None and f.user_id is not None
+    ]
+    if not valid_facts:
+        return 0
+
+    fact_ids = [int(f.id) for f in valid_facts if f.id is not None]
+    existing_rows = list(
+        (
+            await session.execute(
+                select(VectorChunk)
+                .where(
+                    VectorChunk.source_type == "fact",
+                    VectorChunk.source_id.in_(fact_ids),
+                )
+                .order_by(VectorChunk.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    existing_by_fact: dict[int, list[VectorChunk]] = {}
+    for row in existing_rows:
+        existing_by_fact.setdefault(int(row.source_id), []).append(row)
+
+    delete_fact_ids: list[int] = []
+    backfill_targets: list[tuple[list[VectorChunk], list[str]]] = []
+    rewrite_targets: list[tuple[Fact, list[str]]] = []
+    texts_to_embed: list[str] = []
+    dirty = False
+    total_chunks = 0
+
+    for fact in valid_facts:
+        assert fact.id is not None
+        pieces = _split(fact.content)
+        existing = existing_by_fact.get(fact.id, [])
+        if not pieces:
+            if existing:
+                delete_fact_ids.append(fact.id)
+                dirty = True
+            continue
+
+        total_chunks += len(pieces)
+        same_shape = (
+            len(existing) == len(pieces)
+            and [row.content for row in existing] == pieces
+            and all(row.person_id == fact.person_id and row.scope == "memory" for row in existing)
+        )
+        if same_shape:
+            for row in existing:
+                if row.layer != fact.layer or row.category != fact.category:
+                    row.layer = fact.layer
+                    row.category = fact.category
+                    session.add(row)
+                    dirty = True
+            if not all(row.embedding is not None for row in existing):
+                backfill_targets.append((existing, pieces))
+                texts_to_embed.extend(pieces)
+            continue
+
+        if existing:
+            delete_fact_ids.append(fact.id)
+        rewrite_targets.append((fact, pieces))
+        texts_to_embed.extend(pieces)
+        dirty = True
+
+    # 先批量调外部向量服务（内部按 20 条/批切分），避免持数据库锁跨网络 I/O
+    vectors = await embedding.embed(texts_to_embed) if texts_to_embed else None
+    cursor = 0
+
+    for existing, pieces in backfill_targets:
+        if vectors is not None:
+            chunk_vecs = vectors[cursor : cursor + len(pieces)]
+            for row, vec in zip(existing, chunk_vecs, strict=True):
+                row.embedding = vec
+                session.add(row)
+            dirty = True
+        cursor += len(pieces)
+
+    if delete_fact_ids:
+        await session.execute(
+            delete(VectorChunk).where(
+                VectorChunk.source_type == "fact",
+                VectorChunk.source_id.in_(delete_fact_ids),
+            )
+        )
+
+    for fact, pieces in rewrite_targets:
+        chunk_vecs = vectors[cursor : cursor + len(pieces)] if vectors is not None else None
+        cursor += len(pieces)
+        assert fact.id is not None and fact.user_id is not None
+        for idx, piece in enumerate(pieces):
+            session.add(
+                VectorChunk(
+                    user_id=fact.user_id,
+                    person_id=fact.person_id,
+                    scope="memory",
+                    content=piece,
+                    source_type="fact",
+                    source_id=fact.id,
+                    layer=fact.layer,
+                    category=fact.category,
+                    embedding=chunk_vecs[idx] if chunk_vecs is not None else None,
+                )
+            )
+
+    if dirty:
+        await session.commit()
+    return total_chunks
+
+
+async def schedule_index_facts_batch(
+    user_id: int, fact_ids: Sequence[int]
+) -> asyncio.Task[None] | None:
+    """后台受并发护栏保护地批量向量化已确认事实（供 batch_confirm 调用，零阻塞主接口）。"""
+    unique_ids = list(dict.fromkeys(int(fid) for fid in fact_ids if fid))
+    if not unique_ids:
+        return None
+
+    async def _run() -> None:
+        try:
+            async with get_bg_semaphore():
+                async with scoped_session(user_id) as session:
+                    facts = list(
+                        (
+                            await session.execute(
+                                select(Fact).where(
+                                    Fact.id.in_(unique_ids),
+                                    Fact.status == "confirmed",
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if facts:
+                        await index_facts_batch(session, facts)
+        except Exception as exc:  # noqa: BLE001 — 后台索引失败绝不影响确认结果
+            logger.warning(
+                "batch index facts failed count=%s error=%s",
+                len(unique_ids),
+                type(exc).__name__,
+            )
+
+    try:
+        task = asyncio.create_task(_run())
+    except RuntimeError:
+        return None
+    _INDEX_BATCH_TASKS.add(task)
+    task.add_done_callback(_INDEX_BATCH_TASKS.discard)
+    return task
 
 
 async def raw_input_content(

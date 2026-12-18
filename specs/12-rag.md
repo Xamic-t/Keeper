@@ -35,6 +35,8 @@
 |---|---|---|
 | `rag.index_source` | 幂等写入/补齐来源切片（含 `layer`/`category`） | `index_fact`、`index_raw_input`、`index_summary` |
 | `rag.index_fact` | 透传 `layer`/`category` 索引已确认事实 | `confirm`、`facts`、`scripts/reindex.py` |
+| `rag.index_facts_batch` | 单批查旧切片 + 每批 20 条向量化 + 单事务写入多条已确认事实 | `schedule_index_facts_batch` |
+| `rag.schedule_index_facts_batch` | 批量确认后受并发护栏保护的后台批量向量化任务 | `confirm.batch_confirm` |
 | `rag.search` | 全链路分层过滤混合检索（支持 `facts`/`raw_inputs`/`summary`/`products` 多源融合、中文 2-gram/同义词扩展、事实权重加权与可选 Rerank） | `api/assistant.py`、`api/search.py`、`preference_inference.py` |
 | `preference_inference.strip_preference_template` | 聚类前剥离「平时/经常/喜欢/爱吃/爱喝/常用/偏好」等高频模板前缀（仅用于聚类向量化，解决跨类句式前缀拉近问题） | `preference_inference.refresh_inferred_preferences`、`scripts/calibrate_cluster_tau.py` |
 | `preference_inference.apply_seasonal_and_feedback_adjustments` | 按近 30 天临近节令窗口与同类簇级忽略记录对候选打分做确定性轻加权/轻降权 | `preference_inference.refresh_inferred_preferences` |
@@ -82,6 +84,28 @@
 4) **OUTPUT** —— 切片条数；非 `confirmed` 或缺 `id`/`user_id` 返回 0。
 5) **HAPPY** —— 透传 `layer=fact.layer, category=fact.category, scope="memory", source_type="fact"` 调 `index_source`。
 6) **EDGE** —— `pending`/`rejected` 事实绝不入索引。
+
+---
+
+#### `rag.index_facts_batch(session, facts: Sequence[Fact]) -> int`
+
+1) **WHAT** —— 一次批量为多条已确认事实建/补齐 `vector_chunks`，将 N 次串行外部 Embedding 合并为每批 20 条调用。
+2) **WHO** —— `rag.schedule_index_facts_batch`。
+3) **INPUT** —— 已确认 `Fact` 序列。
+4) **OUTPUT** —— 有效切片总数。
+5) **HAPPY** —— 单次查询既有 `vector_chunks` → 过滤已最新事实 → 收集待向量化文本批量调用 `embedding.embed()`（20 条/批）→ 单事务删除变更旧切片并写入新切片。
+6) **EDGE** —— 非 `confirmed` 或空内容跳过；Embedding 不可用/失败时仍写入无向量切片以保关键词检索。
+
+---
+
+#### `rag.schedule_index_facts_batch(user_id: int, fact_ids: Sequence[int]) -> asyncio.Task[None] | None`
+
+1) **WHAT** —— 异步后台启动一批已确认事实的批量索引，受 `db.get_bg_semaphore()` 并发护栏保护，避免阻塞批量确认响应。
+2) **WHO** —— `confirm.batch_confirm`。
+3) **INPUT** —— `user_id` 与已确认 `fact_ids`。
+4) **OUTPUT** —— 后台 `asyncio.Task`（无事件循环时返回 `None`）。
+5) **HAPPY** —— 获取并发护栏后通过 `scoped_session(user_id)` 加载已确认事实并调用 `index_facts_batch`。
+6) **EDGE** —— 后台失败仅记录日志不抛异常，绝不拖垮批量确认主流程。
 
 ---
 
