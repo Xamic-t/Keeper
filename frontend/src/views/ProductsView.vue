@@ -20,7 +20,7 @@ import {
   KSegmented,
   KSelect,
   KSheet,
-  KSpinner,
+  KSkeleton,
   KSwitch,
   KTextarea,
   useConfirm,
@@ -452,12 +452,9 @@ onMounted(() => {
       </form>
     </div>
 
-    <div v-if="loading" class="flex items-center gap-2 py-10 text-[14px] text-ink-3">
-      <KSpinner size="sm" />
-      <span>加载中…</span>
-    </div>
+    <KSkeleton v-if="loading" variant="products" />
 
-    <div v-else-if="products.length" class="divide-y divide-line border-t border-b border-line">
+    <div v-else-if="products.length" class="k-fade-in divide-y divide-line border-t border-b border-line">
       <div
         v-for="item in products"
         :key="item.id"

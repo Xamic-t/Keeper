@@ -67,7 +67,12 @@ const recommendationHeading = computed(() => {
         </KButton>
       </div>
 
-      <div v-if="inferredPrefs.length" class="divide-y divide-line border-t border-b border-line">
+      <TransitionGroup
+        v-if="inferredPrefs.length"
+        name="k-list"
+        tag="div"
+        class="divide-y divide-line border-t border-b border-line"
+      >
         <article
           v-for="pref in inferredPrefs"
           :key="pref.id"
@@ -119,7 +124,7 @@ const recommendationHeading = computed(() => {
             </button>
           </div>
         </article>
-      </div>
+      </TransitionGroup>
 
       <p v-else-if="preferenceFactCount < 3" class="text-[13px] text-ink-3">
         多记录几条 TA 的偏好后，将自动为你匹配合适产品。

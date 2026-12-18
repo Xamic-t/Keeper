@@ -27,6 +27,7 @@ import {
   KMenu,
   KSelect,
   KSheet,
+  KSkeleton,
   KSpinner,
   KTabs,
   KTag,
@@ -392,13 +393,15 @@ async function refreshRecommendations(temporary = false) {
 }
 
 async function dismissRecommendation(pref: InferredPreferenceOut) {
+  // 乐观更新：零延迟移除，失败自动回滚并 Toast 提示
+  const prev = [...inferredPrefs.value]
+  inferredPrefs.value = inferredPrefs.value.filter((item) => item.id !== pref.id)
   try {
     await api.post(`/inferred-preferences/${pref.id}/dismiss`)
-    // 本地更新视图不重拉全页，避免屏幕跳动
-    inferredPrefs.value = inferredPrefs.value.filter((item) => item.id !== pref.id)
     toast.info(`已忽略「${pref.label}」，后续不再推同类品`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '操作失败')
+    inferredPrefs.value = prev
+    toast.error(err instanceof Error ? err.message : '忽略失败，已恢复')
   }
 }
 
@@ -567,29 +570,36 @@ async function addTag() {
 }
 
 async function togglePin(tag: PersonTagOut) {
-  if (tagBusy.value) return
-  tagBusy.value = true
+  if (!detail.value) return
+  // 乐观更新：立即翻转置顶并重排，失败自动回滚并 Toast 提示
+  const prevTags = (detail.value.person_tags ?? []).map((t) => ({ ...t }))
+  const nextPinned = !tag.is_pinned
+  const nextTags = prevTags
+    .map((t) => (t.id === tag.id ? { ...t, is_pinned: nextPinned } : t))
+    .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned))
+  detail.value = { ...detail.value, person_tags: nextTags }
   try {
-    await api.patch(`/persons/${personId.value}/tags/${tag.id}`, { is_pinned: !tag.is_pinned })
-    await refreshDetailOnly()
+    await api.patch(`/persons/${personId.value}/tags/${tag.id}`, { is_pinned: nextPinned })
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '置顶没改成功')
-  } finally {
-    tagBusy.value = false
+    if (detail.value) detail.value = { ...detail.value, person_tags: prevTags }
+    toast.error(err instanceof Error ? err.message : '置顶没改成功，已恢复')
   }
 }
 
 async function removeTag(tag: PersonTagOut) {
-  if (tagBusy.value) return
-  tagBusy.value = true
+  if (!detail.value) return
+  // 乐观更新：立即移除标签，失败自动回滚并 Toast 提示
+  const prevTags = (detail.value.person_tags ?? []).map((t) => ({ ...t }))
+  detail.value = {
+    ...detail.value,
+    person_tags: prevTags.filter((t) => t.id !== tag.id),
+  }
   try {
     await api.delete(`/persons/${personId.value}/tags/${tag.id}`)
     toast.success('标签已删')
-    await refreshDetailOnly()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '标签删不掉')
-  } finally {
-    tagBusy.value = false
+    if (detail.value) detail.value = { ...detail.value, person_tags: prevTags }
+    toast.error(err instanceof Error ? err.message : '标签删不掉，已恢复')
   }
 }
 
@@ -841,14 +851,11 @@ watch(personId, (next, prev) => {
         </div>
       </div>
 
-      <div v-if="loading" class="flex items-center gap-2 py-10 text-[14px] text-ink-3">
-        <KSpinner size="sm" />
-        <span>加载中…</span>
-      </div>
+      <KSkeleton v-if="loading" variant="detail" />
 
       <div
         v-else-if="detail"
-        class="flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_296px] @[900px]/app:items-start @[900px]/app:gap-[52px]"
+        class="k-fade-in flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_296px] @[900px]/app:items-start @[900px]/app:gap-[52px]"
       >
         <!-- 主列 -->
         <div class="contents @[900px]/app:block">
