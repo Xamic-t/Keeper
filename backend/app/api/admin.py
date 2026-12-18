@@ -24,6 +24,7 @@ from app.core.response import DataResponse, PageResponse, ok, page_meta
 from app.deps import CurrentUser, Pagination, get_session, require_csrf, require_owner
 from app.models.user import User
 from app.services import admin as admin_service
+from app.services import invite as invite_service
 from app.services import job_queue
 
 router = APIRouter(prefix="/admin/users", tags=["admin"])
@@ -213,6 +214,28 @@ class RetryJobsOut(BaseModel):
     requeued: int
 
 
+class InviteCreateIn(BaseModel):
+    count: int = Field(default=1, ge=1, le=20)
+    plan_tier: Literal["trial", "standard", "pro"] = "standard"
+    expires_in_days: int | None = Field(default=30, ge=1, le=365)
+    note: str | None = Field(default=None, max_length=120)
+
+
+class InviteCodeOut(BaseModel):
+    id: int
+    code: str
+    plan_tier: str
+    note: str | None = None
+    status: str
+    expires_at: datetime | None = None
+    created_by_username: str | None = None
+    used_by: int | None = None
+    used_by_username: str | None = None
+    used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    created_at: datetime
+
+
 @overview_router.get(
     "/audit-logs",
     response_model=PageResponse[AuditLogOut],
@@ -283,3 +306,73 @@ async def retry_failed_jobs(
     if requeued > 0:
         await job_queue.run_worker_tick(max_per_user=10)
     return ok(RetryJobsOut(requeued=requeued))
+
+
+@overview_router.get(
+    "/invites",
+    response_model=DataResponse[list[InviteCodeOut]],
+    summary="一次性邀请码列表（仅 owner）",
+)
+async def list_invites(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """查看所有已发放邀请码及其核销/过期/作废状态。"""
+    items = await invite_service.list_invites(session)
+    return ok([InviteCodeOut(**item) for item in items])
+
+
+def _invite_out(row: Any, *, created_by_username: str | None = None) -> InviteCodeOut:
+    return InviteCodeOut(
+        id=row.id or 0,
+        code=row.code,
+        plan_tier=row.plan_tier,
+        note=row.note,
+        status=invite_service.compute_invite_status(row),
+        expires_at=row.expires_at,
+        created_by_username=created_by_username,
+        used_by=row.used_by,
+        used_at=row.used_at,
+        revoked_at=row.revoked_at,
+        created_at=row.created_at,
+    )
+
+
+@overview_router.post(
+    "/invites",
+    response_model=DataResponse[list[InviteCodeOut]],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+    summary="批量生成一次性邀请码（仅 owner）",
+)
+async def create_invites(
+    payload: InviteCreateIn,
+    actor: Annotated[CurrentUser, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """生成 1-20 个一次性邀请码并绑定套餐档位与有效期。"""
+    rows = await invite_service.create_invites(
+        session,
+        actor_id=actor.id,
+        count=payload.count,
+        plan_tier=payload.plan_tier,
+        expires_in_days=payload.expires_in_days,
+        note=payload.note,
+    )
+    return ok([_invite_out(row, created_by_username=actor.username) for row in rows])
+
+
+@overview_router.post(
+    "/invites/{invite_id}/revoke",
+    response_model=DataResponse[InviteCodeOut],
+    dependencies=[Depends(require_csrf)],
+    summary="作废未使用的一次性邀请码（仅 owner）",
+)
+async def revoke_invite(
+    invite_id: int,
+    actor: Annotated[CurrentUser, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """作废指定邀请码；已被使用的不可作废。"""
+    row = await invite_service.revoke_invite(session, invite_id=invite_id, actor_id=actor.id)
+    return ok(_invite_out(row))

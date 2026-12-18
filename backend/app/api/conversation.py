@@ -25,6 +25,7 @@ from app.services import assistant_stream, chat_intent, harness
 from app.services import conversation as conversation_service
 from app.services import ingest as ingest_service
 from app.services import product_import as product_import_service
+from app.services import quota as quota_service
 
 router = APIRouter(prefix="/conversation", tags=["conversation"])
 
@@ -167,8 +168,12 @@ def _sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-async def _to_sse(user_id: int, text: str) -> AsyncIterator[str]:
-    async for event in assistant_stream.stream_events(user_id, text):
+async def _to_sse(
+    user_id: int, text: str, quota_warning: str | None = None
+) -> AsyncIterator[str]:
+    async for event in assistant_stream.stream_events(
+        user_id, text, quota_warning=quota_warning
+    ):
         yield _sse(event)
 
 
@@ -181,12 +186,10 @@ async def stream_turn(
     payload: TurnIn,
     user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> StreamingResponse:
-    """事件类型：thinking / tool_call / tool_result / final / notice / done。
-
-    前端用 fetch + ReadableStream 读，不用 EventSource（那个只能 GET、带不了 CSRF 头）。
-    """
+    """事件类型：tool_call / tool_result / final / notice / done。超配额直接 429。"""
+    qres = await quota_service.consume_in_scoped_session(user.id, kind="chat", amount=1)
     return StreamingResponse(
-        _to_sse(user.id, payload.text.strip()),
+        _to_sse(user.id, payload.text.strip(), qres.warning),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -21,6 +21,7 @@ from app.services import conversation as conversation_service
 from app.services import extract as extract_service
 from app.services import preference_inference as preference_service
 from app.services import profile as profile_service
+from app.services import quota as quota_service
 from app.services import reminder as reminder_service
 from app.services import settings as settings_service
 
@@ -80,6 +81,35 @@ class TestResultOut(BaseModel):
     channel: str
 
 
+class QuotaMetricOut(BaseModel):
+    used: int
+    limit: int
+    remaining: int
+    ratio: float
+    warning: bool
+    exceeded: bool
+
+
+class QuotaPairOut(BaseModel):
+    daily: QuotaMetricOut
+    monthly: QuotaMetricOut
+
+
+class QuotaAsrOut(QuotaPairOut):
+    monthly_minutes: QuotaMetricOut
+
+
+class QuotaStatusOut(BaseModel):
+    plan_tier: str
+    date: str
+    month: str
+    warn_ratio: float
+    extract: QuotaPairOut
+    chat: QuotaPairOut
+    asr: QuotaAsrOut
+    warnings: list[str]
+
+
 def _settings_out(
     keep_images: bool, threshold: Decimal, channels: list[NotificationChannel]
 ) -> SettingsOut:
@@ -122,6 +152,19 @@ async def get_settings(
     """返回用户设置与已配置的推送通道。"""
     keep_images, threshold, channels = await settings_service.load(session, user.id)
     return ok(_settings_out(keep_images, threshold, channels))
+
+
+@router.get(
+    "/settings/quota",
+    response_model=DataResponse[QuotaStatusOut],
+    summary="当前账号 AI 配额与用量状态",
+)
+async def get_quota(
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """返回租户套餐档位、日/月用量与 80% 软预警。"""
+    return ok(QuotaStatusOut(**(await quota_service.get_quota_status(session, user_id=user.id))))
 
 
 @router.patch(

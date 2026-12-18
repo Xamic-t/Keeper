@@ -180,7 +180,7 @@ async def upload_audio(
     """接收一条语音，去重存盘后异步转写并复用 text 抽取链路（批次 5）。"""
     limit = settings.max_audio_mb * 1024 * 1024
     item = ingest_service.build_audio_item(file.filename, await file.read(limit + 1), duration_s)
-    result = await ingest_service.ingest_audio(session, user.id, item, person_id)
+    result = await ingest_service.ingest_audio(session, user.id, item, person_id, duration_s)
     targets = ingest_service.extraction_targets([result])
     for raw_input_id in targets:
         await job_queue.enqueue(

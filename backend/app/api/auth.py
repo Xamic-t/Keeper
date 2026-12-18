@@ -19,6 +19,7 @@ from app.deps import CurrentUser, get_current_user, get_raw_session, get_session
 from app.models.user import User
 from app.services import auth as auth_service
 from app.services import harness
+from app.services import invite as invite_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -31,6 +32,15 @@ class LoginRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=100, description="用户名 / 手机号 / 邮箱")
     password: str = Field(min_length=1, max_length=128)
+
+
+class InviteRegisterRequest(BaseModel):
+    """凭一次性邀请码自助注册入参。"""
+
+    invite_code: str = Field(min_length=4, max_length=32, description="一次性邀请码")
+    username: str = Field(min_length=1, max_length=100, description="用户名 / 手机号 / 邮箱")
+    password: str = Field(min_length=8, max_length=128, description="登录密码 8-128 位")
+    display_name: str | None = Field(default=None, max_length=100)
 
 
 class UserOut(BaseModel):
@@ -141,6 +151,43 @@ async def login(
     _set_auth_cookies(response, user_out.id, csrf_token)
     # 顺手预热助理的 Harness 进程（26 秒冷启动挪到用户还在点页面的时候）。
     # 后台跑，失败了只记日志：预热是优化，不是登录的前置条件。
+    harness.schedule_prewarm(user_out.id)
+    return ok(LoginData(user=user_out, csrf_token=csrf_token))
+
+
+@router.post(
+    "/register",
+    response_model=DataResponse[LoginData],
+    summary="凭一次性邀请码自助注册",
+    status_code=status.HTTP_201_CREATED,
+)
+async def register_with_invite(
+    request: Request,
+    payload: InviteRegisterRequest,
+    response: Response,
+    session: Annotated[AsyncSession, Depends(get_raw_session)],
+) -> dict[str, Any]:
+    """核销一次性邀请码并创建普通账号，自动激活对应套餐配额与登录态。"""
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = login_limiter.check(client_ip)
+    if not allowed:
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "尝试太频繁，请稍后再试",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"retry_after": retry_after},
+        )
+    user, _tier = await invite_service.register_with_invite(
+        session,
+        invite_code=payload.invite_code,
+        username=payload.username,
+        password=payload.password,
+        display_name=payload.display_name,
+    )
+    login_limiter.reset(client_ip)
+    user_out = _user_out(user)
+    csrf_token = generate_csrf_token()
+    _set_auth_cookies(response, user_out.id, csrf_token)
     harness.schedule_prewarm(user_out.id)
     return ok(LoginData(user=user_out, csrf_token=csrf_token))
 

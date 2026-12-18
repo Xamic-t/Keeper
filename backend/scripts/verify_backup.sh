@@ -21,21 +21,23 @@ cd "$(dirname "$0")/../.."   # 仓库根
 BACKUP_FILE="${1:-}"
 TARGET_DB="${2:-keeper_restore_check_$(date +%Y%m%d-%H%M%S)}"
 
-# 27 张表：users + catalog_chunks + 25 张业务表（docs/06）。少一张说明备份不完整。
+# 30 张表：users + catalog_chunks + invite_codes + 27 张业务表（docs/06）。少一张说明备份不完整。
 EXPECTED_TABLES=(
-  users catalog_chunks persons relationships facts tags events reminders todos ledger
+  users catalog_chunks invite_codes persons relationships facts tags events reminders todos ledger
   raw_inputs chat_segments extraction_logs notification_channels
   chat_messages vector_chunks agent_runs admin_audit_logs
   profile_fields todo_templates todo_reminders person_tags temperature_snapshots
   inferred_preferences products sync_devices background_jobs
+  tenant_quotas ai_usage_daily
 )
-# 25 张必须开 RLS 的表（users / catalog_chunks 按设计不开，见 ARCHITECTURE 15.5）
+# 27 张必须开 RLS 的表（users / catalog_chunks / invite_codes 按设计不开，见 ARCHITECTURE 15.5）
 RLS_TABLES=(
   persons relationships facts tags events reminders todos ledger
   raw_inputs chat_segments extraction_logs notification_channels
   chat_messages vector_chunks agent_runs admin_audit_logs
   profile_fields todo_templates todo_reminders person_tags temperature_snapshots
   inferred_preferences products sync_devices background_jobs
+  tenant_quotas ai_usage_daily
 )
 
 fail() { echo "❌ $*" >&2; exit 1; }

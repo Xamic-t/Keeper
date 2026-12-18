@@ -9,6 +9,7 @@ from app.models.chat import ChatMessage
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
+from app.models.invite import InviteCode
 from app.models.job import BackgroundJob
 from app.models.ledger import Ledger
 from app.models.log import ExtractionLog
@@ -18,6 +19,7 @@ from app.models.person_tag import PersonTag
 from app.models.preference import CatalogChunk, InferredPreference
 from app.models.product import Product
 from app.models.profile_field import ProfileField
+from app.models.quota import AiUsageDaily, TenantQuota
 from app.models.relationship import Relationship
 from app.models.sync_device import SyncDevice
 from app.models.temperature import TemperatureSnapshot
@@ -30,6 +32,7 @@ from app.models.vector import VectorChunk
 __all__ = [
     "AdminAuditLog",
     "AgentRun",
+    "AiUsageDaily",
     "BackgroundJob",
     "CatalogChunk",
     "ChatMessage",
@@ -38,6 +41,7 @@ __all__ = [
     "ExtractionLog",
     "Fact",
     "InferredPreference",
+    "InviteCode",
     "Ledger",
     "NotificationChannel",
     "Person",
@@ -50,6 +54,7 @@ __all__ = [
     "TemperatureSnapshot",
     "Reminder",
     "Tag",
+    "TenantQuota",
     "Todo",
     "TodoReminder",
     "TodoTemplate",

@@ -28,6 +28,7 @@ from app.config import settings
 RLS_EXEMPT: dict[str, str] = {
     "users": "登录前查询，此时无 app.user_id（ARCHITECTURE §15.5）",
     "catalog_chunks": "公共礼赠词典表（零用户数据，keeper_app 仅 SELECT，docs/06 §5.19）",
+    "invite_codes": "自助注册前核销邀请码（无 app.user_id，零客户隐私，docs/06 §15.3）",
 }
 
 # 不是业务表：Alembic 自己的版本表，不参与隔离审计。
@@ -42,6 +43,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
     {
         "admin_audit_logs",
         "agent_runs",
+        "ai_usage_daily",
         "background_jobs",
         "chat_messages",
         "chat_segments",
@@ -61,6 +63,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "sync_devices",
         "tags",
         "temperature_snapshots",
+        "tenant_quotas",
         "todo_reminders",
         "todo_templates",
         "todos",
@@ -166,7 +169,7 @@ def test_business_table_count_matches_architecture() -> None:
     2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）、
     `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）。
     """
-    assert len(_business_tables()) == 25
+    assert len(_business_tables()) == 27
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 

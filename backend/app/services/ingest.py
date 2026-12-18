@@ -27,6 +27,7 @@ from app.models.person import Person
 from app.models.vector import VectorChunk
 from app.services import extract, storage
 from app.services import person as person_service
+from app.services import quota as quota_service
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,12 @@ async def ingest_images(
             )
         )
 
+    non_dup_count = sum(1 for item in results if not item.duplicate and item.status == "pending")
     try:
+        if non_dup_count > 0:
+            await quota_service.check_and_consume(
+                session, user_id=user_id, kind="extract", amount=non_dup_count
+            )
         await session.commit()
     except Exception:
         # commit 失败 = 这批 raw_inputs 一行都没进去，刚落盘的图全是孤儿。
@@ -217,6 +223,8 @@ async def ingest_text(
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
+    await quota_service.check_and_consume(session, user_id=user_id, kind="extract", amount=1)
+
     raw_input = RawInput(
         user_id=user_id,
         person_id=person_id,
@@ -234,8 +242,9 @@ async def ingest_audio(
     user_id: int,
     item: UploadItem,
     person_id: int | None = None,
+    duration_s: float | None = None,
 ) -> IngestResult:
-    """接收一条语音：sha256 去重、落盘写 raw_inputs(kind='audio')，供后台转写并抽取。"""
+    """接收一条语音：sha256 去重、配额校验、落盘写 raw_inputs(kind='audio')，供后台转写并抽取。"""
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
@@ -249,6 +258,14 @@ async def ingest_audio(
             duplicate=True,
             existing_id=duplicate.id,
         )
+
+    await quota_service.check_and_consume(
+        session,
+        user_id=user_id,
+        kind="asr",
+        amount=1,
+        audio_seconds=int(round(duration_s)) if duration_s else 30,
+    )
 
     raw_input = RawInput(
         user_id=user_id,

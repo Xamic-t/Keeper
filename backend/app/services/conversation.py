@@ -43,6 +43,7 @@ from app.services import extract as extract_service
 from app.services import ingest as ingest_service
 from app.services import ledger as ledger_service
 from app.services import product_import as product_import_service
+from app.services import quota as quota_service
 from app.services import rag as rag_service
 from app.services import todo as todo_service
 from app.services.ingest import UploadItem
@@ -1156,6 +1157,7 @@ async def run_turn(
     image: UploadItem | None = None,
     attachment: SpreadsheetUpload | None = None,
     reuse_user_message_id: int | None = None,
+    check_quota: bool = True,
 ) -> TurnResult:
     """一轮对话：意图路由 →（产品表/清单暂存 | 聊天投喂 | 调模型执行动作）→ 落库。
 
@@ -1163,6 +1165,8 @@ async def run_turn(
     已经落库了；重试再插一条就会出现两个一模一样的绿气泡。所以重试直接复用那一条。
     """
     if reuse_user_message_id is not None:
+        if check_quota:
+            await quota_service.check_and_consume(session, user_id=user_id, kind="chat", amount=1)
         return await _retry_turn(session, user_id, reuse_user_message_id)
 
     cleaned = _validate(text, image is not None or attachment is not None)
@@ -1183,6 +1187,9 @@ async def run_turn(
             return staged_turn
     if image is None and decision.intent == "ingest_chat_material":
         return await run_chat_ingest_turn(session, user_id, text=cleaned)
+
+    if check_quota:
+        await quota_service.check_and_consume(session, user_id=user_id, kind="chat", amount=1)
 
     raw_input_id: int | None = None
     image_note = ""
@@ -1354,10 +1361,12 @@ async def record_exchange(
         return user_message.id, assistant_message.id
 
 
-async def run_turn_scoped(user_id: int, *, text: str) -> TurnResult:
+async def run_turn_scoped(
+    user_id: int, *, text: str, check_quota: bool = False
+) -> TurnResult:
     """给 SSE 降级路径用：自己开一个带 RLS 变量的 session 跑一轮原生对话。"""
     async with scoped_session(user_id) as session:
-        return await run_turn(session, user_id, text=text)
+        return await run_turn(session, user_id, text=text, check_quota=check_quota)
 
 
 async def run_product_text_turn_scoped(user_id: int, *, text: str) -> TurnResult | None:

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type {
+  QuotaStatusOut,
   SettingsOut,
   SyncDeviceCreatedOut,
   SyncDeviceOut,
@@ -35,6 +36,7 @@ const confirm = useConfirm()
 
 const demoMode = demoEnabled()
 const settings = ref<SettingsOut | null>(null)
+const quota = ref<QuotaStatusOut | null>(null)
 const channelKind = ref<'wecom' | 'pushplus'>('wecom')
 const channelName = ref('')
 const channelSecret = ref('')
@@ -117,6 +119,22 @@ async function guard<T>(action: () => Promise<T>, fallback: string): Promise<T |
 async function load() {
   const data = await guard(() => api.get<SettingsOut>('/settings'), '设置没取到，刷新试试')
   if (data) settings.value = data
+}
+
+async function loadQuota() {
+  if (demoMode) return
+  try {
+    quota.value = await api.get<QuotaStatusOut>('/settings/quota')
+  } catch {
+    // 非核心展示，不阻断设置页
+  }
+}
+
+const PLAN_LABELS: Record<string, string> = {
+  trial: '体验版',
+  standard: '标准版',
+  pro: '专业版',
+  unlimited: '管理员（无上限）',
 }
 
 // ── 每日待办模板 ─────────────────────────────────────────
@@ -325,6 +343,7 @@ async function changePassword() {
 
 onMounted(() => {
   void load()
+  void loadQuota()
   void loadTemplates()
   void loadSyncDevices()
   applyFontSize(fontSize.value)
@@ -398,6 +417,45 @@ const keepOriginal = computed({
 
         <!-- 账号与安全 -->
         <section v-if="group === 'account'" class="space-y-8">
+          <div v-if="quota" data-testid="settings-quota-panel">
+            <SectionHeader title="AI 额度与用量">
+              <template #right>
+                <KBadge>{{ PLAN_LABELS[quota.plan_tier] ?? quota.plan_tier }}</KBadge>
+              </template>
+            </SectionHeader>
+            <div
+              v-if="quota.warnings.length"
+              class="mt-3 rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13px] text-seal"
+              data-testid="settings-quota-warnings"
+            >
+              <p v-for="w in quota.warnings" :key="w">{{ w }}</p>
+            </div>
+            <div class="mt-3 divide-y divide-line border-t border-b border-line text-[13.5px]">
+              <div class="flex items-center justify-between py-2.5">
+                <span class="text-ink-2">AI 抽取（今日 / 本月）</span>
+                <span class="font-mono text-ink">
+                  {{ quota.extract.daily.used }}/{{ quota.extract.daily.limit }} ·
+                  {{ quota.extract.monthly.used }}/{{ quota.extract.monthly.limit }}
+                </span>
+              </div>
+              <div class="flex items-center justify-between py-2.5">
+                <span class="text-ink-2">助理对话（今日 / 本月）</span>
+                <span class="font-mono text-ink">
+                  {{ quota.chat.daily.used }}/{{ quota.chat.daily.limit }} ·
+                  {{ quota.chat.monthly.used }}/{{ quota.chat.monthly.limit }}
+                </span>
+              </div>
+              <div class="flex items-center justify-between py-2.5">
+                <span class="text-ink-2">语音转写（今日 / 本月 / 时长）</span>
+                <span class="font-mono text-ink">
+                  {{ quota.asr.daily.used }}/{{ quota.asr.daily.limit }} ·
+                  {{ quota.asr.monthly.used }}/{{ quota.asr.monthly.limit }} ·
+                  {{ quota.asr.monthly_minutes.used }}/{{ quota.asr.monthly_minutes.limit }} 分
+                </span>
+              </div>
+            </div>
+          </div>
+
           <div>
             <SectionHeader title="改密码" />
             <form class="mt-4 space-y-3.5" @submit.prevent="changePassword">
