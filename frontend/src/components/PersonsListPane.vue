@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type { Circle, PersonListItem, PromotionCandidateOut, TagOut } from '@/api/types'
@@ -16,10 +17,14 @@ import {
   useToast,
 } from '@/ui'
 
+const PersonImportSheet = defineAsyncComponent(() => import('@/components/PersonImportSheet.vue'))
+
 defineProps<{
   selectedId?: number | null
 }>()
 
+const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const personsStore = usePersonsStore()
 
@@ -38,6 +43,8 @@ const tagFilter = ref('')
 const loading = ref(!personsStore.loadedCircle.core)
 const listError = ref('')
 const showCreate = ref(false)
+const showImport = ref(false)
+const importMounted = ref(false)
 const nickname = ref('')
 const createCircle = ref<Circle>('core')
 const creating = ref(false)
@@ -157,6 +164,18 @@ function openCreate() {
   showCreate.value = true
 }
 
+function openImport() {
+  importMounted.value = true
+  showImport.value = true
+}
+
+function onImported() {
+  personsStore.reset()
+  void load({ silent: true })
+  void loadTags()
+  void loadPromotions()
+}
+
 function switchCircle(next: string) {
   const target: Circle = next === 'pool' ? 'pool' : 'core'
   if (circle.value === target) return
@@ -243,6 +262,10 @@ onMounted(() => {
   void load()
   void loadTags()
   void loadPromotions()
+  if (route.query.import === '1') {
+    openImport()
+    void router.replace({ query: { ...route.query, import: undefined } })
+  }
 })
 
 onUnmounted(clearSearchTimer)
@@ -266,10 +289,15 @@ defineExpose({
             核心圈 {{ coreCount }} 位 · 泛客池 {{ poolCount }} 位
           </p>
         </div>
-        <KButton variant="line" size="sm" @click="openCreate">
-          <KIcon name="plus" :size="15" />
-          <span>新建</span>
-        </KButton>
+        <div class="flex items-center gap-1.5">
+          <KButton variant="line" size="sm" data-testid="persons-import-btn" @click="openImport">
+            <span>导入</span>
+          </KButton>
+          <KButton variant="line" size="sm" @click="openCreate">
+            <KIcon name="plus" :size="15" />
+            <span>新建</span>
+          </KButton>
+        </div>
       </div>
     </header>
 
@@ -460,5 +488,11 @@ defineExpose({
         </KButton>
       </template>
     </KSheet>
+
+    <PersonImportSheet
+      v-if="importMounted"
+      v-model:open="showImport"
+      @imported="onImported"
+    />
   </div>
 </template>

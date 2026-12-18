@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type {
@@ -28,6 +28,7 @@ import {
   type TabItem,
 } from '@/ui'
 
+const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -44,7 +45,11 @@ const error = ref('')
 const message = ref('')
 
 type Group = 'account' | 'remind' | 'sync' | 'data' | 'look' | 'assistant' | 'about'
-const group = ref<Group>('account')
+const VALID_GROUPS = new Set<Group>(['account', 'remind', 'sync', 'data', 'look', 'assistant', 'about'])
+const initialTab = typeof route.query.tab === 'string' && VALID_GROUPS.has(route.query.tab as Group)
+  ? (route.query.tab as Group)
+  : 'account'
+const group = ref<Group>(initialTab)
 
 const GROUP_TABS: TabItem[] = [
   { key: 'account', label: '账号与安全', testId: 'settings-tab-account' },

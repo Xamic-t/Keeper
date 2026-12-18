@@ -229,6 +229,13 @@ export interface TodoTemplateOut {
   created_at: string
 }
 
+export interface OnboardingOut {
+  show: boolean
+  confirmed_persons: number
+  confirmed_facts: number
+  has_channel: boolean
+}
+
 export interface TodayView {
   date: string
   tasks: TaskItem[]
@@ -236,6 +243,7 @@ export interface TodayView {
   pending_count: number
   pending_preview: { fact_id: number; nickname: string; content: string } | null
   recent: { kind: string; person_id: number; nickname: string; content: string; at: string }[]
+  onboarding?: OnboardingOut
   degraded: boolean
 }
 
@@ -574,4 +582,38 @@ export interface InviteCodeOut {
   used_at: string | null
   revoked_at: string | null
   created_at: string
+}
+
+export interface PersonImportRowPreviewOut {
+  row_index: number
+  nickname: string
+  aliases: string[]
+  circle: Circle
+  roles: string[]
+  birthday_type: 'solar' | 'lunar' | null
+  birthday_solar: string | null
+  birthday_lunar: { month: number; day: number; is_leap?: boolean } | null
+  taboo: string[]
+  gift_budget_min: string | null
+  gift_budget_max: string | null
+  note: string | null
+  matched_person_id: number | null
+  matched_nickname: string | null
+  match_reason: string | null
+  default_action: 'create' | 'merge' | 'skip'
+}
+
+export interface PersonImportPreviewOut {
+  headers: string[]
+  suggested_mapping: Record<string, string | null>
+  total_rows: number
+  duplicate_count: number
+  items: PersonImportRowPreviewOut[]
+}
+
+export interface PersonImportConfirmOut {
+  created: number
+  merged: number
+  skipped: number
+  person_ids: number[]
 }

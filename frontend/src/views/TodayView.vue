@@ -42,6 +42,17 @@ const regeneratingId = ref<number | null>(null)
 const inFlightKeys = ref<Set<string>>(new Set())
 const showDone = ref(false)
 const weekLoaded = ref(false)
+const ONBOARDING_DISMISS_KEY = 'keeper-onboarding-dismissed'
+const onboardingDismissed = ref(window.localStorage.getItem(ONBOARDING_DISMISS_KEY) === '1')
+
+const showOnboarding = computed(
+  () => Boolean(view.value?.onboarding?.show) && !onboardingDismissed.value,
+)
+
+function dismissOnboarding() {
+  onboardingDismissed.value = true
+  window.localStorage.setItem(ONBOARDING_DISMISS_KEY, '1')
+}
 
 function showError(err: unknown, fallback: string) {
   error.value = err instanceof Error ? err.message : fallback
@@ -295,6 +306,99 @@ onMounted(() => {
     >
       <!-- 主栏 -->
       <div class="contents @[900px]/app:block">
+        <!-- 新手 3 步开箱引导卡（仅 0 联系人账号展示，入档后自动隐身） -->
+        <section
+          v-if="showOnboarding"
+          data-testid="today-onboarding-card"
+          class="order-0 mb-6 rounded-[12px] border border-line bg-surface p-5"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="text-[11.5px] font-semibold tracking-[0.06em] text-seal">开箱指引</p>
+              <h2 class="mt-1 font-serif text-[20px] font-bold leading-snug text-ink">
+                三步上手，把老客装进档案
+              </h2>
+              <p class="mt-1 text-[13px] text-ink-2">
+                已有联系人入档后本指引会自动隐身，绝不打扰日常使用。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="shrink-0 text-[12.5px] text-ink-3 hover:text-ink"
+              @click="dismissOnboarding"
+            >
+              暂不显示
+            </button>
+          </div>
+
+          <ol class="mt-4 divide-y divide-line border-t border-line text-[13.5px]">
+            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div>
+                <span class="font-medium text-ink">① 导入老客表或传 1 张聊天截图</span>
+                <p class="mt-0.5 text-[12.5px] text-ink-3">
+                  支持 Excel / CSV 批量导入查重，或直接上传微信截图让系统抽取。
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <KButton
+                  variant="primary"
+                  size="sm"
+                  data-testid="onboarding-import-persons"
+                  @click="router.push({ name: 'persons', query: { import: '1' } })"
+                >
+                  导入名单
+                </KButton>
+                <KButton
+                  variant="line"
+                  size="sm"
+                  @click="router.push({ name: 'ingest' })"
+                >
+                  传 1 张图
+                </KButton>
+              </div>
+            </li>
+
+            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div>
+                <span class="font-medium text-ink">② 确认页核对并盖章入档</span>
+                <p class="mt-0.5 text-[12.5px] text-ink-3">
+                  {{
+                    view.pending_count > 0
+                      ? `当前已有 ${view.pending_count} 条待确认，点开即可一键入档。`
+                      : 'AI 抽取的所有新人与事实都会先进确认队列，经你点头才算数。'
+                  }}
+                </p>
+              </div>
+              <KButton
+                variant="line"
+                size="sm"
+                @click="router.push({ name: 'confirm' })"
+              >
+                去确认
+              </KButton>
+            </li>
+
+            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div>
+                <span class="font-medium text-ink">③ 配置企微 / PushPlus 推送</span>
+                <p class="mt-0.5 text-[12.5px] text-ink-3">
+                  {{
+                    view.onboarding?.has_channel
+                      ? '已配置推送通道，生日与结款到期会自动提醒。'
+                      : '配好推送通道后，重要客人生日、结款与回访提醒会自动送达。'
+                  }}
+                </p>
+              </div>
+              <KButton
+                variant="line"
+                size="sm"
+                @click="router.push({ name: 'settings', query: { tab: 'remind' } })"
+              >
+                {{ view.onboarding?.has_channel ? '已配置' : '去配置' }}
+              </KButton>
+            </li>
+          </ol>
+        </section>
         <!-- 该联系的（提醒） -->
         <section v-if="openReminders.length" class="order-1 mt-6 @[900px]/app:mt-0">
           <SectionHeader title="该联系的" :count="openReminders.length" />

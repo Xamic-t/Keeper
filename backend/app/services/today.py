@@ -21,6 +21,7 @@ from app.core.clock import local_today
 from app.models.event import Event, Reminder
 from app.models.fact import Fact
 from app.models.ledger import Ledger
+from app.models.notification import NotificationChannel
 from app.models.person import Person
 from app.models.todo import Todo
 from app.services import todo as todo_service
@@ -58,6 +59,16 @@ class TaskItem:
 
 
 @dataclass(slots=True)
+class OnboardingStatus:
+    """新付费账号（0 联系人）3 步开箱引导状态；老账号 show=False 自动隐身。"""
+
+    show: bool = False
+    confirmed_persons: int = 0
+    confirmed_facts: int = 0
+    has_channel: bool = False
+
+
+@dataclass(slots=True)
 class TodayView:
     date: date
     tasks: list[TaskItem] = field(default_factory=list)
@@ -65,6 +76,7 @@ class TodayView:
     pending_count: int = 0
     pending_preview: dict[str, Any] | None = None
     recent: list[dict[str, Any]] = field(default_factory=list)
+    onboarding: OnboardingStatus = field(default_factory=OnboardingStatus)
     degraded: bool = False
 
 
@@ -294,6 +306,37 @@ async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
     return items[:RECENT_LIMIT]
 
 
+async def _onboarding_block(session: AsyncSession) -> OnboardingStatus:
+    """一次查询拿到新账号开箱引导状态（已确认人数 / 已确认事实数 / 活跃推送通道数）。"""
+    persons_cnt, facts_cnt, channels_cnt = (
+        await session.execute(
+            select(
+                select(func.count())
+                .select_from(Person)
+                .where(Person.status == "confirmed")
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(Fact)
+                .where(Fact.status == "confirmed")
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(NotificationChannel)
+                .where(NotificationChannel.is_active.is_(True))
+                .scalar_subquery(),
+            )
+        )
+    ).one()
+    p_cnt = int(persons_cnt or 0)
+    f_cnt = int(facts_cnt or 0)
+    c_cnt = int(channels_cnt or 0)
+    return OnboardingStatus(
+        show=p_cnt == 0,
+        confirmed_persons=p_cnt,
+        confirmed_facts=f_cnt,
+        has_channel=c_cnt > 0,
+    )
+
+
 async def get_today(session: AsyncSession, user_id: int, today: date | None = None) -> TodayView:
     """组装今日页。任何一块失败都不让整页崩，只标 degraded。"""
     reference = today or local_today()
@@ -335,5 +378,11 @@ async def get_today(session: AsyncSession, user_id: int, today: date | None = No
         # 用户看到的是「整页 degraded + 零任务」（2026-12-07，R2-04）。
         await session.rollback()
         view.degraded = True
+
+    try:
+        view.onboarding = await _onboarding_block(session)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding block failed kind=%s", type(exc).__name__)
+        await session.rollback()
 
     return view
