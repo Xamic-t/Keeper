@@ -2,25 +2,39 @@
 # Caddy 会自动申请并续期 Let's Encrypt 证书，不需要手动配 certbot
 
 yourdomain.com {
-	encode gzip
+	encode zstd gzip
 
-	# API 反代到 FastAPI
+	# API 反代到 FastAPI（禁止上游响应被代理缓存）
 	handle /api/* {
+		header Cache-Control "no-store"
 		reverse_proxy app:8000
 	}
 
-	# 前端 SPA
+	# 前端 SPA 与静态资源缓存策略
 	handle {
 		root * /srv
+
+		# Vite 带哈希构建产物长期不可变缓存
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+
+		# HTML 与 Service Worker 每次协商，确保新版本立刻生效
+		@html path / /index.html /sw.js /manifest.webmanifest
+		header @html Cache-Control "no-cache"
+
 		# 这一行不能少：否则刷新 /person/3 会 404
 		try_files {path} /index.html
 		file_server
 	}
 
-	# 安全响应头
+	# 商业级安全响应头（HTTPS 自动启用 HSTS）
 	header {
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy strict-origin-when-cross-origin
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Permissions-Policy "camera=(), geolocation=(), payment=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
 	}
 }

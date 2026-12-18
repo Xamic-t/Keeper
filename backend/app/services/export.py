@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sanitize import neutralize_formula_cell
 from app.models.event import Event
 from app.models.person import Person
 from app.models.product import Product
@@ -169,7 +170,12 @@ async def build_archive(session: AsyncSession) -> tempfile.SpooledTemporaryFile[
                 csv_buffer, fieldnames=["id", "nickname", "facts", "ledger", "events", "tags"]
             )
             writer.writeheader()
-            writer.writerows(index)
+            writer.writerows(
+                [
+                    {k: neutralize_formula_cell(v) for k, v in row.items()}
+                    for row in index
+                ]
+            )
             archive.writestr("index.csv", csv_buffer.getvalue())
             archive.writestr(
                 "README.txt",

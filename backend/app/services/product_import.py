@@ -25,6 +25,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.core.sanitize import strip_formula_prefix, validate_xlsx_archive
 from app.models.product import Product
 from app.services import product as product_service
 from app.services.vision import vision
@@ -237,10 +238,11 @@ def parse_spreadsheet(filename: str | None, content: bytes) -> tuple[list[str], 
             )
         reader = csv.reader(io.StringIO(decoded))
         for raw_row in reader:
-            cleaned_row = [str(cell or "").strip() for cell in raw_row]
+            cleaned_row = [strip_formula_prefix(str(cell or "")) for cell in raw_row]
             if any(cleaned_row):
                 rows.append(cleaned_row)
     else:
+        validate_xlsx_archive(content)
         try:
             wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         except Exception as exc:  # noqa: BLE001
@@ -254,7 +256,7 @@ def parse_spreadsheet(filename: str | None, content: bytes) -> tuple[list[str], 
             if ws is not None:
                 for raw_row in ws.iter_rows(values_only=True):
                     cleaned_row = [
-                        "" if cell is None else str(cell).strip() for cell in raw_row
+                        "" if cell is None else strip_formula_prefix(str(cell)) for cell in raw_row
                     ]
                     if any(cleaned_row):
                         rows.append(cleaned_row)
