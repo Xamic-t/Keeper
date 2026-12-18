@@ -5,14 +5,16 @@
 对应文档：specs/02-persons.md 5.2
 """
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field, PlainSerializer, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import AppError, ErrorCode
 from app.core.response import DataResponse, PageMeta, ok, page_meta
 from app.deps import (
     CurrentUser,
@@ -25,6 +27,7 @@ from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import circle_promotion as promotion_service
 from app.services import person as person_service
+from app.services import person_import as person_import_service
 from app.services import person_tag as person_tag_service
 from app.services import temperature as temperature_service
 from app.services.person import PersonDetailData, PersonSummary
@@ -271,6 +274,60 @@ class TagsOut(BaseModel):
     derived_tags: list[str]
 
 
+class PersonImportRowPreviewOut(BaseModel):
+    row_index: int
+    nickname: str
+    aliases: list[str] = Field(default_factory=list)
+    circle: Circle = "core"
+    roles: list[str] = Field(default_factory=lambda: ["customer"])
+    birthday_type: BirthdayType | None = None
+    birthday_solar: date | None = None
+    birthday_lunar: dict[str, Any] | None = None
+    taboo: list[str] = Field(default_factory=list)
+    gift_budget_min: Money | None = None
+    gift_budget_max: Money | None = None
+    note: str | None = None
+    matched_person_id: int | None = None
+    matched_nickname: str | None = None
+    match_reason: str | None = None
+    default_action: Literal["create", "merge", "skip"] = "create"
+
+
+class PersonImportPreviewOut(BaseModel):
+    headers: list[str]
+    suggested_mapping: dict[str, str | None]
+    total_rows: int
+    duplicate_count: int
+    items: list[PersonImportRowPreviewOut]
+
+
+class PersonImportConfirmItemIn(BaseModel):
+    action: Literal["create", "merge", "skip"] = "create"
+    nickname: str = Field(min_length=1, max_length=50)
+    aliases: list[str] = Field(default_factory=list)
+    circle: Circle = "core"
+    roles: list[str] = Field(default_factory=lambda: ["customer"])
+    birthday_type: BirthdayType | None = None
+    birthday_solar: date | None = None
+    birthday_lunar: dict[str, Any] | None = None
+    taboo: list[str] = Field(default_factory=list)
+    gift_budget_min: Decimal | None = Field(default=None, ge=0)
+    gift_budget_max: Decimal | None = Field(default=None, ge=0)
+    note: str | None = Field(default=None, max_length=2000)
+    matched_person_id: int | None = None
+
+
+class PersonImportConfirmIn(BaseModel):
+    items: list[PersonImportConfirmItemIn] = Field(min_length=1, max_length=500)
+
+
+class PersonImportConfirmOut(BaseModel):
+    created: int
+    merged: int
+    skipped: int
+    person_ids: list[int]
+
+
 # ---------- 转换（model → 响应模型） ----------
 
 
@@ -398,6 +455,110 @@ async def list_promotion_candidates(
             )
             for row in rows
         ]
+    )
+
+
+def _parse_mapping_json(raw: str | None) -> dict[str, str | None] | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "列映射参数格式错误", status_code=400) from exc
+    if not isinstance(parsed, dict):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "列映射参数格式错误", status_code=400)
+    return {str(k): (str(v) if v else None) for k, v in parsed.items()}
+
+
+def _preview_out(res: person_import_service.PersonImportPreviewResult) -> PersonImportPreviewOut:
+    return PersonImportPreviewOut(
+        headers=res.headers,
+        suggested_mapping=res.suggested_mapping,
+        total_rows=res.total_rows,
+        duplicate_count=res.duplicate_count,
+        items=[
+            PersonImportRowPreviewOut(
+                row_index=row.row_index,
+                nickname=row.nickname,
+                aliases=row.aliases,
+                circle=row.circle,
+                roles=row.roles,
+                birthday_type=row.birthday_type,
+                birthday_solar=row.birthday_solar,
+                birthday_lunar=row.birthday_lunar,
+                taboo=row.taboo,
+                gift_budget_min=row.gift_budget_min,
+                gift_budget_max=row.gift_budget_max,
+                note=row.note,
+                matched_person_id=row.matched_person_id,
+                matched_nickname=row.matched_nickname,
+                match_reason=row.match_reason,
+                default_action=row.default_action,
+            )
+            for row in res.items
+        ],
+    )
+
+
+@router.get("/import/template", summary="下载老客名单标准 .xlsx 模板")
+async def download_person_import_template(
+    _: Annotated[CurrentUser, Depends(get_current_user)],
+) -> Response:
+    """下载 3 行示例的标准 `.xlsx` 老客名单模板。"""
+    content = person_import_service.build_template_xlsx()
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="keeper-persons-template.xlsx"'},
+    )
+
+
+@router.post(
+    "/import/preview",
+    response_model=DataResponse[PersonImportPreviewOut],
+    dependencies=[Depends(require_csrf)],
+    summary="老客名单 Excel/CSV 上传预览与查重",
+)
+async def preview_person_import(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    file: Annotated[UploadFile, File(description=".xlsx 或 .csv，≤5MB / ≤500 行")],
+    mapping: Annotated[str | None, Form(description="可选 JSON 列映射覆盖")] = None,
+) -> dict[str, Any]:
+    """解析老客名单并与已有联系人查重，仅返回预览清单，不落库。"""
+    content = await file.read(person_import_service.MAX_IMPORT_BYTES + 1)
+    result = await person_import_service.preview_import(
+        session,
+        filename=file.filename,
+        content=content,
+        mapping_override=_parse_mapping_json(mapping),
+    )
+    return ok(_preview_out(result))
+
+
+@router.post(
+    "/import/confirm",
+    response_model=DataResponse[PersonImportConfirmOut],
+    dependencies=[Depends(require_csrf)],
+    summary="人工审核确认老客名单批量导入",
+)
+async def confirm_person_import(
+    payload: PersonImportConfirmIn,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """执行人工审核确认后的新建 / 合并补全 / 跳过操作，单事务落库。"""
+    items = [
+        person_import_service.PersonImportConfirmItem(**item.model_dump())
+        for item in payload.items
+    ]
+    res = await person_import_service.confirm_import(session, user_id=user.id, items=items)
+    return ok(
+        PersonImportConfirmOut(
+            created=res.created,
+            merged=res.merged,
+            skipped=res.skipped,
+            person_ids=res.person_ids,
+        )
     )
 
 

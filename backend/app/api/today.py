@@ -48,6 +48,13 @@ class RecentOut(BaseModel):
     at: datetime
 
 
+class OnboardingOut(BaseModel):
+    show: bool = False
+    confirmed_persons: int = 0
+    confirmed_facts: int = 0
+    has_channel: bool = False
+
+
 class TodayOut(BaseModel):
     date: date
     tasks: list[TaskItemOut]
@@ -55,6 +62,7 @@ class TodayOut(BaseModel):
     pending_count: int
     pending_preview: PendingPreviewOut | None = None
     recent: list[RecentOut]
+    onboarding: OnboardingOut = OnboardingOut()
     degraded: bool = False
 
 
@@ -84,6 +92,12 @@ def _today_out(view: TodayView) -> TodayOut:
         pending_count=view.pending_count,
         pending_preview=PendingPreviewOut(**preview) if preview else None,
         recent=[RecentOut(**item) for item in view.recent],
+        onboarding=OnboardingOut(
+            show=view.onboarding.show,
+            confirmed_persons=view.onboarding.confirmed_persons,
+            confirmed_facts=view.onboarding.confirmed_facts,
+            has_channel=view.onboarding.has_channel,
+        ),
         degraded=view.degraded,
     )
 
