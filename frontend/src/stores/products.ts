@@ -26,10 +26,15 @@ export const useProductsStore = defineStore('products', () => {
     }
   }
 
+  async function ensureLoaded() {
+    if (loaded.value) return
+    await refresh()
+  }
+
   function setActiveCount(count: number) {
     activeCount.value = Math.max(0, count)
     loaded.value = true
   }
 
-  return { activeCount, loaded, refresh, setActiveCount }
+  return { activeCount, loaded, refresh, ensureLoaded, setActiveCount }
 })

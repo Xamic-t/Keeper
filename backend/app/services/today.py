@@ -149,30 +149,100 @@ def rank_tasks(tasks: list[TaskItem], limit: int = TASK_LIMIT) -> tuple[list[Tas
 
 
 async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | None]:
-    """待确认数量 + 第一条预览。"""
-    count = (
+    """待确认数量（Fact + Event + Ledger + Person 四类合计，与确认页一致）+ 第一条预览。"""
+    fact_count = (
         await session.execute(
             select(func.count()).select_from(Fact).where(Fact.status == "pending")
         )
     ).scalar_one()
+    event_count = (
+        await session.execute(
+            select(func.count()).select_from(Event).where(Event.status == "pending")
+        )
+    ).scalar_one()
+    ledger_count = (
+        await session.execute(
+            select(func.count()).select_from(Ledger).where(Ledger.status == "pending")
+        )
+    ).scalar_one()
+    person_count = (
+        await session.execute(
+            select(func.count()).select_from(Person).where(Person.status == "pending")
+        )
+    ).scalar_one()
 
+    count = int(fact_count + event_count + ledger_count + person_count)
     if count == 0:
         return 0, None
 
-    preview = (
-        await session.execute(
-            select(Fact, Person.nickname)
-            .join(Person, Person.id == Fact.person_id)
-            .where(Fact.status == "pending")
-            .order_by(Fact.created_at.desc())
-            .limit(1)
-        )
-    ).first()
-    if preview is None:
-        return count, None
+    if fact_count > 0:
+        preview = (
+            await session.execute(
+                select(Fact, Person.nickname)
+                .join(Person, Person.id == Fact.person_id)
+                .where(Fact.status == "pending")
+                .order_by(Fact.created_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if preview is not None:
+            fact, nickname = preview
+            return count, {"fact_id": fact.id, "nickname": nickname, "content": fact.content}
 
-    fact, nickname = preview
-    return count, {"fact_id": fact.id, "nickname": nickname, "content": fact.content}
+    if person_count > 0:
+        pending_person = (
+            await session.execute(
+                select(Person)
+                .where(Person.status == "pending")
+                .order_by(Person.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if pending_person is not None:
+            return count, {
+                "fact_id": 0,
+                "nickname": pending_person.nickname,
+                "content": f"新联系人：{pending_person.nickname}",
+            }
+
+    if event_count > 0:
+        ev_row = (
+            await session.execute(
+                select(Event, Person.nickname)
+                .outerjoin(Person, Person.id == Event.person_id)
+                .where(Event.status == "pending")
+                .order_by(Event.created_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if ev_row is not None:
+            ev, nickname = ev_row
+            return count, {
+                "fact_id": 0,
+                "nickname": nickname or "日历事件",
+                "content": f"{ev.title}（{ev.occurs_on.isoformat()}）",
+            }
+
+    if ledger_count > 0:
+        ld_row = (
+            await session.execute(
+                select(Ledger, Person.nickname)
+                .join(Person, Person.id == Ledger.person_id)
+                .where(Ledger.status == "pending")
+                .order_by(Ledger.created_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if ld_row is not None:
+            ld, nickname = ld_row
+            direction = "他给我" if ld.direction == "in" else "我给他"
+            return count, {
+                "fact_id": 0,
+                "nickname": nickname,
+                "content": f"{direction} {ld.kind} {ld.amount} 元",
+            }
+
+    return count, None
 
 
 async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:

@@ -218,7 +218,7 @@ interface QueueItem {
   key: string
   file: File
   preview: string
-  status: 'queued' | 'uploading' | 'done' | 'failed'
+  status: 'queued' | 'uploading' | 'done' | 'duplicate' | 'failed'
   rawInputId: number | null
   error: string
 }
@@ -367,9 +367,11 @@ async function uploadBatch(batch: QueueItem[]) {
         return
       }
       item.rawInputId = res?.raw_input_id ?? null
-      item.status = 'done'
       if (res?.duplicate) {
+        item.status = 'duplicate'
         toast.info(`「${item.file.name}」已经传过，自动跳过`)
+      } else {
+        item.status = 'done'
       }
     })
   } catch (err) {
@@ -588,6 +590,7 @@ onUnmounted(() => {
           <div class="text-[12px]" :class="item.status === 'failed' ? 'text-seal' : 'text-ink-3'">
             <template v-if="item.status === 'queued'">排队中…</template>
             <template v-else-if="item.status === 'uploading'">上传中…</template>
+            <template v-else-if="item.status === 'duplicate'">重复图片，已跳过</template>
             <template v-else-if="item.status === 'done'">已接收，正在识别</template>
             <template v-else>{{ item.error || '上传失败' }}</template>
           </div>
@@ -612,11 +615,13 @@ onUnmounted(() => {
         </RouterLink>
       </div>
       <div
-        v-if="queue.some((item) => item.status === 'done')"
+        v-if="queue.some((item) => item.status === 'done' || item.status === 'duplicate')"
         class="flex items-center justify-between py-2 text-[12px] text-ink-3"
       >
         <span class="num">
-          已上传 {{ queue.filter((item) => item.status === 'done').length }} / {{ queue.length }}
+          已处理
+          {{ queue.filter((item) => item.status === 'done' || item.status === 'duplicate').length }}
+          / {{ queue.length }}
         </span>
         <button type="button" class="hover:text-ink" @click="clearFinished">
           清掉已完成的

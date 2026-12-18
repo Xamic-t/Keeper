@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
 import type { Circle, PersonListItem, PromotionCandidateOut, TagOut } from '@/api/types'
@@ -215,15 +215,35 @@ async function create() {
   }
 }
 
+let searchTimer: number | null = null
+
+function clearSearchTimer() {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+    searchTimer = null
+  }
+}
+
 function search() {
+  clearSearchTimer()
   void load()
 }
+
+watch(keyword, () => {
+  clearSearchTimer()
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null
+    void load()
+  }, 250)
+})
 
 onMounted(() => {
   void load()
   void loadTags()
   void loadPromotions()
 })
+
+onUnmounted(clearSearchTimer)
 
 defineExpose({
   reload: async () => {
