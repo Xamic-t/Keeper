@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type { TaskItem, TodayView } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
-import TodoEditDrawer from '@/components/TodoEditDrawer.vue'
 import { useCalendarStore } from '@/stores/calendar'
+import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
 import {
   KBadge,
@@ -20,15 +20,19 @@ import {
   useToast,
 } from '@/ui'
 
+const TodoEditDrawer = defineAsyncComponent(() => import('@/components/TodoEditDrawer.vue'))
+
 const router = useRouter()
 const toast = useToast()
 const todayBadge = useTodayBadgeStore()
+const todayStore = useTodayStore()
 const calendarStore = useCalendarStore()
 
-const view = ref<TodayView | null>(null)
+const view = ref<TodayView | null>(todayStore.view)
 const drawerOpen = ref(false)
+const drawerMounted = ref(false)
 const editingTask = ref<TaskItem | null>(null)
-const loading = ref(true)
+const loading = ref(todayStore.view === null)
 const error = ref('')
 
 /** 本地记录本次勾掉的项，勾完本地更新视图不抖动 */
@@ -61,10 +65,11 @@ const todayOverline = computed(() => {
   return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${days[now.getDay()]}`
 })
 
-async function load() {
-  loading.value = true
+async function load(opts?: { silent?: boolean }) {
+  const showLoader = !opts?.silent && view.value === null
+  if (showLoader) loading.value = true
   try {
-    const data = await api.get<TodayView>('/today')
+    const data = await todayStore.fetchToday()
     view.value = data
     doneKeys.value = new Set()
     todayBadge.syncFromToday(data)
@@ -216,17 +221,19 @@ async function toggleDone(task: TaskItem) {
 
 function openCreate() {
   editingTask.value = null
+  drawerMounted.value = true
   drawerOpen.value = true
 }
 
 function openEdit(task: TaskItem) {
   if (task.type !== 'todo') return
   editingTask.value = task
+  drawerMounted.value = true
   drawerOpen.value = true
 }
 
 async function onSaved() {
-  await load()
+  await load({ silent: true })
 }
 
 async function toTodo(sourceId: number | null) {
@@ -576,6 +583,11 @@ onMounted(() => {
       部分数据没能取全，稍后刷新看看。
     </p>
 
-    <TodoEditDrawer v-model:show="drawerOpen" :task="editingTask" @saved="onSaved" />
+    <TodoEditDrawer
+      v-if="drawerMounted"
+      v-model:show="drawerOpen"
+      :task="editingTask"
+      @saved="onSaved"
+    />
   </div>
 </template>

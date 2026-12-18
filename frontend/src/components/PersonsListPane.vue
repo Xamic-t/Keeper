@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
 import type { Circle, PersonListItem, PromotionCandidateOut, TagOut } from '@/api/types'
+import { usePersonsStore } from '@/stores/persons'
 import {
   KButton,
   KEmpty,
@@ -20,18 +21,21 @@ defineProps<{
 }>()
 
 const toast = useToast()
+const personsStore = usePersonsStore()
 
-const items = ref<PersonListItem[]>([])
-const tags = ref<TagOut[]>([])
 const circle = ref<Circle>('core')
-const coreCount = ref(0)
-const poolCount = ref(0)
-const promotionCandidates = ref<PromotionCandidateOut[]>([])
+const items = ref<PersonListItem[]>(personsStore.loadedCircle.core ? personsStore.byCircle.core : [])
+const tags = ref<TagOut[]>(personsStore.tagsLoaded ? personsStore.tags : [])
+const coreCount = ref(personsStore.coreCount)
+const poolCount = ref(personsStore.poolCount)
+const promotionCandidates = ref<PromotionCandidateOut[]>(
+  personsStore.promotionsLoaded ? personsStore.promotionCandidates : [],
+)
 const showPromotions = ref(false)
 const promoBusyId = ref<number | null>(null)
 const keyword = ref('')
 const tagFilter = ref('')
-const loading = ref(false)
+const loading = ref(!personsStore.loadedCircle.core)
 const listError = ref('')
 const showCreate = ref(false)
 const nickname = ref('')
@@ -108,25 +112,23 @@ function relativeLast(iso: string | null): string {
   return `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`
 }
 
-async function load() {
-  loading.value = true
+async function load(opts?: { silent?: boolean }) {
+  const kw = keyword.value.trim()
+  const hasCached = !kw && personsStore.loadedCircle[circle.value]
+  if (hasCached) {
+    items.value = personsStore.byCircle[circle.value]
+    coreCount.value = personsStore.coreCount
+    poolCount.value = personsStore.poolCount
+  }
+  const showLoader = !opts?.silent && !hasCached && items.value.length === 0
+  if (showLoader) loading.value = true
   listError.value = ''
   try {
-    const params = new URLSearchParams({ size: '100' })
-    if (keyword.value.trim()) {
-      params.set('keyword', keyword.value.trim())
-    } else {
-      params.set('circle', circle.value)
-    }
-    const payload = await api.raw<{
-      data: PersonListItem[]
-      meta: { total: number; core_count?: number; pool_count?: number }
-    }>(`/persons?${params.toString()}`)
-    items.value = payload.data
-    if (typeof payload.meta.core_count === 'number') coreCount.value = payload.meta.core_count
-    if (typeof payload.meta.pool_count === 'number') poolCount.value = payload.meta.pool_count
+    items.value = await personsStore.fetchList({ circle: circle.value, keyword: kw })
+    coreCount.value = personsStore.coreCount
+    poolCount.value = personsStore.poolCount
   } catch (err) {
-    items.value = []
+    if (!hasCached) items.value = []
     listError.value = err instanceof Error ? err.message : '人没取到，刷新试试'
   } finally {
     loading.value = false
@@ -135,19 +137,17 @@ async function load() {
 
 async function loadPromotions() {
   try {
-    promotionCandidates.value = await api.get<PromotionCandidateOut[]>(
-      '/persons/promotion-candidates',
-    )
+    promotionCandidates.value = await personsStore.fetchPromotions()
   } catch {
-    promotionCandidates.value = []
+    if (!personsStore.promotionsLoaded) promotionCandidates.value = []
   }
 }
 
 async function loadTags() {
   try {
-    tags.value = await api.get<TagOut[]>('/tags')
+    tags.value = await personsStore.fetchTags()
   } catch {
-    tags.value = []
+    if (!personsStore.tagsLoaded) tags.value = []
   }
 }
 
@@ -169,9 +169,10 @@ async function promoteCandidate(personId: number) {
   promoBusyId.value = personId
   try {
     await api.patch(`/persons/${personId}/circle`, { circle: 'core' })
+    personsStore.removePromotionCandidate(personId)
     promotionCandidates.value = promotionCandidates.value.filter((c) => c.person_id !== personId)
     toast.success('已移入核心圈')
-    await load()
+    await load({ silent: true })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '操作失败')
   } finally {
@@ -183,6 +184,7 @@ async function dismissCandidate(personId: number) {
   promoBusyId.value = personId
   try {
     await api.post(`/persons/${personId}/promotion-dismiss`)
+    personsStore.removePromotionCandidate(personId)
     promotionCandidates.value = promotionCandidates.value.filter((c) => c.person_id !== personId)
     toast.info('30 天内不再提示这位客户')
   } catch (err) {

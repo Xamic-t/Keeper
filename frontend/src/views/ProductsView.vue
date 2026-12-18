@@ -33,8 +33,8 @@ const toast = useToast()
 const confirm = useConfirm()
 const productsStore = useProductsStore()
 
-const products = ref<ProductOut[]>([])
-const loading = ref(true)
+const products = ref<ProductOut[]>(productsStore.listLoaded ? productsStore.items : [])
+const loading = ref(!productsStore.listLoaded)
 const statusFilter = ref<'all' | ProductStatus>('all')
 const keyword = ref('')
 const busyId = ref<number | null>(null)
@@ -123,8 +123,11 @@ function splitTags(text: string): string[] {
     .filter(Boolean)
 }
 
-async function load() {
-  loading.value = true
+async function load(opts?: { silent?: boolean }) {
+  const isDefaultView = statusFilter.value === 'all' && !keyword.value.trim()
+  const hasCached = isDefaultView && productsStore.listLoaded
+  if (hasCached) products.value = productsStore.items
+  if (!opts?.silent && !hasCached) loading.value = true
   try {
     const params = new URLSearchParams()
     if (statusFilter.value !== 'all') params.set('status', statusFilter.value)
@@ -135,7 +138,11 @@ async function load() {
       meta: { total: number; active_count: number }
     }>(`/products${qs ? `?${qs}` : ''}`)
     products.value = payload.data
-    productsStore.setActiveCount(payload.meta?.active_count ?? 0)
+    if (isDefaultView) {
+      productsStore.setListCache(payload.data, payload.meta?.active_count ?? 0)
+    } else {
+      productsStore.setActiveCount(payload.meta?.active_count ?? 0)
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '产品列表加载失败')
   } finally {
@@ -431,7 +438,7 @@ onMounted(() => {
           @update:model-value="(v) => { statusFilter = v as typeof statusFilter; void load() }"
         />
       </div>
-      <form class="flex min-w-[200px] flex-1 items-center gap-2" @submit.prevent="load">
+      <form class="flex min-w-[200px] flex-1 items-center gap-2" @submit.prevent="load()">
         <label class="flex h-[38px] min-w-0 flex-1 items-center gap-2 rounded-[10px] bg-bg-2 px-3 text-ink-3">
           <KIcon name="search" :size="15" />
           <input

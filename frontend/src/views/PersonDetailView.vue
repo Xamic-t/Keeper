@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
@@ -13,20 +13,18 @@ import type {
   ProfileFieldOut,
   TemperatureOut,
 } from '@/api/types'
-import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
+import type { LightboxImage } from '@/components/ImageLightbox.vue'
 import PersonsListPane from '@/components/PersonsListPane.vue'
+import PersonRecommendSection from '@/components/person/PersonRecommendSection.vue'
+import PersonTemperatureCard from '@/components/person/PersonTemperatureCard.vue'
 import { useProductsStore } from '@/stores/products'
 import {
-  KBadge,
   KButton,
-  KCheck,
-  KChip,
   KEmpty,
   KIcon,
   KIconButton,
   KInput,
   KMenu,
-  KSegmented,
   KSelect,
   KSheet,
   KSpinner,
@@ -34,12 +32,19 @@ import {
   KTag,
   KTextarea,
   SealMark,
-  SectionHeader,
   useConfirm,
   useToast,
   type MenuItem,
   type TabItem,
 } from '@/ui'
+
+const ImageLightbox = defineAsyncComponent(() => import('@/components/ImageLightbox.vue'))
+const PersonEditSheet = defineAsyncComponent(
+  () => import('@/components/person/PersonEditSheet.vue'),
+)
+const PersonLedgerSheet = defineAsyncComponent(
+  () => import('@/components/person/PersonLedgerSheet.vue'),
+)
 
 interface TimelineItem {
   at: string
@@ -67,7 +72,6 @@ const matchingPrefs = ref(false)
 const poolMatchTriggered = ref(false)
 const highlightedFactId = ref<number | null>(null)
 const profileFields = ref<ProfileFieldOut[]>([])
-const profileForm = reactive<Record<string, unknown>>({})
 const ledger = ref<LedgerOut[]>([])
 const events = ref<PersonEventOut[]>([])
 const temperature = ref<TemperatureOut | null>(null)
@@ -77,7 +81,6 @@ const loading = ref(true)
 const rewriting = ref(false)
 const saving = ref(false)
 const tagBusy = ref(false)
-const addingField = ref(false)
 const ptab = ref<'timeline' | 'facts' | 'ledger' | 'events'>('timeline')
 const loadedLedger = ref(false)
 const loadedEvents = ref(false)
@@ -89,9 +92,9 @@ let desktopMql: MediaQueryList | null = null
 const onDesktopMqlChange = (ev: MediaQueryListEvent) => {
   isDesktop.value = ev.matches
 }
-const tempOpen = ref(false)
 const expandedFacts = ref<Set<number>>(new Set())
 const factLightboxOpen = ref(false)
+const factLightboxMounted = ref(false)
 const factLightboxIndex = ref(0)
 
 const factLightboxImages = computed<LightboxImage[]>(() => {
@@ -111,80 +114,49 @@ const factLightboxImages = computed<LightboxImage[]>(() => {
 function openFactLightbox(url: string) {
   const idx = factLightboxImages.value.findIndex((img) => img.url === url)
   if (idx >= 0) {
+    factLightboxMounted.value = true
     factLightboxIndex.value = idx
     factLightboxOpen.value = true
   }
 }
 
-// ── 抽屉 / 编辑状态 ─────────────────────────────────────
+// ── 抽屉 / 编辑状态（按需挂载，首次点开才加载抽屉 chunk） ──
 const editSheetOpen = ref(false)
+const editSheetMounted = ref(false)
 const ledgerSheetOpen = ref(false)
+const ledgerSheetMounted = ref(false)
 const manualFactOpen = ref(false)
 const showTagAdder = ref(false)
 const editingFactId = ref<number | null>(null)
-const customRoleInput = ref('')
 
 const newTag = reactive({ label: '', category: 'custom' as PersonTagOut['category'] })
-const newField = reactive({ label: '', type: 'text', layer: 'meta' })
-
-const editForm = reactive({
-  nickname: '',
-  aliases: '',
-  note: '',
-  subject_type: 'personal',
-  stage: 'familiar',
-  roles: [] as string[],
-  budget_min: '',
-  budget_max: '',
-  birthday_type: 'none' as 'none' | 'solar' | 'lunar',
-  birthday_solar: '',
-  birthday_lunar_month: '',
-  birthday_lunar_day: '',
-  birthday_lunar_leap: false,
-  taboo: '',
-})
-
-const BIRTHDAY_TYPE_OPTIONS = [
-  { value: 'none', label: '未填' },
-  { value: 'solar', label: '公历' },
-  { value: 'lunar', label: '农历' },
-]
-
 const factForm = reactive({ content: '', weight: 1 })
 const manualFact = reactive({
   content: '',
-  category: 'preference' as 'permanent' | 'taboo' | 'structure' | 'preference' | 'situation' | 'mood',
+  category: 'preference' as
+    | 'permanent'
+    | 'taboo'
+    | 'structure'
+    | 'preference'
+    | 'situation'
+    | 'mood',
   layer: 'behavior' as 'meta' | 'behavior' | 'attitude',
 })
 
-const ledgerForm = reactive({
-  direction: 'out' as 'in' | 'out',
-  kind: 'gift',
-  amount: '',
-  occurred_at: todayInput(),
-  note: '',
-})
+const STAGES: Record<string, string> = {
+  new: '新识',
+  familiar: '熟悉',
+  core: '核心',
+  cold: '冷淡',
+}
 
-const STAGES = [
-  { value: 'new', label: '新识' },
-  { value: 'familiar', label: '熟悉' },
-  { value: 'core', label: '核心' },
-  { value: 'cold', label: '冷淡' },
-]
-
-const KINDS = [
-  { value: 'gift', label: '送礼' },
-  { value: 'tip', label: '打赏' },
-  { value: 'order', label: '订单' },
-  { value: 'payment', label: '付款' },
-  { value: 'refund', label: '退款' },
-]
-const KIND_LABELS: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.value, k.label]))
-
-const DIRECTIONS = [
-  { value: 'in', label: '他给我' },
-  { value: 'out', label: '我给他' },
-]
+const KIND_LABELS: Record<string, string> = {
+  gift: '送礼',
+  tip: '打赏',
+  order: '订单',
+  payment: '付款',
+  refund: '退款',
+}
 
 const ROLE_LABELS: Record<string, string> = {
   customer: '客户',
@@ -194,7 +166,6 @@ const ROLE_LABELS: Record<string, string> = {
   decision_maker: '决策人',
   end_user: '终端用户',
 }
-const ROLE_OPTIONS = Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label }))
 const roleLabel = (role: string) => ROLE_LABELS[role] ?? role
 const rolesText = computed(() =>
   (detail.value?.relationship.roles ?? []).map(roleLabel).join(' / '),
@@ -214,16 +185,6 @@ const SUBJECT_LABELS: Record<string, string> = {
   end_user: '终端用户',
   decision_team: '决策团队',
 }
-const SUBJECT_OPTIONS = Object.entries(SUBJECT_LABELS).map(([value, label]) => ({ value, label }))
-
-const FIELD_TYPES = [
-  { label: '文本', value: 'text' },
-  { label: '数字', value: 'number' },
-  { label: '日期', value: 'date' },
-  { label: '单选', value: 'select' },
-  { label: '多选', value: 'multi_select' },
-  { label: '是/否', value: 'bool' },
-]
 
 const FIELD_LAYERS = [
   { label: '元数据', value: 'meta' },
@@ -250,6 +211,9 @@ const FACT_CAT_LABELS: Record<string, string> = Object.fromEntries(
 )
 
 const isPool = computed(() => detail.value?.relationship.circle === 'pool')
+const profileValues = computed<Record<string, unknown>>(
+  () => (detail.value?.profile as Record<string, unknown>) ?? {},
+)
 
 const moreMenuItems = computed<MenuItem[]>(() => [
   { key: 'ingest_for_person', label: '给 TA 投喂', icon: 'photos' },
@@ -265,9 +229,7 @@ const moreMenuItems = computed<MenuItem[]>(() => [
 const subjectLabel = computed(
   () => SUBJECT_LABELS[detail.value?.subject_type ?? 'personal'] ?? '个人',
 )
-const stageLabel = computed(
-  () => STAGES.find((item) => item.value === detail.value?.relationship.stage)?.label ?? '未知',
-)
+const stageLabel = computed(() => STAGES[detail.value?.relationship.stage ?? ''] ?? '未知')
 const stageIsManual = computed(() => detail.value?.relationship.stage_source === 'manual')
 
 const budgetText = computed(() => {
@@ -356,43 +318,8 @@ const timelineGroups = computed(() => {
   return [...map.values()]
 })
 
-/** 温度走势折线图路径 */
-const sparkData = computed(() => {
-  const hist = (temperature.value?.history ?? [])
-    .map((h) => h.score)
-    .filter((s): s is number => typeof s === 'number')
-  if (hist.length < 2) return null
-  const w = 260
-  const ht = 44
-  const mn = Math.min(...hist) - 4
-  const mx = Math.max(...hist) + 4
-  const span = Math.max(1, mx - mn)
-  const pts = hist.map((v, i) => [
-    (i / (hist.length - 1)) * w,
-    ht - ((v - mn) / span) * ht,
-  ])
-  const line = pts
-    .map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`)
-    .join(' ')
-  const area = `${line} L${w} ${ht} L0 ${ht}Z`
-  const last = pts[pts.length - 1]
-  return { w, ht, line, area, lastX: last[0], lastY: last[1] }
-})
-
-const tempTone = computed<'seal' | 'ochre' | 'mute'>(() => {
-  const q = temperature.value?.quadrant
-  if (q === 'act') return 'seal'
-  if (q === 'care') return 'ochre'
-  return 'mute'
-})
-
 function pad(n: number) {
   return String(n).padStart(2, '0')
-}
-
-function todayInput() {
-  const now = new Date()
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 function formatMoney(raw: string | number | undefined): string {
@@ -411,23 +338,6 @@ function kindLabel(kind: string) {
   if (kind === 'ledger') return '往来'
   if (kind === 'event') return '事件'
   return '事实'
-}
-
-function fieldOptions(field: ProfileFieldOut): { label: string; value: string }[] {
-  return field.options.map((item) => {
-    if (typeof item === 'string') return { label: item, value: item }
-    const record = item as { label?: string; value?: unknown }
-    return { label: record.label ?? String(record.value ?? ''), value: String(record.value ?? '') }
-  })
-}
-
-const profileText = (key: string): string => {
-  const value = profileForm[key]
-  return value === undefined || value === null ? '' : String(value)
-}
-
-const setProfileText = (key: string, value: string) => {
-  profileForm[key] = value
 }
 
 function toggleFactEvidence(id: number) {
@@ -453,13 +363,6 @@ const showRecommendationSection = computed(() => {
   if (!detail.value) return false
   if (isPool.value) return hasProductCatalog.value
   return hasProductCatalog.value || inferredPrefs.value.length > 0
-})
-
-const recommendationHeading = computed(() => {
-  if (inferredPrefs.value.some((p) => p.kind === 'product') || hasProductCatalog.value) {
-    return '可推荐产品'
-  }
-  return '礼赠灵感'
 })
 
 async function refreshRecommendations(temporary = false) {
@@ -539,10 +442,7 @@ async function ensureEventsLoaded(force = false) {
 }
 
 async function refreshDetailOnly() {
-  const person = await api.get<PersonDetail>(`/persons/${personId.value}`)
-  detail.value = person
-  for (const key of Object.keys(profileForm)) delete profileForm[key]
-  Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
+  detail.value = await api.get<PersonDetail>(`/persons/${personId.value}`)
 }
 
 async function refreshFactsAndTimeline() {
@@ -597,8 +497,6 @@ async function load(opts?: { silent?: boolean }) {
     inferredPrefs.value = prefList
     profileFields.value = fieldList
     profileFieldsLoaded.value = true
-    for (const key of Object.keys(profileForm)) delete profileForm[key]
-    Object.assign(profileForm, (person.profile as Record<string, unknown>) ?? {})
     facts.value = factList
     timeline.value = timelineList
     if (ptab.value === 'ledger') void ensureLedgerLoaded(true)
@@ -630,156 +528,25 @@ function goBack() {
   void router.push({ name: 'persons' })
 }
 
-// ── 编辑档案抽屉（合并基本信息 + 关系状态 + 自定义字段） ──
 function openEditSheet() {
   if (!detail.value) return
-  const rel = detail.value.relationship
-  editForm.nickname = detail.value.nickname
-  editForm.aliases = (detail.value.aliases ?? []).join('、')
-  editForm.note = detail.value.note ?? ''
-  editForm.subject_type = detail.value.subject_type ?? 'personal'
-  editForm.stage = rel.stage
-  editForm.roles = [...(rel.roles ?? [])]
-  editForm.budget_min = rel.gift_budget_min ?? ''
-  editForm.budget_max = rel.gift_budget_max ?? ''
-  editForm.birthday_type =
-    rel.birthday_type === 'lunar' ? 'lunar' : rel.birthday_type === 'solar' ? 'solar' : 'none'
-  editForm.birthday_solar = rel.birthday_solar ?? ''
-  editForm.birthday_lunar_month = rel.birthday_lunar?.month ? String(rel.birthday_lunar.month) : ''
-  editForm.birthday_lunar_day = rel.birthday_lunar?.day ? String(rel.birthday_lunar.day) : ''
-  editForm.birthday_lunar_leap = Boolean(rel.birthday_lunar?.is_leap)
-  editForm.taboo = rel.taboo.join('、')
-  customRoleInput.value = ''
+  editSheetMounted.value = true
   editSheetOpen.value = true
 }
 
-function toggleRole(val: string) {
-  if (editForm.roles.includes(val)) {
-    editForm.roles = editForm.roles.filter((r) => r !== val)
-  } else if (editForm.roles.length < 5) {
-    editForm.roles = [...editForm.roles, val]
-  }
+function openLedgerSheet() {
+  ledgerSheetMounted.value = true
+  ledgerSheetOpen.value = true
 }
 
-function addCustomRole() {
-  const val = customRoleInput.value.trim()
-  if (!val) return
-  if (!editForm.roles.includes(val) && editForm.roles.length < 5) {
-    editForm.roles = [...editForm.roles, val]
-  }
-  customRoleInput.value = ''
+async function onArchiveSaved() {
+  await load({ silent: true })
+  void listPaneRef.value?.reload()
 }
 
-async function saveArchive() {
-  if (!detail.value || saving.value) return
-  if (!editForm.nickname.trim()) {
-    toast.warning('称呼不能为空')
-    return
-  }
-  if (editForm.birthday_type === 'solar' && !editForm.birthday_solar) {
-    toast.warning('选了公历生日，请填具体日期')
-    return
-  }
-  if (editForm.birthday_type === 'lunar') {
-    const m = Number(editForm.birthday_lunar_month)
-    const d = Number(editForm.birthday_lunar_day)
-    if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(d) || d < 1 || d > 30) {
-      toast.warning('农历生日请填合法的月（1-12）和日（1-30）')
-      return
-    }
-  }
-  saving.value = true
-  try {
-    // B-09：以已有 profile 为底合并，保留被停用自定义字段的历史值不丢失
-    const profilePayload: Record<string, unknown> = {
-      ...((detail.value.profile as Record<string, unknown>) ?? {}),
-    }
-    for (const field of profileFields.value) {
-      const value = profileForm[field.key]
-      if (value === undefined || value === null || value === '') {
-        delete profilePayload[field.key]
-      } else {
-        profilePayload[field.key] = value
-      }
-    }
-
-    const aliases = editForm.aliases
-      .split(/[、,，\n]+/)
-      .map((item) => item.trim())
-      .filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx)
-
-    await api.patch(`/persons/${personId.value}`, {
-      nickname: editForm.nickname.trim(),
-      aliases,
-      note: editForm.note.trim(),
-      subject_type: editForm.subject_type,
-      profile: profilePayload,
-    })
-
-    const relBody: Record<string, unknown> = {
-      stage: editForm.stage,
-      roles: editForm.roles,
-      gift_budget_min: editForm.budget_min.trim() || null,
-      gift_budget_max: editForm.budget_max.trim() || null,
-      taboo: editForm.taboo
-        .split(/[、,，\s]+/)
-        .map((item) => item.trim())
-        .filter(Boolean),
-    }
-
-    if (editForm.birthday_type === 'solar') {
-      relBody.birthday_type = 'solar'
-      relBody.birthday_solar = editForm.birthday_solar
-      relBody.birthday_lunar = null
-    } else if (editForm.birthday_type === 'lunar') {
-      relBody.birthday_type = 'lunar'
-      relBody.birthday_solar = null
-      relBody.birthday_lunar = {
-        month: Number(editForm.birthday_lunar_month),
-        day: Number(editForm.birthday_lunar_day),
-        is_leap: editForm.birthday_lunar_leap,
-      }
-    } else {
-      relBody.birthday_type = null
-      relBody.birthday_solar = null
-      relBody.birthday_lunar = null
-    }
-
-    await api.patch(`/persons/${personId.value}/relationship`, relBody)
-    editSheetOpen.value = false
-    toast.success('已保存')
-    await load({ silent: true })
-    void listPaneRef.value?.reload()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '没保存成功')
-  } finally {
-    saving.value = false
-  }
-}
-
-async function addProfileField() {
-  if (addingField.value) return
-  if (!newField.label.trim()) {
-    toast.warning('字段名不能为空')
-    return
-  }
-  addingField.value = true
-  try {
-    const key = `f_${Date.now().toString(36)}`
-    await api.post('/profile-fields', {
-      key,
-      label: newField.label.trim(),
-      type: newField.type,
-      layer: newField.layer,
-    })
-    profileFields.value = await api.get<ProfileFieldOut[]>('/profile-fields')
-    newField.label = ''
-    toast.success('字段已添加')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '加字段失败')
-  } finally {
-    addingField.value = false
-  }
+async function onLedgerSaved() {
+  ptab.value = 'ledger'
+  await refreshLedgerAndDetail()
 }
 
 // ── 人设标签 ────────────────────────────────────────────
@@ -911,36 +678,6 @@ async function createManualFact() {
   }
 }
 
-// ── 往来 ────────────────────────────────────────────────
-async function addLedger() {
-  const amount = Number(ledgerForm.amount)
-  if (!Number.isFinite(amount) || amount <= 0) {
-    toast.warning('金额要填一个大于 0 的数')
-    return
-  }
-  saving.value = true
-  try {
-    await api.post('/ledger', {
-      person_id: personId.value,
-      direction: ledgerForm.direction,
-      kind: ledgerForm.kind,
-      amount: amount.toFixed(2),
-      occurred_at: ledgerForm.occurred_at,
-      note: ledgerForm.note.trim() || null,
-    })
-    ledgerSheetOpen.value = false
-    ledgerForm.amount = ''
-    ledgerForm.note = ''
-    ptab.value = 'ledger'
-    toast.success('已记一笔')
-    await refreshLedgerAndDetail()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '没记上')
-  } finally {
-    saving.value = false
-  }
-}
-
 async function deleteLedger(item: LedgerOut) {
   const ok = await confirm({
     title: '删除往来',
@@ -977,16 +714,8 @@ async function rewriteSummary() {
 
 async function exportJson() {
   try {
-    const data = await api.get<Record<string, unknown>>(`/persons/${personId.value}/export`, undefined, {
-      timeoutMs: 120_000,
-    })
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${detail.value?.nickname ?? 'person'}-${personId.value}.json`
-    link.click()
-    URL.revokeObjectURL(url)
+    const { exportPersonJson } = await import('@/lib/personExport')
+    await exportPersonJson(personId.value, detail.value?.nickname)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '导出失败')
   }
@@ -1051,7 +780,6 @@ watch(ptab, (next) => {
 watch(personId, (next, prev) => {
   if (next && next !== prev) {
     ptab.value = 'timeline'
-    tempOpen.value = false
     expandedFacts.value = new Set()
     void load()
   }
@@ -1265,110 +993,21 @@ watch(personId, (next, prev) => {
             </p>
           </section>
 
-          <!-- 可推荐产品 / 礼赠灵感（软建议独立附注区：空库自动隐藏；严禁提供「转事实」按钮） -->
-          <section
+          <!-- 可推荐产品 / 礼赠灵感（高内聚子组件） -->
+          <PersonRecommendSection
             v-if="showRecommendationSection"
-            class="order-3 mt-6 border-t border-line pt-4"
-            data-testid="person-recommendations"
-          >
-            <!-- 泛客池：默认折叠为一行轻量按钮，点一下才临时算一次 -->
-            <template v-if="isPool && !poolMatchTriggered && inferredPrefs.length === 0">
-              <div class="flex items-center justify-between gap-3">
-                <span class="text-[12.5px] text-ink-3">泛客池默认不自动推品</span>
-                <KButton
-                  variant="line"
-                  size="sm"
-                  :loading="matchingPrefs"
-                  data-testid="pool-temp-match"
-                  @click="refreshRecommendations(true)"
-                >
-                  按 TA 的记录临时匹配产品
-                </KButton>
-              </div>
-            </template>
-
-            <template v-else>
-              <div class="mb-2.5 flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2 text-[12.5px] font-semibold tracking-[0.04em] text-ink-3">
-                  <span>{{ recommendationHeading }}</span>
-                  <span class="font-normal tracking-normal">软建议 · 仅供参考</span>
-                </div>
-                <KButton
-                  variant="text"
-                  size="sm"
-                  :loading="matchingPrefs"
-                  data-testid="refresh-recommendations"
-                  @click="refreshRecommendations(isPool)"
-                >
-                  重新匹配
-                </KButton>
-              </div>
-
-              <div v-if="inferredPrefs.length" class="divide-y divide-line border-t border-b border-line">
-                <article
-                  v-for="pref in inferredPrefs"
-                  :key="pref.id"
-                  class="py-3"
-                  data-testid="recommendation-item"
-                >
-                  <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <div class="flex flex-wrap items-baseline gap-2">
-                      <span class="text-[15px] font-medium text-ink">{{ pref.label }}</span>
-                      <span v-if="pref.price_label" class="num text-[13px] text-ink-2">
-                        {{ pref.price_label }}
-                      </span>
-                      <KBadge v-if="pref.is_seasonal" tone="seal">季节限定</KBadge>
-                      <KBadge v-else-if="pref.kind === 'gift'" tone="mute">礼赠灵感</KBadge>
-                    </div>
-                    <div class="flex shrink-0 items-center gap-1">
-                      <KButton
-                        v-if="pref.kind === 'product'"
-                        variant="text"
-                        size="sm"
-                        @click="openProductCatalogItem(pref.label)"
-                      >
-                        查看产品
-                      </KButton>
-                      <KButton
-                        variant="text"
-                        size="sm"
-                        data-testid="dismiss-recommendation"
-                        @click="dismissRecommendation(pref)"
-                      >
-                        不感兴趣
-                      </KButton>
-                    </div>
-                  </div>
-                  <p class="mt-1 text-[13.5px] leading-[1.6] text-ink-2">{{ pref.reason }}</p>
-                  <div
-                    v-if="pref.evidence_fact_ids.length"
-                    class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3"
-                  >
-                    <span>依据</span>
-                    <button
-                      v-for="fid in pref.evidence_fact_ids"
-                      :key="fid"
-                      type="button"
-                      class="rounded-[4px] border border-line px-1.5 py-0.5 text-ink-2 transition-colors hover:border-ink-3 hover:text-ink"
-                      @click="locateEvidenceFact(fid)"
-                    >
-                      {{ factById.get(fid)?.content?.slice(0, 18) || `事实 #${fid}` }}
-                    </button>
-                  </div>
-                </article>
-              </div>
-
-              <p
-                v-else-if="preferenceFactCount < 3"
-                class="text-[13px] text-ink-3"
-              >
-                多记录几条 TA 的偏好后，将自动为你匹配合适产品。
-              </p>
-              <p v-else class="text-[13px] text-ink-3">
-                当前暂无高匹配且无禁忌冲突的在售商品，可点右上角「重新匹配」刷新。
-              </p>
-            </template>
-          </section>
+            :inferred-prefs="inferredPrefs"
+            :is-pool="isPool"
+            :pool-match-triggered="poolMatchTriggered"
+            :matching-prefs="matchingPrefs"
+            :has-product-catalog="hasProductCatalog"
+            :preference-fact-count="preferenceFactCount"
+            :fact-by-id="factById"
+            @refresh="refreshRecommendations"
+            @dismiss="dismissRecommendation"
+            @locate-fact="locateEvidenceFact"
+            @open-product="openProductCatalogItem"
+          />
 
           <!-- 分页签：时间线 / 事实 / 往来 / 事件 -->
           <section class="order-5 mt-7">
@@ -1604,7 +1243,7 @@ watch(personId, (next, prev) => {
                 <button
                   type="button"
                   class="inline-flex items-center gap-1 text-[13px] text-ink-2 hover:text-ink"
-                  @click="ledgerSheetOpen = true"
+                  @click="openLedgerSheet"
                 >
                   <KIcon name="plus" :size="14" />
                   <span>记一笔</span>
@@ -1643,109 +1282,12 @@ watch(personId, (next, prev) => {
 
         <!-- 侧栏（温度 + 关键信息） -->
         <aside class="contents @[900px]/app:sticky @[900px]/app:top-6 @[900px]/app:block @[900px]/app:pt-8">
-          <!-- 关系温度 -->
-          <!-- 关系温度（泛客池隐藏，Batch M1） -->
-          <div v-if="temperature && !isPool" class="order-2 mb-5">
-            <div class="rounded-[16px] border border-line bg-surface px-[18px] py-4">
-              <div class="flex items-center justify-between text-[12.5px] font-semibold tracking-[0.04em] text-ink-3">
-                <span>关系温度</span>
-                <span v-if="temperature.insufficient">数据不足</span>
-                <span v-else class="num">
-                  <span v-if="temperature.trend !== null && temperature.trend > 0" class="text-moss">
-                    ↑ {{ temperature.trend }}
-                  </span>
-                  <span v-else-if="temperature.trend !== null && temperature.trend < 0" class="text-ochre">
-                    ↓ {{ -temperature.trend }}
-                  </span>
-                  <span v-else>{{ temperature.trend === null ? '首次' : '持平' }}</span>
-                </span>
-              </div>
-
-              <p v-if="temperature.insufficient" class="mt-2 text-[12px] leading-relaxed text-ink-3">
-                互动还不到 2 次，先不评分——编一个分数不如不给。
-              </p>
-
-              <template v-else>
-                <div class="mt-1.5 flex items-baseline gap-2">
-                  <span class="num text-[46px] font-light leading-none tracking-[-0.03em] text-ink">
-                    {{ temperature.score }}
-                  </span>
-                  <span class="text-[13px] text-ink-3">/ 100</span>
-                  <KBadge
-                    :tone="tempTone"
-                    class="ml-auto self-center"
-                    data-testid="temperature-quadrant"
-                  >
-                    {{ temperature.quadrant_label }}
-                  </KBadge>
-                </div>
-
-                <!-- 手机折叠，桌面常展开 -->
-                <div :class="tempOpen ? 'block' : 'hidden @[900px]/app:block'">
-                  <svg
-                    v-if="sparkData"
-                    class="mt-3 mb-1 block h-11 w-full"
-                    :viewBox="`0 0 ${sparkData.w} ${sparkData.ht}`"
-                    preserveAspectRatio="none"
-                    aria-label="近 30 天温度"
-                  >
-                    <path :d="sparkData.area" fill="var(--color-line)" opacity="0.7" />
-                    <path
-                      :d="sparkData.line"
-                      fill="none"
-                      stroke="var(--color-ink)"
-                      stroke-width="1.5"
-                      vector-effect="non-scaling-stroke"
-                    />
-                    <circle
-                      :cx="sparkData.lastX"
-                      :cy="sparkData.lastY"
-                      r="3"
-                      fill="var(--color-ink)"
-                    />
-                  </svg>
-
-                  <div class="mt-2.5 space-y-1">
-                    <div
-                      v-for="(factor, key) in temperature.factors"
-                      :key="key"
-                      class="grid grid-cols-[44px_1fr_28px_36px] items-center gap-2 py-0.5 text-[12px]"
-                    >
-                      <span class="text-ink-2">{{ factor.label }}</span>
-                      <span class="h-1 overflow-hidden rounded-full bg-bg-2">
-                        <i
-                          class="block h-full rounded-full bg-ink"
-                          :style="{ width: `${Math.round(factor.normalized * 100)}%` }"
-                        />
-                      </span>
-                      <span class="num text-right text-ink-2">
-                        {{ Math.round(factor.normalized * 100) }}
-                      </span>
-                      <span class="num text-right text-ink-3">
-                        ×{{ Math.round(factor.weight * 100) }}%
-                      </span>
-                    </div>
-                  </div>
-
-                  <p v-if="temperature.alert_allowed" class="mt-2.5 text-[12.5px] leading-relaxed text-ochre">
-                    可能只是忙——最近有 {{ temperature.declining_factors }} 个维度同时在降，降幅超过 20 分。
-                  </p>
-                  <p class="mt-2.5 border-t border-line pt-2.5 text-[12px] leading-relaxed text-ink-3">
-                    温度是算出来的，不是 AI 说的。只用于排序和提示，不会自动发消息。
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  class="mt-2 inline-flex items-center gap-0.5 text-[12.5px] text-ink-2 hover:text-ink @[900px]/app:hidden"
-                  @click="tempOpen = !tempOpen"
-                >
-                  <span>{{ tempOpen ? '收起' : '怎么算的' }}</span>
-                  <KIcon :name="tempOpen ? 'down' : 'chev'" :size="13" />
-                </button>
-              </template>
-            </div>
-          </div>
+          <!-- 关系温度（泛客池隐藏，Batch M1；高内聚子组件） -->
+          <PersonTemperatureCard
+            v-if="temperature && !isPool"
+            :temperature="temperature"
+            :reset-key="personId"
+          />
 
           <!-- 禁忌 + 关键信息 -->
           <section class="order-4 divide-y divide-line">
@@ -1780,7 +1322,7 @@ watch(personId, (next, prev) => {
                 <button
                   type="button"
                   class="mt-1 text-[12.5px] font-medium text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink"
-                  @click="ledgerSheetOpen = true"
+                  @click="openLedgerSheet"
                 >
                   记一笔
                 </button>
@@ -1794,19 +1336,19 @@ watch(personId, (next, prev) => {
 
             <template v-for="field in profileFields" :key="field.id">
               <div
-                v-if="profileForm[field.key] !== undefined && profileForm[field.key] !== '' && profileForm[field.key] !== null"
+                v-if="profileValues[field.key] !== undefined && profileValues[field.key] !== '' && profileValues[field.key] !== null"
                 class="flex items-baseline justify-between gap-3 py-3 text-[14px]"
               >
                 <span class="text-[13px] text-ink-3">{{ field.label }}</span>
                 <span class="text-right text-ink">
                   {{
-                    Array.isArray(profileForm[field.key])
-                      ? (profileForm[field.key] as string[]).join('、')
-                      : typeof profileForm[field.key] === 'boolean'
-                        ? profileForm[field.key]
+                    Array.isArray(profileValues[field.key])
+                      ? (profileValues[field.key] as string[]).join('、')
+                      : typeof profileValues[field.key] === 'boolean'
+                        ? profileValues[field.key]
                           ? '是'
                           : '否'
-                        : String(profileForm[field.key])
+                        : String(profileValues[field.key])
                   }}
                 </span>
               </div>
@@ -1818,268 +1360,24 @@ watch(personId, (next, prev) => {
       <KEmpty v-else title="找不到这个人" />
     </div>
 
-    <!-- 编辑档案抽屉 -->
-    <KSheet v-model:open="editSheetOpen" title="编辑档案">
-      <div class="space-y-4">
-        <KInput v-model="editForm.nickname" label="称呼" maxlength="50" />
+    <!-- 编辑档案抽屉（按需懒载） -->
+    <PersonEditSheet
+      v-if="detail && editSheetMounted"
+      v-model:open="editSheetOpen"
+      :person-id="personId"
+      :detail="detail"
+      :profile-fields="profileFields"
+      @saved="onArchiveSaved"
+      @fields-updated="(next) => { profileFields = next }"
+    />
 
-        <KInput
-          v-model="editForm.aliases"
-          label="别名 / 微信备注（用顿号或逗号分开）"
-          placeholder="比如：老王、王总、David"
-        />
-
-        <div>
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">主体</div>
-          <KSegmented
-            :model-value="editForm.subject_type"
-            :options="SUBJECT_OPTIONS"
-            full-width
-            @update:model-value="(v) => { editForm.subject_type = v }"
-          />
-        </div>
-
-        <div data-testid="roles-select">
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">
-            角色（可多选，可自定义，最多 5 个）
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <KChip
-              v-for="r in ROLE_OPTIONS"
-              :key="r.value"
-              :active="editForm.roles.includes(r.value)"
-              @click="toggleRole(r.value)"
-            >
-              {{ r.label }}
-            </KChip>
-            <KChip
-              v-for="custom in editForm.roles.filter((x) => !(x in ROLE_LABELS))"
-              :key="custom"
-              :active="true"
-              @click="toggleRole(custom)"
-            >
-              {{ custom }} ×
-            </KChip>
-          </div>
-          <div class="mt-2 flex gap-2">
-            <div class="flex-1">
-              <KInput
-                v-model="customRoleInput"
-                placeholder="输入自定义角色后回车"
-                maxlength="20"
-                @keydown.enter.prevent="addCustomRole"
-              />
-            </div>
-            <KButton variant="line" size="sm" class="h-11" @click="addCustomRole">加角色</KButton>
-          </div>
-        </div>
-
-        <div>
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">阶段</div>
-          <KSegmented
-            :model-value="editForm.stage"
-            :options="STAGES"
-            full-width
-            @update:model-value="(v) => { editForm.stage = v }"
-          />
-        </div>
-
-        <div class="grid grid-cols-2 gap-2.5">
-          <KInput
-            v-model="editForm.budget_min"
-            label="送礼预算 · 下限"
-            inputmode="decimal"
-            tabular
-            placeholder="可空"
-          />
-          <KInput
-            v-model="editForm.budget_max"
-            label="上限"
-            inputmode="decimal"
-            tabular
-            placeholder="可空"
-          />
-        </div>
-
-        <div>
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">生日</div>
-          <KSegmented
-            :model-value="editForm.birthday_type"
-            :options="BIRTHDAY_TYPE_OPTIONS"
-            full-width
-            @update:model-value="(v) => { editForm.birthday_type = (v as 'none' | 'solar' | 'lunar') }"
-          />
-          <div v-if="editForm.birthday_type === 'solar'" class="mt-2.5">
-            <KInput
-              v-model="editForm.birthday_solar"
-              label="公历日期"
-              type="date"
-              tabular
-            />
-          </div>
-          <div v-else-if="editForm.birthday_type === 'lunar'" class="mt-2.5 space-y-2">
-            <div class="grid grid-cols-2 gap-2.5">
-              <KInput
-                v-model="editForm.birthday_lunar_month"
-                label="农历月（1-12）"
-                inputmode="numeric"
-                tabular
-                placeholder="如 8"
-              />
-              <KInput
-                v-model="editForm.birthday_lunar_day"
-                label="农历日（1-30）"
-                inputmode="numeric"
-                tabular
-                placeholder="如 15"
-              />
-            </div>
-            <label class="flex items-center gap-2 text-[13px] text-ink-2">
-              <KCheck v-model="editForm.birthday_lunar_leap" />
-              <span>闰月</span>
-            </label>
-          </div>
-        </div>
-
-        <KInput
-          v-model="editForm.taboo"
-          label="禁忌（用顿号或逗号分开）"
-          placeholder="比如：别提体重、不吃辣"
-        />
-
-        <KTextarea
-          v-model="editForm.note"
-          label="备注"
-          :rows="2"
-          maxlength="2000"
-          placeholder="怎么认识的、该注意什么"
-        />
-
-        <!-- 自定义字段 -->
-        <div class="pt-2">
-          <SectionHeader title="自定义字段" :count="profileFields.length" />
-          <div v-if="profileFields.length" class="mt-3 space-y-3">
-            <div v-for="field in profileFields" :key="field.id">
-              <KSelect
-                v-if="field.type === 'select'"
-                :label="`${field.label}（${LAYER_LABELS[field.layer] ?? field.layer}）`"
-                :model-value="profileText(field.key)"
-                :options="[{ label: '未填', value: '' }, ...fieldOptions(field)]"
-                @update:model-value="(v) => setProfileText(field.key, String(v ?? ''))"
-              />
-              <div v-else-if="field.type === 'bool'" class="flex items-center justify-between py-1">
-                <span class="text-[13px] text-ink-2">{{ field.label }}</span>
-                <KCheck
-                  :model-value="Boolean(profileForm[field.key])"
-                  @update:model-value="(checked) => { profileForm[field.key] = checked }"
-                />
-              </div>
-              <KInput
-                v-else
-                :label="`${field.label}（${LAYER_LABELS[field.layer] ?? field.layer}）`"
-                :model-value="profileText(field.key)"
-                :type="field.type === 'date' ? 'date' : 'text'"
-                :placeholder="field.label"
-                @update:model-value="(v) => setProfileText(field.key, v)"
-              />
-            </div>
-          </div>
-
-          <div class="mt-4 space-y-2 border-t border-line pt-3">
-            <div class="text-[12px] text-ink-3">新增自定义字段</div>
-            <KInput v-model="newField.label" placeholder="如：决策链角色" />
-            <div class="grid grid-cols-2 gap-2">
-              <KSelect
-                :model-value="newField.type"
-                :options="FIELD_TYPES"
-                @update:model-value="(v) => { newField.type = String(v ?? 'text') }"
-              />
-              <KSelect
-                :model-value="newField.layer"
-                :options="FIELD_LAYERS"
-                @update:model-value="(v) => { newField.layer = String(v ?? 'meta') }"
-              />
-            </div>
-            <KButton
-              variant="line"
-              size="sm"
-              :loading="addingField"
-              @click="addProfileField"
-            >
-              添加字段
-            </KButton>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <KButton variant="line" class="flex-1" @click="editSheetOpen = false">取消</KButton>
-        <KButton
-          variant="primary"
-          class="flex-1"
-          data-testid="info-save"
-          :loading="saving"
-          @click="saveArchive"
-        >
-          保存
-        </KButton>
-      </template>
-    </KSheet>
-
-    <!-- 记一笔往来抽屉 -->
-    <KSheet v-model:open="ledgerSheetOpen" title="记一笔">
-      <form id="person-ledger-form" class="space-y-4" @submit.prevent="addLedger">
-        <div>
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">方向</div>
-          <KSegmented
-            :model-value="ledgerForm.direction"
-            :options="DIRECTIONS"
-            full-width
-            @update:model-value="(v) => { ledgerForm.direction = v as 'in' | 'out' }"
-          />
-        </div>
-        <div>
-          <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">类型</div>
-          <div class="flex flex-wrap gap-2">
-            <KChip
-              v-for="k in KINDS"
-              :key="k.value"
-              :active="ledgerForm.kind === k.value"
-              @click="ledgerForm.kind = k.value"
-            >
-              {{ k.label }}
-            </KChip>
-          </div>
-        </div>
-        <KInput
-          v-model="ledgerForm.amount"
-          label="金额"
-          inputmode="decimal"
-          tabular
-          placeholder="金额"
-        />
-        <KInput v-model="ledgerForm.occurred_at" label="发生日期" type="date" tabular />
-        <KInput
-          v-model="ledgerForm.note"
-          label="备注"
-          placeholder="备注（可空）"
-          maxlength="2000"
-        />
-      </form>
-      <template #footer>
-        <KButton variant="line" class="flex-1" @click="ledgerSheetOpen = false">取消</KButton>
-        <KButton
-          variant="primary"
-          type="submit"
-          form="person-ledger-form"
-          class="flex-1"
-          data-testid="ledger-submit"
-          :loading="saving"
-        >
-          保存
-        </KButton>
-      </template>
-    </KSheet>
+    <!-- 记一笔往来抽屉（按需懒载） -->
+    <PersonLedgerSheet
+      v-if="ledgerSheetMounted"
+      v-model:open="ledgerSheetOpen"
+      :person-id="personId"
+      @saved="onLedgerSaved"
+    />
 
     <!-- 手动补录事实抽屉 -->
     <KSheet v-model:open="manualFactOpen" title="手动补一条事实">
@@ -2120,6 +1418,7 @@ watch(personId, (next, prev) => {
     </KSheet>
 
     <ImageLightbox
+      v-if="factLightboxMounted"
       v-model:show="factLightboxOpen"
       v-model:index="factLightboxIndex"
       :images="factLightboxImages"

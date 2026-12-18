@@ -33,5 +33,10 @@ export const useTodayBadgeStore = defineStore('todayBadge', () => {
     }
   }
 
-  return { hasDueToday, loaded, syncFromToday, ensureLoaded }
+  function reset(): void {
+    hasDueToday.value = false
+    loaded.value = false
+  }
+
+  return { hasDueToday, loaded, syncFromToday, ensureLoaded, reset }
 })
