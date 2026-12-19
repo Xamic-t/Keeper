@@ -32,15 +32,15 @@ for _ in $(seq 1 30); do
 done
 
 echo "==> 跑数据库迁移"
-docker compose exec -T app uv run alembic upgrade head
+docker compose exec -T app uv run --no-sync alembic upgrade head
 
 echo "==> 幂等同步内置礼赠知识库（catalog_chunks）"
-docker compose exec -T app uv run python scripts/seed_catalog.py
+docker compose exec -T app uv run --no-sync python scripts/seed_catalog.py
 
 echo "==> 容器内健康检查（避免 Caddy 开启 HTTPS 后 HTTP 308 误判）"
 healthy=0
 for _ in $(seq 1 20); do
-  if docker compose exec -T app uv run python -c \
+  if docker compose exec -T app uv run --no-sync python -c \
     "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5); assert r.status == 200" \
     >/dev/null 2>&1; then
     healthy=1
