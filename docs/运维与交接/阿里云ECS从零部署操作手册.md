@@ -1,14 +1,14 @@
 # Keeper · 阿里云 ECS 从零部署操作手册
 
 > 适用版本：**v1.5.0**  
-> 当前已购实机：**阿里云 ECS · 华北2（北京）· `ecs.e-c1m1.large`（2 核 2G · 40G ESSD Entry · 100Mbps 按流量计费 · 1 年包年包月 · Alibaba Cloud Linux 3 · 学生券后 ¥0.00）**  
+> 当前已购实机：**阿里云 ECS · 华北2（北京）· `ecs.e-c1m1.large`（2 核 2G · 40G ESSD Entry · 100Mbps 按流量计费 · 1 年包年包月 · Ubuntu · 学生券后 ¥0.00）**  
 > 推荐拓扑：**单机全栈（`docker-compose.yml` + `docker-compose.2g.yml` 轻量化覆写，跑 `db + app + scheduler + web/Caddy`）**
 
 ---
 
 ## 0. 你这台已购 2 核 2G 机器的「专属快速上手路线」
 
-你已购买 **Alibaba Cloud Linux 3 + 2核2G + 国内北京（待备案）**，直接照下面 4 段命令即可在 10 分钟内跑通纯 IP 体验，所有内存限额原因见 [工程演进与架构决策日志.md](../工程治理/工程演进与架构决策日志.md)（ADR-014）。
+你已购买 **Ubuntu + 2核2G + 国内北京（待备案）**，直接照下面 4 段命令即可在 10 分钟内跑通纯 IP 体验，所有内存限额原因见 [工程演进与架构决策日志.md](../工程治理/工程演进与架构决策日志.md)（ADR-014）。
 
 ### ① 连接服务器
 推荐直接点阿里云控制台实例右侧 **「远程连接 → Workbench」** 免装客户端登录，或在自己 Mac 终端运行：
@@ -17,28 +17,34 @@ ssh root@你的公网IP
 ```
 
 ### ② 一次性初始化（加 2G Swap + 安装 Git 与 Docker）
-> Alibaba Cloud Linux 3 基于 RHEL/dnf，和 Ubuntu 的 apt 命令不同，直接复制下面这段即可：
+> Ubuntu 使用 `apt-get` 安装（推荐官方阿里云镜像源加速）：
 ```bash
 # 1. 加 2G Swap（防止构建镜像峰值或偶发高峰 OOM）
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
 echo '/swapfile none swap sw 0 0' >> /etc/fstab
 free -h
 
-# 2. 安装 Git 与 Docker（Alibaba Cloud Linux 3 官方 dnf 源）
-dnf install -y git yum-utils ca-certificates curl
-yum-config-manager --add-repo https://mirrors.aliyun.com/docker-ce/linux/centos/docker-ce.repo
-dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+# 2. 安装 Git 与 Docker（阿里云镜像源加速）
+apt-get update && apt-get install -y ca-certificates curl git
+curl -fsSL https://get.docker.com | sh -s -- --mirror Aliyun
 systemctl enable --now docker
 docker compose version
 ```
 
-### ③ 拉代码、写 `.env`（保持 `APP_ENV=prod` + `COOKIE_SECURE=false` 过渡）
+### ③ 私有仓库拉取代码（推荐只读 Deploy Key）+ 写 `.env`
+如果 GitHub 仓库是**私有（未开源）**，不要在服务器上放账号密码，用**只读 Deploy Key** 最安全：
 ```bash
+# 1. 在服务器上生成一把部署专用 SSH 公钥（一路回车即可）
+ssh-keygen -t ed25519 -C "keeper-aliyun-deploy" -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+# → 复制输出的一整行，去 GitHub 仓库 Settings → Deploy keys → Add deploy key 粘贴保存（不勾 Allow write access）
+
+# 2. 拉取私有仓库代码
 mkdir -p /opt && cd /opt
-git clone https://github.com/Xamic-t/Keeper.git keeper
+git clone git@github.com:Xamic-t/Keeper.git keeper
 cd /opt/keeper
 
-# 在服务器上现场生成强随机密钥（不要发到聊天里）
+# 3. 在服务器上现场生成强随机密钥（不要发到聊天里）
 python3 - <<'PY'
 import secrets
 print("DB_PASSWORD=" + secrets.token_urlsafe(24))
@@ -82,6 +88,16 @@ cp Caddyfile.https.bak Caddyfile
 nano Caddyfile .env
 docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d web app
 ```
+
+### ⑥ 可选自动化：本地 `git push origin main` → 阿里云自动拉代码上线（CI/CD）
+已内置或可按如下方式启用 GitHub Actions 自动部署（私有仓库同样免费可用）：
+1. 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中添加 3 个 Secret：
+   - `ECS_HOST`：服务器公网 IP
+   - `ECS_USER`：`root`
+   - `ECS_SSH_KEY`：服务器允许登录的私钥内容（建议单独生成一把部署钥匙放进服务器 `~/.ssh/authorized_keys`）
+2. 每次你在本地 `git push origin main`，GitHub Actions 自动通过 SSH 连上阿里云执行：
+   `git pull origin main` → `docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d --build` → `alembic upgrade head` → 健康检查。
+3. 提醒：国内服务器直连 GitHub SSH (`22`) 偶尔慢，如卡顿可改走 `ssh.github.com:443` 或先手动在服务器 `git pull`。
 
 ---
 
