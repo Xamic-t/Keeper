@@ -1,8 +1,87 @@
 # Keeper · 阿里云 ECS 从零部署操作手册
 
 > 适用版本：**v1.5.0**  
-> 目标机器：**阿里云 ECS（Ubuntu 24.04 LTS · 2 核 4G · 40GB SSD）**  
-> 推荐拓扑：**单机全栈（阿里云一台 ECS 上用 Docker Compose 跑 `db + app + scheduler + web/Caddy`）**
+> 当前已购实机：**阿里云 ECS · 华北2（北京）· `ecs.e-c1m1.large`（2 核 2G · 40G ESSD Entry · 100Mbps 按流量计费 · 1 年包年包月 · Alibaba Cloud Linux 3 · 学生券后 ¥0.00）**  
+> 推荐拓扑：**单机全栈（`docker-compose.yml` + `docker-compose.2g.yml` 轻量化覆写，跑 `db + app + scheduler + web/Caddy`）**
+
+---
+
+## 0. 你这台已购 2 核 2G 机器的「专属快速上手路线」
+
+你已购买 **Alibaba Cloud Linux 3 + 2核2G + 国内北京（待备案）**，直接照下面 4 段命令即可在 10 分钟内跑通纯 IP 体验，所有内存限额原因见 [工程演进与架构决策日志.md](../工程治理/工程演进与架构决策日志.md)（ADR-014）。
+
+### ① 连接服务器
+推荐直接点阿里云控制台实例右侧 **「远程连接 → Workbench」** 免装客户端登录，或在自己 Mac 终端运行：
+```bash
+ssh root@你的公网IP
+```
+
+### ② 一次性初始化（加 2G Swap + 安装 Git 与 Docker）
+> Alibaba Cloud Linux 3 基于 RHEL/dnf，和 Ubuntu 的 apt 命令不同，直接复制下面这段即可：
+```bash
+# 1. 加 2G Swap（防止构建镜像峰值或偶发高峰 OOM）
+fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+free -h
+
+# 2. 安装 Git 与 Docker（Alibaba Cloud Linux 3 官方 dnf 源）
+dnf install -y git yum-utils ca-certificates curl
+yum-config-manager --add-repo https://mirrors.aliyun.com/docker-ce/linux/centos/docker-ce.repo
+dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+systemctl enable --now docker
+docker compose version
+```
+
+### ③ 拉代码、写 `.env`（保持 `APP_ENV=prod` + `COOKIE_SECURE=false` 过渡）
+```bash
+mkdir -p /opt && cd /opt
+git clone https://github.com/Xamic-t/Keeper.git keeper
+cd /opt/keeper
+
+# 在服务器上现场生成强随机密钥（不要发到聊天里）
+python3 - <<'PY'
+import secrets
+print("DB_PASSWORD=" + secrets.token_urlsafe(24))
+print("APP_DB_PASSWORD=" + secrets.token_urlsafe(24))
+print("SECRET_KEY=" + secrets.token_urlsafe(32))
+print("BACKUP_PASSPHRASE=" + secrets.token_urlsafe(24))
+PY
+
+cp .env.example .env && chmod 600 .env
+nano .env
+# 填入：APP_ENV=prod、COOKIE_SECURE=false（纯 IP HTTP 过渡用）、DB_PASSWORD、APP_DB_PASSWORD、SECRET_KEY、DEEPSEEK_API_KEY、EMBEDDING_API_KEY
+```
+
+### ④ 使用 2 核 2G 轻量化覆写 + 纯 IP 网关一键启动
+```bash
+cd /opt/keeper
+# 备案前用纯 IP 网关 Caddyfile.ip 临时替换挂载（备案完成后改回 Caddyfile）
+cp Caddyfile Caddyfile.https.bak
+cp Caddyfile.ip Caddyfile
+
+# 叠加 docker-compose.2g.yml（全链路内存限额 1524m + Harness 1进程/堆256m + Postgres 128m）
+docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.2g.yml exec -T app uv run --no-sync alembic upgrade head
+docker compose -f docker-compose.yml -f docker-compose.2g.yml exec -T app uv run --no-sync python scripts/seed_catalog.py
+
+# 查看 4 容器健康与真实内存占用
+docker compose ps
+docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}"
+docker compose logs app | grep "runtime posture" | tail -n 1
+```
+> **安全组记得**：阿里云控制台 → 安全组 → 入方向只放行 **`22` 和 `80`**（备案上域名后再放行 **`443`**），**严禁放行 `5432` 和 `8000`**。  
+> **费用预警记得**：带宽是 **按流量 ¥0.80/GB**，去阿里云「费用中心 → 费用预警」设一条「自付超过 ¥10 短信提醒」。  
+> **建 Owner 账号**：按下面第 **4.3 节** 命令执行即可。
+
+### ⑤ 未来 ICP 备案完成后，30 秒切回正式 HTTPS 域名
+```bash
+cd /opt/keeper
+cp Caddyfile.https.bak Caddyfile
+# 编辑 Caddyfile 把 yourdomain.com 换成已备案域名
+# 编辑 .env 删掉 COOKIE_SECURE=false（恢复默认 true）
+nano Caddyfile .env
+docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d web app
+```
 
 ---
 

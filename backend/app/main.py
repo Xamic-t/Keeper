@@ -37,14 +37,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     db_role = await _assert_database_role_respects_rls()
     logger.info(
         "runtime posture worker_mode=single app_env=%s rls_role=%s docs_enabled=%s "
-        "openapi_enabled=%s secure_cookie=%s harness_enabled=%s db_pool=%s+%s "
+        "openapi_enabled=%s secure_cookie=%s harness_enabled=%s harness_max_procs=%s "
+        "harness_prewarm=%s harness_heap_mb=%s db_pool=%s+%s "
         "bg_concurrency=%s persistent_state=postgres(quotas,jobs,lockout,ratelimit)",
         settings.app_env,
         db_role,
         settings.is_dev,
         settings.app_env != "prod",
-        settings.app_env == "prod",
+        settings.effective_cookie_secure,
         harness.available(),
+        settings.harness_max_procs,
+        settings.harness_prewarm,
+        settings.harness_node_max_old_space_mb,
         settings.db_pool_size,
         settings.db_max_overflow,
         settings.bg_task_concurrency,
