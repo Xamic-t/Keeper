@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     # 会话签名密钥：没有默认值。忘了配会在启动时直接失败，而不是 silently 用弱密钥。
     secret_key: SecretStr
     session_max_age: int = 604800  # 7 天，单位秒
+    # Cookie Secure 属性覆盖：None 时按 app_env=="prod" 自动启用；
+    # 仅在国内服务器备案前使用纯 http://IP 临时访问时设为 false（仍保持 APP_ENV=prod 关闭 /docs）
+    cookie_secure: bool | None = None
     allow_registration: bool = False
     # 登录接口每 IP 每分钟允许的尝试次数（W3 起生效）
     login_rate_limit: int = 10
@@ -101,6 +104,10 @@ class Settings(BaseSettings):
     # 常驻 Harness 子进程池上限（每进程约 150-250MB，防 2vCPU/4GB 生产机 OOM；
     # 满池按 LRU 回收闲置进程）
     harness_max_procs: int = Field(default=4, ge=1, le=32)
+    # 闲置回收秒数（默认 15 分钟；2核2G 部署可调至 300s 更快释放 Node 内存）
+    harness_idle_ttl_s: float = Field(default=900.0, ge=60.0, le=7200.0)
+    # Node V8 老生代堆上限（MB，0=不限制；2核2G 部署建议设 256 防止单个 dsh 子进程吃光内存）
+    harness_node_max_old_space_mb: int = Field(default=0, ge=0, le=2048)
     # 向量模型（OpenAI 兼容，默认硅基流动 BAAI/bge-m3，原生 1024 维，对上 docs/06 的 vector(1024)）
     # 独立使用 EMBEDDING_API_KEY，与视觉备通道解耦；未填时自动降级为关键词检索。
     # 维度由下面的 field_validator 钉死：迁移 0008 的列是 vector(1024)，
@@ -200,6 +207,13 @@ class Settings(BaseSettings):
     def is_dev(self) -> bool:
         """是否开发环境。"""
         return self.app_env == "dev"
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """登录 Cookie 是否强制 Secure（未显式配置时仅 prod 开启）。"""
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.app_env == "prod"
 
 
 @lru_cache

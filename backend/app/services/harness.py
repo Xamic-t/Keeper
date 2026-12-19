@@ -132,6 +132,12 @@ def _env(user_id: int) -> dict[str, str]:
     key = settings.deepseek_api_key
     if key is not None:
         env["DEEPSEEK_API_KEY"] = key.get_secret_value()
+    # 2核2G 小机限额：给 Node 子进程注入 V8 堆上限，防止单个 dsh 吃光物理内存
+    if settings.harness_node_max_old_space_mb > 0:
+        heap_flag = f"--max-old-space-size={settings.harness_node_max_old_space_mb}"
+        prev_opts = env.get("NODE_OPTIONS", "").strip()
+        if "--max-old-space-size" not in prev_opts:
+            env["NODE_OPTIONS"] = f"{prev_opts} {heap_flag}".strip()
     # 本机工具是在 cordis.patch.yml 里按插件 id 关掉的（DSH_DISABLE_TOOLS 这个环境变量
     # 实测不生效，写了等于骗自己）。这里不再设它
     return env
@@ -280,7 +286,7 @@ class _Runtime:
             return True
         if moment - self.started_at > _RESTART_AFTER_S:
             return True
-        return moment - self.last_used > _IDLE_TTL_S
+        return moment - self.last_used > float(settings.harness_idle_ttl_s)
 
     async def ensure_started(self) -> None:
         """确保进程起来了、initialize 也回了。并发调用只会启动一次。"""

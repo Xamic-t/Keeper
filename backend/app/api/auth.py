@@ -105,9 +105,8 @@ def _set_auth_cookies(response: Response, user_id: int, csrf_token: str) -> None
             key=key,
             value=value,
             httponly=http_only,
-            # 只有 prod 才加 Secure：test 用 http 跑 ASGI 测试，Secure cookie 不会被回传，
-            # 会表现成「登录成功但下一个请求 403 CSRF」（D-9 独立测试库时踩到）
-            secure=settings.app_env == "prod",
+            # 默认仅 prod 加 Secure；备案前纯 http://IP 过渡期可显式设 COOKIE_SECURE=false
+            secure=settings.effective_cookie_secure,
             samesite="lax",
             max_age=settings.session_max_age,
             path="/",

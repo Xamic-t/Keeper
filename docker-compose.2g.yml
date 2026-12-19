@@ -1,0 +1,44 @@
+# 2 核 2G 小内存服务器轻量化覆写配置（配合 docker-compose.yml 叠加使用）
+#
+# 用法（阿里云 2核2G ECS，建议先配 2G Swap）：
+#   docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d --build
+#
+# 完整设计原因与内存预算见：docs/工程治理/工程演进与架构决策日志.md（ADR-014）
+
+services:
+  db:
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+      - "-c"
+      - "effective_cache_size=384MB"
+      - "-c"
+      - "max_connections=40"
+    mem_limit: 420m
+
+  app:
+    environment:
+      # 精简数据库连接池与后台并发，配合 max_connections=40 防占满
+      DB_POOL_SIZE: "5"
+      DB_MAX_OVERFLOW: "5"
+      BG_TASK_CONCURRENCY: "2"
+      # DeepSeek Harness 2G 限额：关预热 + 最多 1 个常驻 Node 进程 + 5 分钟闲置回收 + V8 堆 256MB
+      HARNESS_MAX_PROCS: "1"
+      HARNESS_PREWARM: "false"
+      HARNESS_IDLE_TTL_S: "300"
+      HARNESS_NODE_MAX_OLD_SPACE_MB: "256"
+    mem_limit: 820m
+
+  scheduler:
+    environment:
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    mem_limit: 220m
+
+  web:
+    mem_limit: 64m
