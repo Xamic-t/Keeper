@@ -27,10 +27,11 @@ services:
       DB_POOL_SIZE: "5"
       DB_MAX_OVERFLOW: "5"
       BG_TASK_CONCURRENCY: "2"
-      # DeepSeek Harness 2G 限额：关预热 + 最多 1 个常驻 Node 进程 + 5 分钟闲置回收 + V8 堆 256MB
+      # DeepSeek Harness 2G 轻量化配置（ADR-015：sdk-minimal 裁剪后单进程仅 ~96MB，冷启 ~0.23s）
+      # 开启动/登录预热 + 1 小时常驻保活，用户首轮 0ms 等待；同时锁死最多 1 个进程 + 256MB V8 堆上限
       HARNESS_MAX_PROCS: "1"
-      HARNESS_PREWARM: "false"
-      HARNESS_IDLE_TTL_S: "300"
+      HARNESS_PREWARM: "true"
+      HARNESS_IDLE_TTL_S: "3600"
       HARNESS_NODE_MAX_OLD_SPACE_MB: "256"
     mem_limit: 820m
 

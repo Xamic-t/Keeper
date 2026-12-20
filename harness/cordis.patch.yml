@@ -1,35 +1,89 @@
-# Keeper 的 Harness 覆盖层。
+# Keeper 轻量化 Harness 覆盖层（基于 `sdk-minimal` profile，2026-12-20 性能重构）。
 #
-# 两件事：
-#   ① 挂上 keeper-tools（6 个读工具 + 4 类写动作，全走主服务 API / 用户级令牌）
-#   ② **关掉所有本机工具**——助理是"记事簿的嘴"，不是"电脑的手"
+# 四件事：
+#   ① 配合 `--profile sdk-minimal`：丢弃 `dsh-base` 里给桌面/编程 Agent 用的 ~70 个重型插件
+#      （otel / llm-pi-ai / subagent / ptc-runtime / web-search / sqlite / bash-sandbox 等）
+#   ② 使用 Cordis 规范语法 `- id: <id> + disabled: true` 真正关掉全部本机与非必要插件
+#      （旧版 `- disable: [...]` 语法报错 `patch: id is required for non-insert patches` 导致静默失效）
+#   ③ 给 `llm-deepseek` 配静态 `models` 清单：使 `isBuiltInCatalog` 为 false，
+#      消除 `initialize` 阶段对 `https://api.deepseek.com/models` 的阻塞式 HTTPS 请求
+#   ④ 挂上 `keeper-tools`（9 个读工具 + 4 类写动作，全走主服务 API / 用户级令牌）
 #
-# 为什么必须关掉（2026-11-04 实测）：不关的话模型遇到"今天几号"会去调 `bash date`，
-# 而沙箱后端没装，于是先吃一个报错、再绕一步才回到 keeper_* 工具。
-# 既慢又吓人——聊天里会冒一条"bash 失败"。`DSH_DISABLE_TOOLS` 环境变量不生效，
-# 只能在这里按插件 id 逐个 disable。
-#
-# 格式依据 `~/.dsh/profiles/*/cordis.yml`：顶层是 patch 数组，`disable` 列 id，`insert` 加插件。
-#
-# 自查：dsh --profile sdk --patch ./cordis.patch.yml --dump-config | grep keeper
-- disable:
-    - tool-bash
-    - tool-pwsh
-    - tool-terminal
-    - tool-fs
-    - tool-fs-search
-    - tool-str-replace-editor
-    - tool-web
-    - tool-subagent
-    - tool-subagent-control
-    - tool-subagent-list-agents
-    - tool-subagent-fork
-    - tool-workflow
-    - tool-working-directory
-    - tool-jobs
-    - tool-todo
-    - tool-goal
-    - tool-skill
+# 自查（必须零 warning 输出）：
+#   ./node_modules/.bin/dsh --profile sdk-minimal --patch ./cordis.patch.yml --dump-config
+
+# ---- 关掉全部本机执行 / 文件读写 / 沙箱 / 附件 / 标题 / 上报插件 ----
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: pty
+  disabled: true
+- id: subprocess
+  disabled: true
+- id: sandbox
+  disabled: true
+- id: sandbox-policy
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: attachment-local
+  disabled: true
+- id: image-offload
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: jobs
+  disabled: true
+- id: session-title
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+
+# ---- 与原 sdk profile 对齐：输出碰上限按成功收尾，不把整轮判错 ----
+- id: sdk-jsonrpc-server
+  config:
+    maxTokensAsSuccess: true
+
+# ---- 精简系统提示：关掉编程 Agent 身份与运行环境注入，节省首轮 token ----
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: 你是 Keeper 私域关系维护助理，只能通过 keeper_* 工具查询与记录事实，绝不编造。
+
+# ---- 静态模型目录：避免 initialize 阻塞请求 https://api.deepseek.com/models ----
+- id: llm-deepseek
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
+    defaultContextWindow: 1048576
+    streamIdleTimeoutMs: 180000
+    models:
+      - id: deepseek-flash
+        name: DeepSeek-V4.1-Flash
+        contextWindow: 1048576
+        inputModalities: [text, image]
+        systemPromptUpdate: in-history
+        toolUpdate: addition-only
+      - id: deepseek-v4-pro
+        name: DeepSeek-V4-Pro
+        contextWindow: 1048576
+      - id: deepseek-chat
+        name: DeepSeek-Chat
+        contextWindow: 131072
+      - id: deepseek-reasoner
+        name: DeepSeek-Reasoner
+        contextWindow: 131072
+
+# ---- 挂载 Keeper 业务工具插件 ----
 - insert:
     - id: keeper-tools
       name: ./keeper-tools/index.js

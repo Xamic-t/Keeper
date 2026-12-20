@@ -3,7 +3,7 @@
 > **2026-11-06 起形态变了**（V2 代码评审 H1）：这里**不再是独立服务**。
 > 没有容器、没有 Web UI、没有 3080 端口、没有静态 token 要粘。
 > 主服务 `backend/app/services/harness.py` 按登录用户孵化
-> `dsh --profile sdk` **常驻 stdio 子进程**，本目录只提供 dsh 依赖、工具插件与覆盖层配置。
+> `dsh --profile sdk-minimal` **常驻 stdio 子进程**（冷启 ~0.23s、常驻 ~96MB，服务启动与登录自动预热），本目录只提供 dsh 依赖、工具插件与覆盖层配置。
 >
 > 设计与红线：`docs/ARCHITECTURE.md` §6 / 19.7.12 · 评审：`docs/archive/40-V2代码评审报告.md`
 
@@ -66,7 +66,7 @@ cd harness
 | 现象 | 大概原因 |
 |---|---|
 | 前端一直显示「Harness 未启用」 | `harness.available()` 为假：`HARNESS_ENABLED=false`，或 `harness/node_modules/.bin/dsh` / `cordis.patch.yml` 不在。先跑 `./run.sh` |
-| 一直显示「Harness 启动中，首次约 26 秒」 | 正常：sdk profile 首次 initialize 要加载整套插件图；之后每轮秒级 |
+| 一直显示「Harness 启动中」或冷启动慢 | 2026-12-20（ADR-015）已切至 `sdk-minimal` 裁剪 + 静态模型清单 + `NODE_COMPILE_CACHE`，冷启 ~0.23s、启动即预热；若仍慢请查 `dsh --profile sdk-minimal --patch ./cordis.patch.yml --dump-config` 是否有报错 |
 | 工具调用返回 401 | 进程里的用户级令牌过期（2 小时）。主服务每 90 分钟重启进程换令牌；手动重启主服务即可 |
 | 工具调用返回空数据 / 看到别人的数据 | RLS 没注入：查 `X-Assistant-Token` 是不是主服务签发的，别用旧静态 token |
 | 一轮里第 4 个写动作被拒 | `turn_budget` 生效，符合预期（一轮 ≤3） |

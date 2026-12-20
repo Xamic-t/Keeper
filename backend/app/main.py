@@ -53,11 +53,37 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         settings.db_max_overflow,
         settings.bg_task_concurrency,
     )
+    await _schedule_startup_harness_prewarm()
     yield
     await harness.shutdown_all()
     await close_http_client()
     await dispose_engine()
     logger.info("app stopped")
+
+
+async def _schedule_startup_harness_prewarm() -> None:
+    """应用启动时在后台预热主账号 Harness，让用户打开页面即命中热进程（0ms 等待）。
+
+    仅在 `harness_prewarm=True` 且 Harness 可用时触发；单测环境 `harness_prewarm=False`
+    自动跳过，任何异常只记日志，绝不阻塞应用启动。
+    """
+    if not settings.harness_prewarm or not harness.available():
+        return
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT id FROM users WHERE is_active = true "
+                        "ORDER BY (role = 'owner') DESC, id ASC LIMIT 1"
+                    )
+                )
+            ).first()
+        if row is not None:
+            harness.schedule_prewarm(int(row.id))
+            logger.info("harness startup prewarm scheduled user_id=%s", int(row.id))
+    except Exception as exc:  # noqa: BLE001 - 启动预热是纯优化，绝不阻断服务启动
+        logger.info("harness startup prewarm skipped reason=%s", type(exc).__name__)
 
 
 def _assert_secret_key_is_safe() -> None:

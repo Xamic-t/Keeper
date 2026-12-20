@@ -135,10 +135,36 @@ def test_child_env_drops_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_env_issues_user_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`_env` 仍然显式设三个键：API 地址、用户级令牌、模型 key。"""
+    """`_env` 仍然显式设三个键：API 地址、用户级令牌、模型 key，并注入 NODE_COMPILE_CACHE。"""
     monkeypatch.setattr(settings, "deepseek_api_key", None)
+    monkeypatch.delenv("NODE_COMPILE_CACHE", raising=False)
     env = harness._env(user_id=4242)
 
     assert env["KEEPER_API"]
     assert env["KEEPER_ASSISTANT_TOKEN"]
+    assert env.get("NODE_COMPILE_CACHE")
     assert "SECRET_KEY" not in env
+
+
+def test_harness_uses_sdk_minimal_profile() -> None:
+    """ADR-015：必须使用 sdk-minimal 轻量化 profile，避免加载 dsh-base 90 个重型插件。"""
+    assert harness._HARNESS_PROFILE == "sdk-minimal"
+
+
+def test_cordis_patch_uses_valid_schema_and_disables_host_tools() -> None:
+    """ADR-015：防止旧版 `- disable:` 无效语法回退，确保危险本机工具与静态模型目录配置到位。"""
+    patch_path = Path(__file__).resolve().parents[3] / "harness" / "cordis.patch.yml"
+    raw = patch_path.read_text(encoding="utf-8")
+
+    # 绝不能再出现会导致 Cordis 报 `id is required for non-insert patches` 的旧语法
+    assert "\n- disable:" not in raw
+    assert not raw.startswith("- disable:")
+
+    # 关键本机/沙箱插件必须显式禁用
+    for plugin_id in ("persistent-bash", "tool-fs", "sandbox", "subprocess", "pty"):
+        assert f"- id: {plugin_id}\n  disabled: true" in raw, f"{plugin_id} 未禁用"
+
+    # 必须配置静态模型目录（消除 initialize 阶段 /models 网络阻塞）并挂载 keeper-tools
+    assert "- id: llm-deepseek" in raw
+    assert "deepseek-flash" in raw
+    assert "id: keeper-tools" in raw

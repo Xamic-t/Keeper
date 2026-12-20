@@ -1,13 +1,12 @@
-"""Harness 编排：常驻 `dsh --profile sdk` 子进程，走 stdio JSON-RPC。
+"""Harness 编排：常驻 `dsh --profile sdk-minimal` 子进程，走 stdio JSON-RPC。
 
-**为什么从 headless 换成常驻 sdk**（2026-11-04 实测）：
-  · headless 是"一轮一个进程"，每次启动要 26–36 秒（加载整套插件图）。
-    用户发一句话等半分钟，这不是优化问题，是能不能用的问题。
-  · sdk profile 是同一个运行时，但**一直在那儿等**：
-    initialize 26.1s（只一次）→ 第一轮 2.2s → 第二轮 0.74s。
-    也就是把人等的那 26 秒挪到"进程启动"上，之后每轮都是秒级。
-  · 冷启动还是有代价，所以**登录后就预热**（`prewarm`），
-    等用户真的开口时进程早就绪了。
+**两轮启动性能演进**：
+  · 2026-11-04：从 headless（一轮一个进程 26–36s）换成常驻 sdk profile，
+    并增加登录/进助理页预热，把冷启动移出首轮对话。
+  · 2026-12-20（ADR-015）：定位到 `--profile sdk` 加载 ~90 个重型插件、旧 patch 语法失效、
+    且 `initialize` 同步拉 `api.deepseek.com/models`；改为 `--profile sdk-minimal` 裁剪到
+    19 个核心插件 + 静态模型清单（0 外网阻塞）+ Node 22 `NODE_COMPILE_CACHE` + 启动即预热，
+    冷启动压至 ~0.23s（RSS 从 ~213MB 降至 ~96MB），热命中 0ms 等待。
 
 **为什么一个用户一个进程**：keeper-tools 在模块加载时读 `KEEPER_ASSISTANT_TOKEN`
 （`const TOKEN = process.env...`），一个进程只能有一个身份。多用户共进程就得改工具插件，
@@ -83,9 +82,11 @@ _WRITE_ACTION_TYPES = {"create_todo", "create_event", "add_fact", "create_ledger
 _TOKEN_TTL_S = 7200
 # 超过这个时长就重启进程，换一个新令牌（也顺手回收 Node 的内存）
 _RESTART_AFTER_S = 5400.0
-# 闲置多久回收进程。回收后下一次对话要重新付 26 秒，所以别设太短
+# 闲置多久回收进程（具体值由 settings.harness_idle_ttl_s 控制）
 _IDLE_TTL_S = 900.0
-# 冷启动上限：实测 26s，给到 120s 留足慢机器/首次下模型的余量
+# 轻量化 profile：仅加载 JSON-RPC 内核 + DeepSeek 适配器 + keeper-tools（实测冷启 ~0.23s）
+_HARNESS_PROFILE = "sdk-minimal"
+# 冷启动上限：优化后实测 ~0.23s，仍留 120s 兜底极端慢盘/弱机场景
 _START_TIMEOUT_S = 120.0
 
 
@@ -138,6 +139,16 @@ def _env(user_id: int) -> dict[str, str]:
         prev_opts = env.get("NODE_OPTIONS", "").strip()
         if "--max-old-space-size" not in prev_opts:
             env["NODE_OPTIONS"] = f"{prev_opts} {heap_flag}".strip()
+    # Node 22 V8 字节码编译缓存：优先复用镜像预热的 /harness/.compile-cache，否则落 data_dir
+    if "NODE_COMPILE_CACHE" not in env:
+        baked_cache = Path(settings.harness_dir) / ".compile-cache"
+        if baked_cache.is_dir():
+            env["NODE_COMPILE_CACHE"] = str(baked_cache)
+        else:
+            runtime_cache = Path(settings.data_dir) / "harness" / ".compile-cache"
+            with contextlib.suppress(OSError):
+                runtime_cache.mkdir(parents=True, exist_ok=True)
+                env["NODE_COMPILE_CACHE"] = str(runtime_cache)
     # 本机工具是在 cordis.patch.yml 里按插件 id 关掉的（DSH_DISABLE_TOOLS 这个环境变量
     # 实测不生效，写了等于骗自己）。这里不再设它
     return env
@@ -306,7 +317,7 @@ class _Runtime:
         self.proc = await asyncio.create_subprocess_exec(
             str(binary),
             "--profile",
-            "sdk",
+            _HARNESS_PROFILE,
             "--patch",
             str(harness_dir / "cordis.patch.yml"),
             cwd=str(harness_dir),
@@ -324,8 +335,7 @@ class _Runtime:
     async def _handshake(self) -> None:
         """initialize。返回后这个运行时才算能接活。
 
-        冷启动 26 秒都花在这里（加载插件图 + 拉一次模型清单），
-        所以超时给到 120 秒；用户侧看到的是"启动中"。
+        采用 sdk-minimal + 静态 models 清单 + NODE_COMPILE_CACHE 后，实测约 0.23s 就绪。
         """
         result = await self._request(
             "initialize",
@@ -684,9 +694,9 @@ def is_warm(user_id: int) -> bool:
 
 
 async def prewarm(user_id: int) -> None:
-    """登录/打开助理页时预热：把 26 秒冷启动挪到用户还在点页面的时候。
+    """服务启动/登录/打开助理页时预热：让 Harness 一直保持热启动，用户首轮 0ms 等待。
 
-    失败只记日志，不影响登录——预热是优化，不是前置条件。
+    失败只记日志，不影响主流程——预热是优化，不是前置条件。
     """
     if not available():
         return
