@@ -58,7 +58,11 @@ deploy.sh backup.sh 生产部署 / pg_dump 备份
 - 框架优先：状态码用标准码不自造；校验用 Pydantic `Field`/`Query`/`Path`；异常用 `@app.exception_handler` 全局注册，不在路由里 `try/except`；路由分组用 `APIRouter`；日志用 `logging` + `%s` 惰性格式化，不用 `print()`；依赖注入用 `Depends`。（宪法第三节 / §10）
 - 加任何封装前答三问：框架有现成机制吗（有就必须用）？这个封装解决什么问题（说不清就不写）？当前有调用者吗（只有「以后可能用」就不写）？三条全过才允许写。（§19.6.1）
 - 先改文档再改代码：改表结构先改 `docs/06`、改接口行为先改 `docs/07`、改响应格式先改 `docs/10`、改技术选型/目录/依赖/部署拓扑先改 `ARCHITECTURE`。（宪法纪律 2 / §22）
-- **版本号纪律（`vX.Y.Z`，2026-12-20 拍板）**：`X` 为总版本（当前 `1`），`Y` 为大版本（当前 `0`，仅全新大型子系统/架构级能力上线时才进位，如未来评测中台/数据中台落成再考虑升 `v1.1.0`），`Z` 为小版本（当前 `v1.0.7`）。日常功能迭代、性能优化、体验打磨、安全加固与线上修复**一律只递增第三位 `v1.0.Z`**，严禁随意进位 `v1.x.0`；发版须同步 `backend/app/config.py`、`backend/pyproject.toml`、`frontend/package.json`、`desktop-sync/pyproject.toml`、`harness/package.json`、`README.md` 与 `CHANGELOG.md`。
+- **版本号纪律（`vX.Y.Z`，2026-12-20 用户拍板铁律）**：每次更新发版前，**必须先判断本次属于大版本/新功能还是小版本/修复**：
+  - **第 1 位 `X`（总版本，当前 `1`）**：**未经用户明确批准，绝对不许改动！**
+  - **第 2 位 `Y`（大版本 / 新功能，当前 `0`）**：只有**新增完整新功能或大版本升级**时才递增第 2 位（同时第 3 位归 `0`，如未来数据中台/评测中台落地时升 `v1.1.0`）；
+  - **第 3 位 `Z`（小版本 / 小 Bug 修复，当前 `7`）**：**小 Bug 修复、性能优化、体验微调、文档/运维加固**一律只递增最后一位（如 `v1.0.7 → v1.0.8`）；
+  - 每次升版须同步 `backend/app/config.py`、`backend/pyproject.toml`（含 `uv.lock`）、`frontend/package.json`、`desktop-sync/pyproject.toml`（含 `uv.lock`）、`harness/package.json`、`README.md` 与 `CHANGELOG.md`。
 - 隐私红线：日志里只能出现 `person_id`，不出现人名、聊天原文、OCR 全文、cookie、密码哈希、`nickname` 与具体事实的组合。（§14.3）
 - 改 prompt 必须新建 `vN` 文件并升对应 service 的 `PROMPT_VERSION`，不原地改；prompt 里的字段必须写清取值规则，否则模型一律给 null 且不报错。（`docs/17` 的 `said_at` 事故）
 - 表结构变更走 alembic 迁移，不手工 `ALTER TABLE`、不手工建表。（§16.4）
