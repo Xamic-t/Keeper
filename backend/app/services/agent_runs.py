@@ -41,27 +41,40 @@ class TurnTracker:
     session_id: str | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     assistant_text: str = ""
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
     status: str = "ok"
     error: str | None = None
 
     def observe(self, event: dict[str, Any]) -> None:
-        """从 SSE 事件里挑出要留痕的东西。不认识的字段一律忽略。"""
+        """从 SSE/内部遥测事件里挑出要留痕的东西。不认识的字段一律忽略。"""
         kind = event.get("type")
         if kind == "tool_result":
-            self.tool_calls.append(
-                {
-                    "tool": str(event.get("tool") or ""),
-                    "label": str(event.get("label") or ""),
-                    "ok": bool(event.get("ok")),
-                    # 写工具的 HTTP 调用可能成功、业务却失败（没认出人）。
-                    # 两者分开记，否则以后查"为什么没建成"会把锅甩给网络。
-                    "business_ok": event.get("business_ok"),
-                    "summary": str(event.get("summary") or ""),
-                    "reason": event.get("reason"),
-                    # 由 harness.py 用 callId 配对算出；没有配对（降级路径）留 NULL
-                    "ms": event.get("ms"),
-                }
-            )
+            entry: dict[str, Any] = {
+                "tool": str(event.get("tool") or ""),
+                "label": str(event.get("label") or ""),
+                "ok": bool(event.get("ok")),
+                # 写工具的 HTTP 调用可能成功、业务却失败（没认出人）。
+                # 两者分开记，否则以后查"为什么没建成"会把锅甩给网络。
+                "business_ok": event.get("business_ok"),
+                "summary": str(event.get("summary") or ""),
+                "reason": event.get("reason"),
+                # 由 harness.py 用 callId 配对算出；没有配对（降级路径）留 NULL
+                "ms": event.get("ms"),
+            }
+            if event.get("step") is not None:
+                entry["step"] = event["step"]
+            if event.get("arg_keys"):
+                entry["arg_keys"] = list(event["arg_keys"])
+            if event.get("result_chars") is not None:
+                entry["result_chars"] = int(event["result_chars"])
+            self.tool_calls.append(entry)
+        elif kind == "telemetry":
+            for attr in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                val = event.get(attr)
+                if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                    setattr(self, attr, val)
         elif kind == "final":
             self.assistant_text = str(event.get("text") or "")
             if event.get("degraded"):
@@ -95,12 +108,30 @@ class TurnTracker:
                         tool_calls=self.tool_calls,
                         tool_count=len(self.tool_calls),
                         latency_ms=latency_ms,
+                        prompt_tokens=self.prompt_tokens,
+                        completion_tokens=self.completion_tokens,
+                        total_tokens=self.total_tokens,
                         status=self.status,
                         error=self.error,
                         finished_at=datetime.now(UTC),
                     )
                 )
                 await session.commit()
+            logger.info(
+                "agent_run.persisted run_id=%s user_id=%s channel=%s prompt_version=%s "
+                "status=%s tool_count=%s latency_ms=%s prompt_tokens=%s completion_tokens=%s "
+                "total_tokens=%s",
+                self.run_id,
+                self.user_id,
+                self.channel,
+                self.prompt_version,
+                self.status,
+                len(self.tool_calls),
+                latency_ms,
+                self.prompt_tokens,
+                self.completion_tokens,
+                self.total_tokens,
+            )
         except Exception as exc:  # noqa: BLE001 - 审计失败不影响这一轮回答
             # 只记异常类型：str(exc) 在数据库异常里带 `[parameters: (...)]`，
             # 那是人名、事实内容与金额（隐私红线 §14.3）。

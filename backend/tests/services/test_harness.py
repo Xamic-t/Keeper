@@ -168,3 +168,96 @@ def test_cordis_patch_uses_valid_schema_and_disables_host_tools() -> None:
     assert "- id: llm-deepseek" in raw
     assert "deepseek-flash" in raw
     assert "id: keeper-tools" in raw
+
+
+def test_accumulate_usage_sums_multi_step_tokens_and_never_fabricates_zero() -> None:
+    """多步 Harness 推理必须累加每步真实 token；adapter 没回传时保持 None 不造假。"""
+    acc: dict[str, int] = {}
+    assert harness._accumulate_usage(acc, None) == {}
+    empty_t = harness._build_telemetry(
+        acc,
+        warm=True,
+        startup_ms=0,
+        llm_steps=1,
+        tool_count=0,
+        first_step_ms=420,
+        total_ms=980,
+        stop_reason="completed",
+        answer_chars=32,
+    )
+    assert empty_t["prompt_tokens"] is None
+    assert empty_t["completion_tokens"] is None
+    assert empty_t["total_tokens"] is None
+
+    harness._accumulate_usage(
+        acc,
+        {
+            "inputTokens": 1200,
+            "outputTokens": 150,
+            "cacheReadTokens": 800,
+            "reasoningTokens": 40,
+        },
+    )
+    harness._accumulate_usage(
+        acc,
+        {
+            "inputTokens": 1600,
+            "outputTokens": 250,
+            "cacheReadTokens": 1100,
+        },
+    )
+    t = harness._build_telemetry(
+        acc,
+        warm=False,
+        startup_ms=235,
+        llm_steps=2,
+        tool_count=2,
+        first_step_ms=610,
+        total_ms=2150,
+        stop_reason=harness._extract_stop_reason({"reason": {"kind": "completed"}}),
+        answer_chars=128,
+    )
+    assert t["prompt_tokens"] == 2800
+    assert t["completion_tokens"] == 400
+    assert t["total_tokens"] == 3200
+    assert t["cache_read_tokens"] == 1900
+    assert t["reasoning_tokens"] == 40
+    assert t["stop_reason"] == "completed"
+
+
+def test_turn_tracker_observes_fine_grained_telemetry_and_tool_metadata() -> None:
+    """TurnTracker 应记录真实 token 与 step/arg_keys/result_chars 明细。"""
+    from app.services.agent_runs import TurnTracker
+
+    tracker = TurnTracker(user_id=1, user_text="王姐喜欢什么", prompt_version="v1")
+    tracker.observe(
+        {
+            "type": "tool_result",
+            "tool": "keeper_find_person",
+            "label": "找人",
+            "ok": True,
+            "business_ok": None,
+            "summary": "找到 1 人：王姐",
+            "reason": None,
+            "ms": 18,
+            "step": 1,
+            "arg_keys": ["keyword"],
+            "result_chars": 240,
+        }
+    )
+    tracker.observe(
+        {
+            "type": "telemetry",
+            "prompt_tokens": 1500,
+            "completion_tokens": 220,
+            "total_tokens": 1720,
+        }
+    )
+    tracker.observe({"type": "final", "text": "王姐平时喜欢白茶。"})
+
+    assert tracker.prompt_tokens == 1500
+    assert tracker.completion_tokens == 220
+    assert tracker.total_tokens == 1720
+    assert tracker.tool_calls[0]["step"] == 1
+    assert tracker.tool_calls[0]["arg_keys"] == ["keyword"]
+    assert tracker.tool_calls[0]["result_chars"] == 240

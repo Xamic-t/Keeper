@@ -441,18 +441,24 @@ class _Runtime:
     async def turn(self, text: str) -> AsyncIterator[dict[str, Any]]:
         """跑一轮：发 prompt，边收事件边产出，直到 turn/end。
 
-        产出的事件（上层直接转 SSE 给前端）：
-          {"type":"tool_call","tool":..,"label":..,"args":{..},"callId":..}
+        产出的事件：
+          {"type":"tool_call","tool":..,"label":..,"args":{..},"callId":..,"step":int}
           {"type":"tool_result","tool":..,"label":..,"ok":bool,"summary":"..",
-           "business_ok":bool|None,"reason":str|None,"callId":..,"ms":int|None}
+           "business_ok":bool|None,"reason":str|None,"callId":..,"ms":int|None,
+           "step":int,"arg_keys":[..],"result_chars":int}
+          {"type":"telemetry", ...}  # 内部观测（真实 token/step/cache/耗时，不透前端 SSE）
           {"type":"final","text":".."}
 
         `ms` 用 `callId` 配对 `tool/call` 与 `tool/result` 的时间戳（docs/40 M5），
         前端也用同一个 `callId` 配对，避免并发工具把结果挂到错的步骤上。
         """
         async with self._turn_lock:
+            was_warm = self.ready
+            start_t0 = time.monotonic()
             await self.ensure_started()
-            self.last_used = time.monotonic()
+            startup_ms = 0 if was_warm else max(0, int((time.monotonic() - start_t0) * 1000))
+            turn_started = time.monotonic()
+            self.last_used = turn_started
             self._drain_events()
 
             accepted = await self._request(
@@ -482,8 +488,17 @@ class _Runtime:
 
             deadline = time.monotonic() + settings.harness_timeout_s
             call_names: dict[str, str] = {}
+            call_arg_keys: dict[str, list[str]] = {}
+            call_steps: dict[str, int] = {}
             # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
             call_times: dict[str, float] = {}
+            usage_acc: dict[str, int] = {}
+            current_step = 0
+            llm_steps = 0
+            step_started: float | None = None
+            first_step_ms: int | None = None
+            tool_count = 0
+            stop_reason = "completed"
             answer = ""
 
             while True:
@@ -504,27 +519,47 @@ class _Runtime:
                 kind = event.get("type")
                 data = event.get("data") or {}
 
-                if kind == "tool/call":
+                if kind == "step/start":
+                    raw_step = data.get("step")
+                    current_step = int(raw_step) if isinstance(raw_step, int) else current_step + 1
+                    step_started = time.monotonic()
+                elif kind == "tool/call":
                     tool = str(data.get("name") or "")
                     if not tool.startswith("keeper_"):
                         # 工具白名单只认 keeper_*（见 TOOL_LABELS）。dsh 升级带来的新本机
                         # 工具不在 cordis.patch.yml 的 disable 名单里时，会在这里被看见：
                         # 不透给前端、不进审计步骤，只记一条 warning。
-                        # 注意这只是「看得见」而不是「拦得住」——真正拦得住的是
-                        # cordis.patch.yml 的 disable 名单 + `_child_env` 不给密钥。
                         logger.warning(
                             "非白名单工具被调用 user_id=%s tool=%s", self.user_id, tool
                         )
                         continue
                     call_id = str(data.get("callId") or "")
+                    parsed_args = _parse_args(data.get("arguments"))
+                    arg_keys = sorted(parsed_args.keys())
+                    raw_step = data.get("step")
+                    step_no = int(raw_step) if isinstance(raw_step, int) else current_step
                     call_names[call_id] = tool
+                    call_arg_keys[call_id] = arg_keys
+                    call_steps[call_id] = step_no
                     call_times[call_id] = time.monotonic()
+                    tool_count += 1
+                    logger.info(
+                        "harness.tool_call user_id=%s session_id=%s step=%s tool=%s "
+                        "call_id=%s arg_keys=%s",
+                        self.user_id,
+                        self.session_id,
+                        step_no,
+                        tool,
+                        call_id,
+                        ",".join(arg_keys) or "-",
+                    )
                     yield {
                         "type": "tool_call",
                         "tool": tool,
                         "label": TOOL_LABELS.get(tool, tool),
-                        "args": _parse_args(data.get("arguments")),
+                        "args": parsed_args,
                         "callId": call_id,
+                        "step": step_no,
                     }
                 elif kind == "tool/result":
                     message_body = data.get("message") or {}
@@ -538,6 +573,8 @@ class _Runtime:
                         call_id = str(message_body.get("toolCallId") or "")
                         tool = call_names.get(call_id, "")
                     started = call_times.pop(call_id, None)
+                    step_no = call_steps.pop(call_id, current_step)
+                    arg_keys = call_arg_keys.pop(call_id, [])
                     elapsed_ms = (
                         max(0, int((time.monotonic() - started) * 1000))
                         if started is not None
@@ -545,25 +582,99 @@ class _Runtime:
                     )
                     raw_text = _first_text(message_body)
                     business_ok, reason = _business_result(raw_text)
+                    ok = not bool(message_body.get("isError"))
+                    logger.info(
+                        "harness.tool_result user_id=%s session_id=%s step=%s tool=%s "
+                        "call_id=%s ok=%s business_ok=%s ms=%s result_chars=%s",
+                        self.user_id,
+                        self.session_id,
+                        step_no,
+                        tool,
+                        call_id,
+                        ok,
+                        business_ok,
+                        elapsed_ms,
+                        len(raw_text),
+                    )
                     yield {
                         "type": "tool_result",
                         "tool": tool,
                         "label": TOOL_LABELS.get(tool, tool),
-                        "ok": not bool(message_body.get("isError")),
+                        "ok": ok,
                         "business_ok": business_ok,
                         "reason": reason,
                         "summary": _summary(tool, raw_text),
                         "callId": call_id,
                         "ms": elapsed_ms,
+                        "step": step_no,
+                        "arg_keys": arg_keys,
+                        "result_chars": len(raw_text),
                     }
                 elif kind == "assistant/message":
+                    llm_steps += 1
+                    if first_step_ms is None:
+                        first_step_ms = max(0, int((time.monotonic() - turn_started) * 1000))
+                    step_ms = (
+                        max(0, int((time.monotonic() - step_started) * 1000))
+                        if step_started is not None
+                        else None
+                    )
+                    raw_usage = data.get("usage")
+                    step_usage = _accumulate_usage(usage_acc, raw_usage)
+                    logger.info(
+                        "harness.step_done user_id=%s session_id=%s step=%s step_ms=%s "
+                        "input_tokens=%s output_tokens=%s cache_read_tokens=%s reasoning_tokens=%s",
+                        self.user_id,
+                        self.session_id,
+                        data.get("step", llm_steps),
+                        step_ms,
+                        step_usage.get("input_tokens"),
+                        step_usage.get("output_tokens"),
+                        step_usage.get("cache_read_tokens"),
+                        step_usage.get("reasoning_tokens"),
+                    )
                     text_now = _answer_text(data.get("message") or {})
                     if text_now:
                         answer = text_now
                 elif kind == "turn/end":
+                    stop_reason = _extract_stop_reason(data)
                     break
 
+            total_ms = max(0, int((time.monotonic() - turn_started) * 1000))
             self.last_used = time.monotonic()
+            telemetry = _build_telemetry(
+                usage_acc,
+                warm=was_warm,
+                startup_ms=startup_ms,
+                llm_steps=llm_steps,
+                tool_count=tool_count,
+                first_step_ms=first_step_ms,
+                total_ms=total_ms,
+                stop_reason=stop_reason,
+                answer_chars=len(answer),
+            )
+            logger.info(
+                "harness.turn_summary user_id=%s session_id=%s warm=%s startup_ms=%s "
+                "steps=%s tools=%s first_step_ms=%s total_ms=%s stop_reason=%s "
+                "prompt_tokens=%s completion_tokens=%s total_tokens=%s "
+                "cache_read_tokens=%s reasoning_tokens=%s answer_chars=%s",
+                self.user_id,
+                self.session_id,
+                telemetry["warm"],
+                telemetry["startup_ms"],
+                telemetry["llm_steps"],
+                telemetry["tool_count"],
+                telemetry["first_step_ms"],
+                telemetry["total_ms"],
+                telemetry["stop_reason"],
+                telemetry["prompt_tokens"],
+                telemetry["completion_tokens"],
+                telemetry["total_tokens"],
+                telemetry["cache_read_tokens"],
+                telemetry["reasoning_tokens"],
+                telemetry["answer_chars"],
+            )
+            yield {"type": "telemetry", **telemetry}
             if not answer:
                 raise HarnessError("Harness 没有给出回复")
             yield {"type": "final", "text": answer}
@@ -572,6 +683,75 @@ class _Runtime:
         """丢掉上一轮残留的事件，避免把旧 tool_result 当成这一轮的。"""
         while not self._events.empty():
             self._events.get_nowait()
+
+
+def _accumulate_usage(acc: dict[str, int], raw_usage: Any) -> dict[str, int | None]:
+    """从 dsh `assistant/message.usage` 解析并累加单步 token 用量（绝不伪造 0）。"""
+    if not isinstance(raw_usage, dict):
+        return {}
+    mapping = {
+        "inputTokens": "input_tokens",
+        "outputTokens": "output_tokens",
+        "totalTokens": "total_tokens",
+        "cacheReadTokens": "cache_read_tokens",
+        "cacheWriteTokens": "cache_write_tokens",
+        "reasoningTokens": "reasoning_tokens",
+    }
+    step_out: dict[str, int | None] = {}
+    for src, dst in mapping.items():
+        val = raw_usage.get(src)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            step_out[dst] = val
+            acc[dst] = acc.get(dst, 0) + val
+    return step_out
+
+
+def _extract_stop_reason(data: Any) -> str:
+    """解析 dsh `turn/end.reason.kind`（如 completed / aborted / blocked / error）。"""
+    if not isinstance(data, dict):
+        return "completed"
+    reason = data.get("reason")
+    if isinstance(reason, dict) and reason.get("kind"):
+        return str(reason["kind"])
+    if isinstance(reason, str) and reason:
+        return reason
+    return "completed"
+
+
+def _build_telemetry(
+    usage_acc: dict[str, int],
+    *,
+    warm: bool,
+    startup_ms: int,
+    llm_steps: int,
+    tool_count: int,
+    first_step_ms: int | None,
+    total_ms: int,
+    stop_reason: str,
+    answer_chars: int,
+) -> dict[str, Any]:
+    """汇总一轮 Harness 细粒度遥测指标（供日志与 agent_runs 落库，不含客户隐私原文）。"""
+    prompt_tokens = usage_acc.get("input_tokens")
+    completion_tokens = usage_acc.get("output_tokens")
+    total_tokens = usage_acc.get("total_tokens")
+    if total_tokens is None and prompt_tokens is not None and completion_tokens is not None:
+        total_tokens = prompt_tokens + completion_tokens
+    return {
+        "warm": warm,
+        "startup_ms": startup_ms,
+        "llm_steps": llm_steps,
+        "tool_count": tool_count,
+        "first_step_ms": first_step_ms,
+        "total_ms": total_ms,
+        "stop_reason": stop_reason,
+        "answer_chars": answer_chars,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "cache_read_tokens": usage_acc.get("cache_read_tokens"),
+        "cache_write_tokens": usage_acc.get("cache_write_tokens"),
+        "reasoning_tokens": usage_acc.get("reasoning_tokens"),
+    }
 
 
 def _parse_args(raw: Any) -> dict[str, Any]:

@@ -48,6 +48,11 @@ harness/node_modules/
 e2e/node_modules/
 e2e/artifacts/
 e2e/last-summary.json
+
+# ---- 桌面同步助手构建产物 ----
+desktop-sync/dist/
+desktop-sync/build/
+desktop-sync/*.spec
 .env.e2e
 
 # ---- start.sh 的运行时目录（PID 与日志）----

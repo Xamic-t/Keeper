@@ -261,6 +261,9 @@ async def stream_events(
                 intent_hint=_INTENT_HINTS.get(decision.intent),
             ):
                 tracker.observe(event)
+                # 内部细粒度遥测事件只进 TurnTracker / 结构化日志，不透给前端 SSE
+                if event.get("type") == "telemetry":
+                    continue
                 yield event
         except harness.HarnessError as exc:
             # 侧车这一轮失败 → 不整页报错，退回内置对话（§19.7.3 第三条）
