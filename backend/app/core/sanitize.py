@@ -1,4 +1,4 @@
-"""表格与文本安全清洗工具：防 CSV/XLSX 公式注入与 ZIP 炸弹（v1.5.0）。"""
+"""表格与文本安全清洗工具：防 CSV/XLSX 公式注入与 ZIP 炸弹（v1.0.6）。"""
 
 from __future__ import annotations
 

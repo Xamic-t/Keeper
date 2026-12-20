@@ -1,4 +1,4 @@
-"""老客名单 Excel/CSV 批量导入与人工预览确认（v1.5.0 Day 9）。
+"""老客名单 Excel/CSV 批量导入与人工预览确认（v1.0.6 Day 9）。
 
 严格遵守「人工确认闸门」：
   1. `GET /api/persons/import/template`：下载 3 行示例标准 `.xlsx` 模板

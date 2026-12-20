@@ -1,9 +1,9 @@
-# Keeper v1.5.0 阿里云 ECS 首次部署与排错实录
+# Keeper v1.0.6 阿里云 ECS 首次部署与排错实录
 
 - **日期**：2026-12-19
 - **目标环境**：阿里云 ECS 华北2（北京）· `ecs.e-c1m1.large`（2 核 2G · 40G ESSD Entry · 100Mbps 按流量计费 · Ubuntu 24.04 Noble）
 - **公网 IP**：`8.156.80.237`（ICP 备案前纯 HTTP 过渡态）
-- **仓库与版本**：`git@github.com:Xamic-t/Keeper.git`（branch `main`，初始部署 commit `04f34d6`，排查中修复推送 `a074136`，版本 `v1.5.0`）
+- **仓库与版本**：`git@github.com:Xamic-t/Keeper.git`（branch `main`，初始部署 commit `04f34d6`，排查中修复推送 `a074136`，版本 `v1.0.6`〔原内部 `v1.5.0`〕）
 - **部署架构**：单机 Docker Compose 全栈叠加 2G 轻量化覆写（`docker compose -f docker-compose.yml -f docker-compose.2g.yml up -d --build`）
 - **安全基线**：
   - 密钥/密码/API Key 全部在服务器现场生成或本地终端手填，不经聊天工具；`.env` 权限 `chmod 600`

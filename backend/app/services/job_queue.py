@@ -1,4 +1,4 @@
-"""PostgreSQL `SKIP LOCKED` 持久化后台任务队列（v1.3.0，specs/03-ingest.md）。
+"""PostgreSQL `SKIP LOCKED` 持久化后台任务队列（v1.0.4，specs/03-ingest.md）。
 
 职责：
   1. 将抽取/多图串联/综述刷新/偏好推断持久化到 `background_jobs` 表（RLS 强制隔离）；

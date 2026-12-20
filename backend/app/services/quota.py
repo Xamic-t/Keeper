@@ -1,4 +1,4 @@
-"""租户级 AI 配额闸门与用量账本（v1.5.0 Day 8）。
+"""租户级 AI 配额闸门与用量账本（v1.0.6 Day 8）。
 
 设计要点：
   1. 双表均开启 ENABLE + FORCE RLS，不写 `WHERE user_id = ...`，全走 `scoped_session`。

@@ -1,11 +1,26 @@
 # Changelog
 
 本文件记录 Keeper 所有正式版本的关键变更（格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)）。  
-每次发版同步更新本文件、[`README.md`](./README.md) 顶部版本表以及 GitHub Release Tag。
+**版本号规范（`vX.Y.Z`，2026-12-20 统一校准）**：`X` = 总版本（第一代 `1`），`Y` = 大版本（当前 `0`，仅全新核心子系统上线时进位），`Z` = 小版本（迭代优化/体验打磨/商业化加固/热修）。历史早期内部编号与 Git Tag 对照已在各节标题括注，方便溯源。  
+每次发版同步更新本文件、[`README.md`](./README.md) 顶部版本表、各端工程配置版本号以及 GitHub Release Tag。
 
 ---
 
-## [v1.5.0] - 2026-12-19
+## [v1.0.7] - 2026-12-20
+
+### Performance & Reliability（DeepSeek Harness 亚秒级冷启动与常驻保活 · ADR-015）
+- **轻量化 `sdk-minimal` Profile 与 Cordis 补丁修复**：
+  - 将 `backend/app/services/harness.py` 启动参数由 `--profile sdk` 切至官方轻量 `--profile sdk-minimal`；
+  - 修复 `harness/cordis.patch.yml` 旧版 `- disable:` 无效语法（此前导致 `dsh` 报 `id is required for non-insert patches` 静默忽略、17 个本机工具泄漏加载），改为规范 `- id: <id>` + `disabled: true`，激活插件数由 ~90 个压减至 **19 个**（`--dump-config` 0 warning）。
+- **零外网阻塞初始化与 Node 22 V8 字节码编译缓存**：
+  - 在 `harness/cordis.patch.yml` 中为 `llm-deepseek` 显式配置静态 `models` 清单，消除 `initialize` 阶段同步请求 `https://api.deepseek.com/models` 的网络阻塞；
+  - `harness.py::_env()` 注入 `NODE_COMPILE_CACHE`，`backend/Dockerfile` 构建期预热 `/harness/.compile-cache`，全新空 `DSH_HOME` 冷启实测 **`0.283s`**、命中缓存 **`0.231s`**（较早期 26s 提速 ~110×），单进程常驻 RSS 由 **213.1 MB 降至 95–99 MB（-54%）**。
+- **启动即预热 + 2G ECS 常驻保活**：
+  - `backend/app/main.py` 在 `lifespan` 启动时自动后台预热主账号 Harness 进程；`docker-compose.2g.yml` 开启 `HARNESS_PREWARM=true` 与 `HARNESS_IDLE_TTL_S=3600`（1 小时保活），实现用户首轮 **0ms 启动等待**。
+
+---
+
+## [v1.0.6] - 2026-12-19（原内部 `v1.5.0`）
 
 ### Added（Week 2 · 商业化上线冲刺：风控 / 转化 / 留存 / 运营 / 安全 / 运维闭环）
 - **租户级 AI 配额闸门与一次性邀请码自助注册（Day 8 · Migration `0031`）**：
@@ -35,7 +50,7 @@
 - 优化老客名单预览角色中文化展示（`DEF-02`）与区分「命中已有档案（默认合并）」和「表内重复（默认跳过）」文案（`DEF-03`）；
 - 保持 `assistant_stream.stream_events(user_id, text)` 向后兼容签名，将 80% 配额软预警 `notice` 事件前置在 `_to_sse` 发出。
 
-### Verification（v1.5.0 全量回归门禁）
+### Verification（v1.0.6 全量回归门禁）
 - Alembic `0032 (head)` · `ruff` 0 错 · `check_api_docs.py` **133/133** 无漂移
 - 后端 `pytest -q` **791 passed** · `eval_rag.py`（Recall@1 `88.9%` / Recall@3 `100.0%` / MRR `94.4%` / 跨层噪声 `0.0%` / 禁忌误推 `0.0%` / Day 10 回放 `100.0%`）
 - 前端 `vue-tsc` 0 错 / `vitest` **87 passed** / `vite build` 通过 · `desktop-sync` **8 passed** + ruff 0 错
@@ -43,7 +58,7 @@
 
 ---
 
-## [v1.4.0] - 2026-12-19
+## [v1.0.5] - 2026-12-19（原内部 `v1.4.0`）
 
 ### Performance & Architecture（Week 1 · 商业化性能与架构打磨，0 新增功能）
 - **批量确认 2,000× 提速与后台并发护栏**：
@@ -71,7 +86,7 @@
 
 ---
 
-## [v1.3.0] - 2026-12-17
+## [v1.0.4] - 2026-12-17（原历史 tag `v1.3.0`）
 
 ### Added（生产级可靠性与运维治理）
 - **PostgreSQL `SKIP LOCKED` 持久化后台任务队列（Migration `0029` / `0030`）**：
@@ -94,7 +109,7 @@
 
 ---
 
-## [v1.2.1] - 2026-12-17
+## [v1.0.3] - 2026-12-17（原历史 tag `v1.2.1`）
 
 ### Added & Fixed（迭代打磨与安全自检）
 - **冲突事实「一键替换旧记录」闭环**：`POST /api/confirmations/{fact_id}/confirm` 支持可选 `{replace_conflict: true}`，确认新事实的同时原子驳回同人冲突旧事实、清理旧事实 `vector_chunks` 并重算派生标签，防止新旧状态矛盾并存；`ConfirmView.vue` 冲突提示栏新增「替换旧记录并记下」一键操作。
@@ -107,7 +122,7 @@
 
 ---
 
-## [v1.2.0] - 2026-12-17
+## [v1.0.2] - 2026-12-17（原历史 tag `v1.2.0`）
 
 ### Added（新增与优化）
 - **偏好聚类「去句式模板前缀」与实测重校准**：
@@ -132,7 +147,7 @@
 
 ---
 
-## [v1.1.0] - 2026-12-17
+## [v1.0.1] - 2026-12-17（原历史 tag `v1.1.0`）
 
 ### Added（新增）
 - **前端 v6「档案」全量重设计**：彻底移除 Naive UI，改用自建 `src/ui/` 组件体系 + `reka-ui` + Tailwind CSS 4，提供纸/夜双主题、印章红确认动画、响应式 `@container/app` 与移动端 ≥44px 热区；一级导航收口为「对话 / 今日 / 人 / 日历 / 产品」。

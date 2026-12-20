@@ -1,6 +1,6 @@
 # Keeper · 阿里云 ECS 从零部署操作手册
 
-> 适用版本：**v1.5.0**  
+> 适用版本：**v1.0.7**  
 > 当前已购实机：**阿里云 ECS · 华北2（北京）· `ecs.e-c1m1.large`（2 核 2G · 40G ESSD Entry · 100Mbps 按流量计费 · 1 年包年包月 · Ubuntu · 学生券后 ¥0.00）**  
 > 推荐拓扑：**单机全栈（`docker-compose.yml` + `docker-compose.2g.yml` 轻量化覆写，跑 `db + app + scheduler + web/Caddy`）**
 

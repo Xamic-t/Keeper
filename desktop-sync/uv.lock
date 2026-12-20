@@ -90,7 +90,7 @@ wheels = [
 
 [[package]]
 name = "keeper-desktop-sync"
-version = "0.1.0"
+version = "1.0.7"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

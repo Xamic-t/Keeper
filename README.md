@@ -5,21 +5,24 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.3.0`（2026-12-17） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.0.7`（2026-12-20） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
 ## 版本发布记录（Releases）
 
-> 每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与 GitHub Release Tag。
+> **版本号规则（`vX.Y.Z`）**：`X` 为总版本（第一代 `1`），`Y` 为大版本（当前 `0`，仅大型核心子系统落地时进位），`Z` 为小版本（迭代优化/体验打磨/商业化加固/热修，当前 `v1.0.7`）。每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与工程配置版本号。
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
-| **[`v1.3.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.3.0)** | 2026-12-17 | **生产级可靠性与运维治理升级**：新增基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的持久化后台任务队列 `background_jobs`（Migration `0029`/`0030`，活跃 `dedup_key` 幂等防重 + 10 分钟崩溃锁自动回收 + 指数退避重试，接入全部 6 个投喂异步入口与 `scheduler` 30s 巡检，重启不丢任务）；新增 Owner 系统健康与队列治理接口 `GET /api/admin/system-health`、`POST /api/admin/jobs/retry-failed`（含 `admin_audit_logs` 审计闭环）及管理后台「系统」页签队列/RAG 监控与一键重试失败任务；`backup.sh` 支持可选 `BACKUP_PASSPHRASE`（OpenSSL AES-256-CBC + PBKDF2 加密归档）；新增 `desktop-sync/build_package.py` Win/Mac PyInstaller 跨平台打包脚本与构建单测 | Migration `0030` · 27 表（25 强制 RLS）· **122 端点**无漂移 · 后端 **`745 passed`** · 前端 **`84 passed`** · `desktop-sync` **`8 passed`** · 安全自检 **`6/6`** · 备份恢复演练（27 表 / 25 RLS + 加密解密）通过 · Playwright E2E **`16/16`** |
-| **[`v1.2.1`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.1)** | 2026-12-17 | **体验闭环与安全自检迭代**：确认队列冲突事实新增「一键替换旧记录并记下」（原子驳回同人旧事实 + 清理旧 `vector_chunks` + 重算派生标签）；修复全局搜索 `⌘K` 点击命中后跳档案页自动切至「事实」页签、展开出处并滚动高亮 `fact_id`；`SearchSheet` 打开自动聚焦 + 手机对话顶栏补齐一键检索入口；新增一键应用层安全与渗透自检脚本 `backend/scripts/security_audit.py`（未登录 401 / 缺 CSRF 403 / 5 次锁号 / 企微 SSRF 拦截 / ZIP 零路径穿越 / 双账号越权全 404，6/6 全过） | Migration `0028` · **120 端点**无漂移 · 后端 **`739 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · 安全自检 **`6/6`** · Playwright E2E **`16/16`** |
-| **[`v1.2.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.0)** | 2026-12-17 | **RAG 精度与移动端/PWA 体验升级**：偏好聚类「去句式模板前缀」向量化与 `BAAI/bge-m3` 实测重校准（`τ=0.46`，正负中位数间隔 `0.133→0.181`、`F1: 0.824→0.957`、桥接场景彻底隔离跨类噪点）；`catalog_chunks` 接入可选 Cross-Encoder 重排回退；新增用户侧全局分层检索 `GET /api/search` 与 `⌘K` 全局检索抽屉（点击直达人物高亮事实或原图灯箱）；新增簇级负反馈轻降权与节令窗口轻加权；移动端 `KSheet` 下拉关闭 + `ImageLightbox` 双击/双指缩放与左右滑切图；PWA 离线草稿保护（不缓存 `/api/`）与 Web `share_target`；同步登记 `D-36～D-39` 需求感知暂缓开发 | Migration `0028` · 26 表（24 强制 RLS）· **120 端点**无漂移 · 后端 **`737 passed`** · 前端 **`84 passed`** · `desktop-sync` **`7 passed`** · Playwright E2E **`16/16`** |
-| **[`v1.1.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | 前端 v6「档案」全量重写（移除 Naive UI，改用 `src/ui/` + `reka-ui` + 纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；对话意图路由 + 拖入 Excel/CSV 暂存审核；抽取 `v7`（多图同批上下文串联 / 报价与偏好隔离 / `tag_hint` / 企业态度隔离）、综述 `v2`、状态更新冲突提示、一键原图灯箱/转写溯源、待办提醒计划预览与需求感知 v2 离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点无漂移 · 后端 `731 passed` · 前端 `83 passed` · `desktop-sync` `7 passed` · Playwright E2E `15/15`（含移动端）· RAG 离线评测 `Recall@1=92.6%` / 禁忌误推 `0%` |
-| **[`v1.0.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.0.0)** | 2026-12-11 | 私域核心闭环 V1 全模块（投喂/抽取/确认/人/往来/日历/提醒/待办/今日/设置/导出/Owner 后台/助理 Harness）；硅基流动 `BAAI/bge-m3` 混合检索 + 分层元数据过滤 + Average Linkage 分簇质心偏好软建议；语音后端 `FunAudioLLM/SenseVoiceSmall`；五维关系温度与 2×2 落点只读展示 | Migration `0022` · 97 端点 · 后端 `661 passed` · 96 条礼赠知识卡 `catalog_chunks` |
+| **`v1.0.7`** | 2026-12-20 | **DeepSeek Harness 亚秒级冷启动优化与常驻保活（ADR-015）**：切换至官方轻量化 `sdk-minimal` profile 并修复 `cordis.patch.yml` 旧失效语法，将加载插件从 ~90 个裁剪至 19 个；配置静态 `models` 清单彻底消除 `initialize` 阶段外网 `/models` 阻塞请求；注入 Node 22 `NODE_COMPILE_CACHE`（镜像构建期预热）；冷启压至 **~0.23s**（较 26s 提速 ~110×）、单进程 RSS 砍半（`213MB → 96MB`）；2G ECS 重新开启启动/登录预热与 1 小时常驻保活，首轮 0ms 等待 | `dsh --dump-config` 0 warning · 冷启 `0.231s` / RSS `96MB` · `ruff` 0 错 · **133 端点**无漂移 · Harness & 架构单测 `142 passed` |
+| **`v1.0.6`** | 2026-12-19 | **商业化上线冲刺与 2G ECS 首次生产部署**（原内部 `v1.5.0`）：新增租户级 AI 配额闸门（80% 软预警 + 100% 硬拦截）与一次性邀请码自助注册（Migration `0031`）；老客名单 Excel/CSV 批量导入与新手 3 步开箱引导；AI 抽取脱敏反馈回写 + 簇级递进负反馈 + 农历节令推品加权；Owner 商业运营与 AI 成本驾驶舱；DNS 级 Webhook SSRF / XLSX ZIP 炸弹 / CSV 公式注入 / prod OpenAPI 关闭 / Caddyfile 安全头加固；登录 IP 限流持久化（Migration `0032`）；`docker-compose.2g.yml` 2 核 2G 轻量化覆写与阿里云 ECS 生产部署 | Migration `0032` · **31 表（27 强制 RLS）** · **133 端点**无漂移 · 后端 **`791 passed`** · 前端 **`87 passed`** · `desktop-sync` **`8 passed`** · Hydrogen 全站复测 0×P0/P1 · Playwright E2E **`16/16`** |
+| **`v1.0.5`** | 2026-12-19 | **商业化性能与体验打磨**（原内部 `v1.4.0`，0 新增功能）：QA-001~008 全量收口；200 条批量确认单事务重构（`~110s → 53.4ms`）；全局 HTTP 连接池 + 数据库连接池升级 + 并发信号量；高频 SQL 瘦身；Harness 任务 Prompt 版本化（`v1_harness_task.md`）；`PersonDetailView` 四子组件拆分 + 路由分包 + Pinia SWR 0ms 切页缓存；`KSkeleton` 骨架屏 + 乐观更新；10 并发压测脚本（100 RPS / 100% 成功率） | Migration `0030` · 122 端点 · 后端 **`754 passed`** · 前端 **`87 passed`** · 10 并发压测 P50 `60ms` / P95 `265ms` · Playwright E2E **`16/16`** |
+| **[`v1.0.4`](https://github.com/Xamic-t/Keeper/releases/tag/v1.3.0)** | 2026-12-17 | **生产级可靠性与运维治理升级**（原历史 tag `v1.3.0`）：新增基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的持久化后台任务队列 `background_jobs`（Migration `0029`/`0030`）；新增 Owner 系统健康与队列治理接口及管理后台「系统」页签监控卡片与一键重试；`backup.sh` 支持可选 `BACKUP_PASSPHRASE` 加密归档；新增 `desktop-sync/build_package.py` Win/Mac 跨平台打包脚本 | Migration `0030` · 27 表（25 强制 RLS）· 122 端点 · 后端 **`745 passed`** · 前端 **`84 passed`** · `desktop-sync` **`8 passed`** · 安全自检 **`6/6`** · Playwright E2E **`16/16`** |
+| **[`v1.0.3`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.1)** | 2026-12-17 | **体验闭环与安全自检迭代**（原历史 tag `v1.2.1`）：确认队列冲突事实「一键替换旧记录并记下」；全局搜索 `⌘K` 点击命中直达档案页自动切「事实」页签展开出处并高亮 `fact_id`；新增 `backend/scripts/security_audit.py` 一键安全渗透自检 | Migration `0028` · 120 端点 · 后端 **`739 passed`** · 安全自检 **`6/6`** · Playwright E2E **`16/16`** |
+| **[`v1.0.2`](https://github.com/Xamic-t/Keeper/releases/tag/v1.2.0)** | 2026-12-17 | **RAG 精度与移动端/PWA 体验升级**（原历史 tag `v1.2.0`）：偏好聚类「去句式模板前缀」与 `BAAI/bge-m3` 实测重校准（`τ=0.46`，`F1: 0.824→0.957`）；`catalog_chunks` 可选 Cross-Encoder 重排；用户侧全局分层检索 `GET /api/search` 与 `⌘K` 抽屉；移动端手势缩放与 PWA 离线草稿保护、`share_target` | Migration `0028` · 26 表（24 强制 RLS）· 120 端点 · 后端 **`737 passed`** · 前端 **`84 passed`** · Playwright E2E **`16/16`** |
+| **[`v1.0.1`](https://github.com/Xamic-t/Keeper/releases/tag/v1.1.0)** | 2026-12-17 | **前端「档案」重设计与通用私域扩展**（原历史 tag `v1.1.0`）：前端 v6「档案」全量重写（移除 Naive UI，纸/夜双主题）；通用私域扩展（双圈层 M1、两级降噪 M2、自有产品库与四道硬拦截推品 M3–M4、PC 只读同步网关与桌面托盘助手 `desktop-sync` M5–M6b）；抽取 `v7`、综述 `v2` 与需求感知离线回放评测台 | Migration `0028` · 26 表（24 强制 RLS）· 119 端点 · 后端 `731 passed` · 前端 `83 passed` · Playwright E2E `15/15` |
+| **[`v1.0.0`](https://github.com/Xamic-t/Keeper/releases/tag/v1.0.0)** | 2026-12-11 | 私域核心闭环 V1 全模块首发（投喂/抽取/确认/人/往来/日历/提醒/待办/今日/设置/导出/Owner 后台/助理 Harness）；`BAAI/bge-m3` 混合检索 + 分簇质心偏好软建议；语音后端 `SenseVoiceSmall`；五维关系温度与 2×2 落点 | Migration `0022` · 97 端点 · 后端 `661 passed` · 96 条礼赠知识卡 `catalog_chunks` |
 
 ---
 
@@ -41,8 +44,8 @@
 |---|---|---|
 | **0** | **[`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md)** | 项目宪法与不可突破红线 |
 | **1** | **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** | 架构总纲（v4.0）：分层规则、RLS、错误码、依赖与模块全景 |
-| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 27 张表 Schema、索引、约束与迁移台账 |
-| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 122 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
+| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 31 张表 Schema（27 强制 RLS）、索引、约束与迁移台账 |
+| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 133 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
 | **4** | [`docs/技术架构/接口响应规范.md`](./docs/技术架构/接口响应规范.md) | 响应信封 `{data, meta}` / `{error}` 与稳定错误码 |
 | **5** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v2.0 全仓演进路线图 |
 | **6** | [`docs/工程治理/决策落地执行记录.md`](./docs/工程治理/决策落地执行记录.md) | 各版本实测交付台账 |
