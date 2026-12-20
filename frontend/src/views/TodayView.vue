@@ -21,6 +21,9 @@ import {
 } from '@/ui'
 
 const TodoEditDrawer = defineAsyncComponent(() => import('@/components/TodoEditDrawer.vue'))
+const TodoTemplatesSheet = defineAsyncComponent(
+  () => import('@/components/TodoTemplatesSheet.vue'),
+)
 
 const router = useRouter()
 const toast = useToast()
@@ -31,6 +34,8 @@ const calendarStore = useCalendarStore()
 const view = ref<TodayView | null>(todayStore.view)
 const drawerOpen = ref(false)
 const drawerMounted = ref(false)
+const templatesOpen = ref(false)
+const templatesMounted = ref(false)
 const editingTask = ref<TaskItem | null>(null)
 const loading = ref(todayStore.view === null)
 const error = ref('')
@@ -238,6 +243,11 @@ function openCreate() {
   editingTask.value = null
   drawerMounted.value = true
   drawerOpen.value = true
+}
+
+function openTemplates() {
+  templatesMounted.value = true
+  templatesOpen.value = true
 }
 
 function openEdit(task: TaskItem) {
@@ -479,15 +489,25 @@ onMounted(() => {
         >
           <SectionHeader title="待办" :count="openTodos.length">
             <template #action>
-              <button
-                type="button"
-                data-testid="today-new-todo"
-                class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
-                @click="openCreate"
-              >
-                <KIcon name="plus" :size="14" />
-                <span>新建</span>
-              </button>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="today-manage-templates"
+                  class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-3 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
+                  @click="openTemplates"
+                >
+                  <span>固定待办</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="today-new-todo"
+                  class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
+                  @click="openCreate"
+                >
+                  <KIcon name="plus" :size="14" />
+                  <span>新建</span>
+                </button>
+              </div>
             </template>
           </SectionHeader>
 
@@ -592,10 +612,12 @@ onMounted(() => {
 
       <!-- 侧栏（桌面右侧固定 / 手机按序混排） -->
       <aside class="contents @[900px]/app:sticky @[900px]/app:top-6 @[900px]/app:block @[900px]/app:space-y-8">
-        <!-- 待确认印章条 -->
-        <section v-if="view.pending_count > 0" class="order-0">
+        <!-- 待确认印章条（常驻入口，0 条时也保留温和灰态入口，防三步主链断档） -->
+        <section class="order-0">
           <RouterLink
+            v-if="view.pending_count > 0"
             :to="{ name: 'confirm' }"
+            data-testid="today-confirm-entry"
             class="flex w-full items-center gap-3.5 rounded-[14px] bg-seal-soft px-4 py-3.5 transition-transform active:scale-[0.99]"
           >
             <SealMark :text="String(view.pending_count)" size="md" />
@@ -606,6 +628,18 @@ onMounted(() => {
               </div>
             </div>
             <KIcon name="chev" :size="18" class="shrink-0 text-seal" />
+          </RouterLink>
+          <RouterLink
+            v-else
+            :to="{ name: 'confirm' }"
+            data-testid="today-confirm-entry"
+            class="flex w-full items-center justify-between gap-3 rounded-[12px] border border-line bg-surface/70 px-4 py-3 transition-colors hover:border-line-2 hover:bg-surface"
+          >
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium text-ink-2">待确认队列 · 0</div>
+              <div class="mt-0.5 text-[12px] text-ink-3">投喂后提取的新信息会先到这里等你盖章</div>
+            </div>
+            <KIcon name="chev" :size="16" class="shrink-0 text-ink-3" />
           </RouterLink>
         </section>
 
@@ -693,6 +727,12 @@ onMounted(() => {
       v-model:show="drawerOpen"
       :task="editingTask"
       @saved="onSaved"
+    />
+
+    <TodoTemplatesSheet
+      v-if="templatesMounted"
+      v-model:open="templatesOpen"
+      @changed="load({ silent: true })"
     />
   </div>
 </template>

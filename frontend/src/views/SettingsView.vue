@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
@@ -28,6 +28,10 @@ import {
   type TabItem,
 } from '@/ui'
 
+const TodoTemplatesSheet = defineAsyncComponent(
+  () => import('@/components/TodoTemplatesSheet.vue'),
+)
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -36,6 +40,8 @@ const toast = useToast()
 const confirm = useConfirm()
 
 const demoMode = demoEnabled()
+const templatesSheetOpen = ref(false)
+const templatesSheetMounted = ref(false)
 const settings = ref<SettingsOut | null>(null)
 const quota = ref<QuotaStatusOut | null>(null)
 const channelKind = ref<'wecom' | 'pushplus'>('wecom')
@@ -508,9 +514,20 @@ const keepOriginal = computed({
         <!-- 提醒与推送 -->
         <section v-else-if="group === 'remind'" class="space-y-9">
           <div>
-            <SectionHeader title="每日待办模板" :count="templates.length" />
+            <SectionHeader title="每日待办模板" :count="templates.length">
+              <template #action>
+                <KButton
+                  variant="text"
+                  size="sm"
+                  data-testid="settings-open-templates-sheet"
+                  @click="() => { templatesSheetMounted = true; templatesSheetOpen = true }"
+                >
+                  编辑 / 导入场景包
+                </KButton>
+              </template>
+            </SectionHeader>
             <p class="mt-2.5 text-[13px] text-ink-3">
-              每天自动加到「今日」清单里的固定动作。关掉就不再生成；停用不会删除，改天可以再打开。
+              每天自动加到「今日」清单里的固定动作；点击右上角可修改标题备注或一键导入行业日常包。
             </p>
             <div v-if="templates.length" class="mt-3 divide-y divide-line">
               <div
@@ -555,9 +572,9 @@ const keepOriginal = computed({
           </div>
 
           <div>
-            <SectionHeader title="推送通道" :count="settings?.channels.length ?? 0" />
+            <SectionHeader title="手机提醒推送" :count="settings?.channels.length ?? 0" />
             <p class="mt-2.5 text-[13px] text-ink-3">
-              按优先级从上往下试，前一个失败自动降级。至少配一个，否则每日提醒只落库、不推送。
+              配置手机通道后，每日待联系提醒会自动发到手机；未配置时提醒仍会在「今日」页完整展示。
             </p>
 
             <div v-if="settings?.channels.length" class="mt-3 divide-y divide-line">
@@ -568,7 +585,7 @@ const keepOriginal = computed({
               >
                 <div class="flex items-center gap-2">
                   <span class="text-ink">{{ channel.name }}</span>
-                  <KBadge tone="mute">{{ channel.kind }}</KBadge>
+                  <KBadge tone="mute">{{ channel.kind === 'wecom' ? '企微机器人' : 'PushPlus' }}</KBadge>
                 </div>
                 <div class="flex items-center gap-1">
                   <KButton variant="text" size="sm" @click="testChannel(channel.id)">测试</KButton>
@@ -583,32 +600,36 @@ const keepOriginal = computed({
                 </div>
               </div>
             </div>
-            <p v-else class="mt-3 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13px] text-ochre">
-              还没有通道。现在提醒只会存进今日页，手机上收不到。
+            <p v-else class="mt-3 rounded-[10px] bg-bg-2 px-3.5 py-2.5 text-[13px] text-ink-2">
+              当前仅在软件内「今日」页展示提醒。如需推送到手机，可展开下方高级通道绑定。
             </p>
 
-            <div class="mt-4 space-y-3">
-              <KSegmented
-                :model-value="channelKind"
-                :options="CHANNEL_KIND_OPTIONS"
-                full-width
-                @update:model-value="(v) => { channelKind = v as 'wecom' | 'pushplus' }"
-              />
-              <KInput v-model="channelName" placeholder="通道名称，比如「客户群」" />
-              <KInput
-                v-model="channelSecret"
-                :placeholder="
-                  channelKind === 'wecom'
-                    ? '企微群机器人 webhook 地址'
-                    : 'PushPlus token（pushplus.plus 登录后拿）'
-                "
-              />
-              <KButton variant="line" @click="addChannel">添加通道</KButton>
-            </div>
-
-            <p class="mt-3 text-[12px] leading-relaxed text-ink-3">
-              企微：群设置 → 群机器人 → 添加 → 复制 webhook。PushPlus：微信登录 pushplus.plus → 一对一推送 → 复制 token。
-            </p>
+            <details class="mt-4 rounded-[12px] border border-line bg-surface px-4 py-3">
+              <summary class="cursor-pointer select-none text-[13.5px] font-medium text-ink">
+                配置高级手机推送通道（企微机器人 / PushPlus）
+              </summary>
+              <div class="mt-3.5 space-y-3">
+                <KSegmented
+                  :model-value="channelKind"
+                  :options="CHANNEL_KIND_OPTIONS"
+                  full-width
+                  @update:model-value="(v) => { channelKind = v as 'wecom' | 'pushplus' }"
+                />
+                <KInput v-model="channelName" placeholder="通道名称，比如「工作提醒群」" />
+                <KInput
+                  v-model="channelSecret"
+                  :placeholder="
+                    channelKind === 'wecom'
+                      ? '粘贴企业微信群机器人地址'
+                      : '粘贴 PushPlus 个人推送令牌'
+                  "
+                />
+                <KButton variant="line" @click="addChannel">添加通道</KButton>
+                <p class="text-[12px] leading-relaxed text-ink-3">
+                  企微：群设置 → 群机器人 → 添加后复制地址。PushPlus：微信登录 pushplus.plus → 一对一推送 → 复制令牌。
+                </p>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -748,7 +769,7 @@ const keepOriginal = computed({
           <div>
             <SectionHeader title="外观主题" />
             <p class="mt-2.5 text-[13px] text-ink-3">
-              「纸」为默认日间色，「夜」采用暖黑底，方便深夜下播关灯时查看。
+              「纸」为默认日间色，「夜」采用暖黑底，适合夜间低光或睡前复盘时查看。
             </p>
             <div class="mt-3.5">
               <KSegmented
@@ -775,40 +796,48 @@ const keepOriginal = computed({
         </section>
 
         <!-- 助理 -->
-        <section v-else-if="group === 'assistant'" class="space-y-4">
-          <SectionHeader title="模型与 prompt 版本" />
-          <p class="text-[13px] text-ink-3">
-            只读。改 prompt 须新建 <code class="font-mono">vN</code> 文件并同步升版本。
-          </p>
-          <dl class="divide-y divide-line text-[14.5px]">
-            <div class="flex justify-between py-3">
-              <dt class="text-ink-3">主模型</dt>
-              <dd class="font-mono text-[13.5px] text-ink">{{ settings?.models?.vision ?? '—' }}</dd>
-            </div>
-            <div class="flex justify-between py-3">
-              <dt class="text-ink-3">备用模型</dt>
-              <dd class="font-mono text-[13.5px] text-ink">{{ settings?.models?.fallback ?? '—' }}</dd>
-            </div>
-            <div
-              v-for="row in promptRows"
-              :key="row.label"
-              class="flex justify-between py-3"
-            >
-              <dt class="text-ink-3">{{ row.label }}</dt>
-              <dd class="num font-mono text-[13.5px] text-ink">{{ row.version }}</dd>
-            </div>
-          </dl>
+        <section v-else-if="group === 'assistant'" class="space-y-6">
+          <div>
+            <SectionHeader title="AI 私人助理工作方式" />
+            <ul class="mt-3 space-y-2.5 text-[14px] leading-relaxed text-ink-2">
+              <li>· <b class="font-medium text-ink">实事求是查档案</b>：回答前先查你的真实客户档案、往来和在售商品，查不到会直说没记着，绝不编造。</li>
+              <li>· <b class="font-medium text-ink">严守确认闸门</b>：助理提取的新客户事实会先进入「待确认」队列，你点过盖章才正式写入档案。</li>
+              <li>· <b class="font-medium text-ink">推品自动避雷</b>：选礼与推品优先校验客户过敏/忌口与近一年送礼记录，避开踩雷。</li>
+            </ul>
+          </div>
+
+          <details class="rounded-[12px] border border-line bg-surface px-4 py-3">
+            <summary class="cursor-pointer select-none text-[13px] text-ink-3 hover:text-ink-2">
+              查看系统诊断信息（当前运行引擎版本）
+            </summary>
+            <dl class="mt-3 divide-y divide-line text-[13.5px]">
+              <div class="flex justify-between py-2.5">
+                <dt class="text-ink-3">主通道</dt>
+                <dd class="font-mono text-[12.5px] text-ink">{{ settings?.models?.vision ?? '—' }}</dd>
+              </div>
+              <div class="flex justify-between py-2.5">
+                <dt class="text-ink-3">备用通道</dt>
+                <dd class="font-mono text-[12.5px] text-ink">{{ settings?.models?.fallback ?? '—' }}</dd>
+              </div>
+              <div
+                v-for="row in promptRows"
+                :key="row.label"
+                class="flex justify-between py-2.5"
+              >
+                <dt class="text-ink-3">{{ row.label }}</dt>
+                <dd class="num font-mono text-[12.5px] text-ink">{{ row.version }}</dd>
+              </div>
+            </dl>
+          </details>
         </section>
 
         <!-- 关于 -->
         <section v-else-if="group === 'about'" class="space-y-4">
           <SectionHeader title="关于 Keeper" />
           <p class="font-serif text-[17px] leading-[1.85] text-ink">
-            私域关系维护 AI Agent：投喂聊天截图 → 抽取 → 你确认 → 档案与提醒。
+            面向私域关系维护的 AI 私人助理：随手投喂聊天截图或语音，自动整理客户档案、避开成分禁忌，并在关键日子提前提醒你。
           </p>
-          <p class="text-[13.5px] text-ink-2">
-            唯一验收标准：下播前打开手机，三分钟内知道今天该联系谁、说什么。
-          </p>
+          <p class="num text-[13px] text-ink-3">当前版本：Keeper v1.0.8</p>
         </section>
       </div>
     </div>
@@ -844,5 +873,10 @@ const keepOriginal = computed({
         </div>
       </div>
     </KSheet>
+    <TodoTemplatesSheet
+      v-if="templatesSheetMounted"
+      v-model:open="templatesSheetOpen"
+      @changed="loadTemplates"
+    />
   </div>
 </template>

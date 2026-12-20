@@ -12,7 +12,7 @@ export async function run({ page, config, shot }) {
   await page.route(`${config.baseURL}/api/**`, (route) => route.abort())
 
   await page.goto(`${config.baseURL}/login?demo=1`, { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: /离线演示/ }).click()
+  await page.getByRole('button', { name: /先逛逛演示体验|离线演示/ }).click()
   // 演示入口直接进 /today（预录数据最完整的一屏）；首页在 D-26 之后是对话
   await page.waitForURL(
     (url) => url.pathname === '/today' && url.searchParams.get('demo') === '1',

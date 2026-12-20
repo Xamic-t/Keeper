@@ -285,8 +285,9 @@ defineExpose({
           <h1 class="font-serif text-[32px] font-bold leading-[1.15] text-ink @[900px]/app:text-[28px]">
             人
           </h1>
-          <p class="num mt-1.5 text-[13px] text-ink-2">
-            核心圈 {{ coreCount }} 位 · 泛客池 {{ poolCount }} 位
+          <p class="num mt-1.5 flex flex-wrap items-center gap-x-2.5 text-[13px] text-ink-2">
+            <span class="whitespace-nowrap">核心圈 {{ coreCount }} 位</span>
+            <span class="whitespace-nowrap">泛客池 {{ poolCount }} 位</span>
           </p>
         </div>
         <div class="flex items-center gap-1.5">

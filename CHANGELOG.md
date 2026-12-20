@@ -6,6 +6,25 @@
 
 ---
 
+## [v1.0.8] - 2026-12-20
+
+### Fixed & Polished（商业化门面清零、弹窗裁切根治与每日固定待办可控化 · ADR-016）
+- **P0 桌面弹窗裁切根治与主链路补齐**：
+  - 修复 `frontend/src/styles.css` 中 `@keyframes k-sheet-center-in` 的 `transform: translate(-50%, -50%)` 与 Tailwind v4 独立属性 `translate: -50% -50%` 叠加导致 `+ 投喂` 等居中弹窗在 `1440×900` 视口顶部溢出裁切的根因；
+  - 左侧栏新增常驻「待确认」快捷入口（实时同步 `todayBadge.pendingCount`），今日页 0 待确认时保留温和灰态入口卡片，保持“投喂 → 确认 → 查看”认知完整；
+  - 修复 `KEmpty.vue` 漏接 `#action` 插槽导致 `/products` 空态居中按钮消失的缺陷。
+- **每日固定待办模板完整 CRUD + 场景包一键导入**：
+  - 新增 `frontend/src/components/TodoTemplatesSheet.vue`，在「今日」页待办区右上角（「固定待办」）与「设置 → 提醒与推送」提供每日固定待办的新增、行内编辑标题/备注、启停开关，以及 3 套场景包一键导入（私域零售日常包 / 直播运营日常包 / 独立顾问日常包），彻底解决修改当日待办后次日又变回旧模板的痛点；
+  - 清洗 `backend/app/services/todo.py::DEFAULT_TEMPLATES` 为通用私域商英语境。
+- **全站开发黑话清洗与自然人话规范（`v2_harness_task.md`）**：
+  - 新建 `backend/prompts/v2_harness_task.md`（保留 `v1_harness_task.md` 回滚，升 `assistant_stream.PROMPT_VERSION = "v2"`），严禁模型输出英文枚举（`core`/`new`/`pool`/`hold`）及工程师术语（基线/拉温度分/行动落点）；
+  - 清洗 `/login`（改「先逛逛演示体验」+ 3 步价值副标题）、`/` 对话页（根据真实联系人动态生成推荐提问、隐藏步骤 `ms` 毫秒数）、`/persons/:id`（「导出档案」收进 `⋯` 更多菜单、修复 0 事实误显「有新事实，更新中」、全站统一「TA 付我 / 我付 TA」、往来类型订单/付款置前）、`/settings`（高级推送通道折叠、模型与 Prompt 版本收进折叠诊断信息、外观与关于页去除主播及 PRD 原文）。
+- **视觉细节修复**：
+  - `CalendarView.vue` 基于浏览器原生农历历法 `Intl.DateTimeFormat('zh-CN-u-ca-chinese')` 在每个月历格渲染真实农历小字（初一显月份如「腊月」）；
+  - `PersonsListPane.vue` 修复窄栏「泛客池」强制折行。
+
+---
+
 ## [v1.0.7] - 2026-12-20
 
 ### Performance & Reliability（DeepSeek Harness 亚秒级冷启动与常驻保活 · ADR-015）

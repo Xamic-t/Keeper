@@ -173,12 +173,23 @@ const fileInput = ref<HTMLInputElement | null>(null)
 let seq = 0
 const nextKey = () => `m${++seq}`
 
-const SUGGESTIONS = [
-  '今天该联系谁？',
-  '11 月 4 号王姐生日，帮我建个待办',
-  '王姐喜欢什么？',
-  '这周还有哪些日子要准备？',
-]
+const SUGGESTIONS = computed(() => {
+  const first = persons.value[0]?.name
+  if (first) {
+    return [
+      '今天该联系谁？',
+      `${first}最近有哪些喜好或禁忌？`,
+      `帮我看看最近该怎么维护${first}`,
+      '这周还有哪些重要日子要准备？',
+    ]
+  }
+  return [
+    '今天该联系谁？',
+    '帮我建一条明天回访老客的待办',
+    '我店里现在有哪些在售产品？',
+    '这周还有哪些重要日子要准备？',
+  ]
+})
 
 const canSend = computed(
   () => !sending.value && (input.value.trim().length > 0 || pendingFile.value !== null),
@@ -836,12 +847,6 @@ onMounted(() => {
                         <b class="font-medium text-ink">{{ stepTitle(step) }}</b>
                         <span v-if="step.reason" class="text-ochre"> · {{ step.reason }}</span>
                         <span v-else-if="step.summary"> · {{ step.summary }}</span>
-                      </span>
-                      <span
-                        v-if="step.ms !== null && step.ms !== undefined"
-                        class="num text-[11.5px] text-ink-3"
-                      >
-                        {{ step.ms }}ms
                       </span>
                     </li>
                   </ul>

@@ -31,8 +31,8 @@ const KIND_LABELS: Record<string, string> = Object.fromEntries(KINDS.map((k) => 
 
 const DIRECTION_SEGMENTS = [
   { label: '全部', value: 'all' },
-  { label: '他给我', value: 'in' },
-  { label: '我给他', value: 'out' },
+  { label: 'TA 付我', value: 'in' },
+  { label: '我付 TA', value: 'out' },
 ]
 
 const KIND_OPTIONS = [{ label: '全部类型', value: 'all' }, ...KINDS]
@@ -51,8 +51,8 @@ const RANGE_OPTIONS = [
 ]
 
 const CREATE_DIRECTIONS = [
-  { label: '他给我', value: 'in' },
-  { label: '我给他', value: 'out' },
+  { label: 'TA 付我', value: 'in' },
+  { label: '我付 TA', value: 'out' },
 ]
 
 function todayStr(): string {
@@ -126,7 +126,7 @@ const personOptions = computed(() =>
 
 const subtitle = computed(() => {
   if (loading.value && items.value.length === 0) return '加载中…'
-  return `打赏、订单、礼物、收付款，一本账 · 共 ${total.value} 笔`
+  return `订单、付款、送礼、退款、打赏，一本账 · 共 ${total.value} 笔`
 })
 
 /** 按月分组，当月收付小计基于当前页数据计算并标注「当页」 */
@@ -328,7 +328,7 @@ onMounted(() => {
       data-testid="ledger-summary"
     >
       <div class="py-3.5 pr-3 @[900px]/app:py-[18px]">
-        <div class="text-[12px] text-ink-3">他给我</div>
+        <div class="text-[12px] text-ink-3">TA 付我</div>
         <div
           class="num mt-0.5 text-[19px] font-semibold tracking-tight text-ink @[900px]/app:text-[24px]"
           data-testid="ledger-total-in"
@@ -453,7 +453,7 @@ onMounted(() => {
                 {{ item.person_nickname || `联系人 #${item.person_id}` }}
               </RouterLink>
               <div class="truncate text-[12.5px] text-ink-3 @[900px]/app:text-[13.5px] @[900px]/app:text-ink-2">
-                {{ item.direction === 'in' ? '他给我' : '我给他' }} ·
+                {{ item.direction === 'in' ? 'TA 付我' : '我付 TA' }} ·
                 {{ KIND_LABELS[item.kind] ?? item.kind }}<span v-if="item.note"> · {{ item.note }}</span>
               </div>
             </div>

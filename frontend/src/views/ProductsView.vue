@@ -413,7 +413,7 @@ onMounted(() => {
       :subtitle="
         productsStore.activeCount > 0
           ? `当前 ${productsStore.activeCount} 件在售/限定商品参与单客推品匹配。`
-          : '空库时客户档案页自动隐藏推品区块，导入或添加商品后生效。'
+          : '录入自家商品与成分禁忌后，档案页与助理将自动为你匹配推品与避雷。'
       "
     >
       <template #action>
@@ -533,7 +533,7 @@ onMounted(() => {
     <KEmpty
       v-else
       title="还没有录入商品"
-      description="未录入在售商品时，全站不会显示任何空白推荐框。准备好商品表后，10 分钟即可冷启动。"
+      description="支持一键导入 Excel / CSV 商品表或手动添加单品；录入后推品自动避开客户禁忌。"
       class="py-14"
     >
       <template #action>

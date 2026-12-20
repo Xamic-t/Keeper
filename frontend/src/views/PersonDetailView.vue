@@ -223,7 +223,7 @@ const moreMenuItems = computed<MenuItem[]>(() => [
     label: isPool.value ? '移入核心圈' : '移回泛客池',
     icon: 'persons',
   },
-  { key: 'export', label: '导出 JSON', icon: 'download' },
+  { key: 'export', label: '导出档案', icon: 'download' },
   { key: 'delete', label: '删除这个人', icon: 'trash', danger: true },
 ])
 
@@ -842,7 +842,6 @@ watch(personId, (next, prev) => {
         <div v-if="detail" class="ml-auto flex items-center gap-1.5">
           <KButton variant="text" size="sm" @click="goIngestForPerson">给 TA 投喂</KButton>
           <KButton variant="line" size="sm" @click="openEditSheet">编辑</KButton>
-          <KButton variant="text" size="sm" @click="exportJson">导出 JSON</KButton>
           <KMenu :items="moreMenuItems" @select="onMoreSelect">
             <KIconButton label="更多" size="sm">
               <KIcon name="more" :size="17" />
@@ -969,7 +968,10 @@ watch(personId, (next, prev) => {
               <div class="flex items-center gap-2 text-[12.5px] font-semibold tracking-[0.04em] text-ink-3">
                 <span>综述</span>
                 <span class="font-normal tracking-normal">AI 整理</span>
-                <span v-if="detail.summary_stale" class="font-medium tracking-normal text-ochre">
+                <span
+                  v-if="detail.summary_stale && (facts.length > 0 || Boolean(detail.summary))"
+                  class="font-medium tracking-normal text-ochre"
+                >
                   · 有新事实，更新中
                 </span>
               </div>
@@ -1196,13 +1198,13 @@ watch(personId, (next, prev) => {
             <div v-else-if="ptab === 'ledger'" class="k-fade-in">
               <div class="mt-2 divide-y divide-line border-b border-line">
                 <div class="flex justify-between py-3 text-[14px]">
-                  <span class="text-ink-3">他给我</span>
+                  <span class="text-ink-3">TA 付我</span>
                   <span class="num font-semibold text-ink">
                     ¥{{ formatMoney(detail.relationship.total_in) }}
                   </span>
                 </div>
                 <div class="flex justify-between py-3 text-[14px]">
-                  <span class="text-ink-3">我给他</span>
+                  <span class="text-ink-3">我付 TA</span>
                   <span class="num text-ink">
                     ¥{{ formatMoney(detail.relationship.total_out) }}
                   </span>
@@ -1322,9 +1324,9 @@ watch(personId, (next, prev) => {
             <div class="flex items-baseline justify-between gap-3 py-3 text-[14px]">
               <span class="text-[13px] text-ink-3">往来</span>
               <div class="text-right">
-                <div class="num text-ink">他给我 ¥{{ formatMoney(detail.relationship.total_in) }}</div>
+                <div class="num text-ink">TA 付我 ¥{{ formatMoney(detail.relationship.total_in) }}</div>
                 <div class="num text-[12px] text-ink-3">
-                  我给他 ¥{{ formatMoney(detail.relationship.total_out) }}
+                  我付 TA ¥{{ formatMoney(detail.relationship.total_out) }}
                 </div>
                 <button
                   type="button"

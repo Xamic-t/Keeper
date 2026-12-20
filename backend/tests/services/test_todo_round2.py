@@ -102,7 +102,7 @@ def test_normalize_rejects_out_of_range() -> None:
 async def test_templates_seeded_then_editable(single_user: Account) -> None:
     async with rls_session(single_user.id) as session:
         items = await template_service.list_templates(session, single_user.id)
-    assert [item.title for item in items] == ["复盘今日数据", "回复私信", "更新哥姐动态"]
+    assert [item.title for item in items] == ["复盘今日跟进", "回复未读消息", "随手记录客户动态"]
 
     async with rls_session(single_user.id) as session:
         created = await template_service.create_template(
@@ -140,7 +140,7 @@ async def test_daily_todos_follow_active_templates(single_user: Account) -> None
     async with rls_session(single_user.id) as session:
         todos = await todo_service.list_todos(session, status="open", due_before=today)
     titles = sorted(item.title for item in todos if item.source == "template")
-    assert titles == ["复盘今日数据", "更新哥姐动态"]
+    assert titles == ["复盘今日跟进", "随手记录客户动态"]
 
 
 # ── 提醒计划落库 ───────────────────────────────────────────

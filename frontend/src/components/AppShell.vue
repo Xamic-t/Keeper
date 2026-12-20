@@ -103,7 +103,10 @@ onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('keeper:open-search', openSearch)
   if (auth.user && !todayBadge.loaded) {
-    void todayStore.fetchToday().catch(() => undefined)
+    void todayStore
+      .fetchToday()
+      .then((data) => todayBadge.syncFromToday(data))
+      .catch(() => undefined)
   }
 })
 
@@ -155,6 +158,33 @@ onUnmounted(() => {
           </span>
           <kbd class="rounded-[4px] border border-line px-1 font-mono text-[10.5px]">⌘K</kbd>
         </button>
+        <RouterLink
+          :to="{ name: 'confirm' }"
+          data-testid="sidebar-confirm-link"
+          class="flex h-[36px] w-full items-center justify-between rounded-[9px] border px-3 text-[13px] transition-colors"
+          :class="
+            route.name === 'confirm'
+              ? 'border-line-2 bg-surface font-semibold text-ink'
+              : todayBadge.pendingCount > 0
+                ? 'border-seal/30 bg-seal-soft/70 font-medium text-ink hover:bg-seal-soft'
+                : 'border-line bg-surface/60 text-ink-3 hover:border-line-2 hover:text-ink'
+          "
+        >
+          <span class="flex items-center gap-2">
+            <KIcon name="check" :size="15" />
+            <span>待确认</span>
+          </span>
+          <span
+            class="num rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+            :class="
+              todayBadge.pendingCount > 0
+                ? 'bg-seal text-white'
+                : 'bg-bg-2 text-ink-3'
+            "
+          >
+            {{ todayBadge.pendingCount }}
+          </span>
+        </RouterLink>
       </div>
 
       <nav aria-label="主导航" class="flex flex-col gap-0.5">

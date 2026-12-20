@@ -24,21 +24,21 @@ function todayInput() {
 }
 
 const DIRECTIONS = [
-  { value: 'in', label: '他给我' },
-  { value: 'out', label: '我给他' },
+  { value: 'in', label: 'TA 付我' },
+  { value: 'out', label: '我付 TA' },
 ]
 
 const KINDS = [
-  { value: 'gift', label: '送礼' },
-  { value: 'tip', label: '打赏' },
   { value: 'order', label: '订单' },
   { value: 'payment', label: '付款' },
+  { value: 'gift', label: '送礼' },
   { value: 'refund', label: '退款' },
+  { value: 'tip', label: '打赏' },
 ]
 
 const ledgerForm = reactive({
   direction: 'out' as 'in' | 'out',
-  kind: 'gift',
+  kind: 'order',
   amount: '',
   occurred_at: todayInput(),
   note: '',

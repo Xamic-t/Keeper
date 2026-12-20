@@ -5,16 +5,17 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.0.7`（2026-12-20） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.0.8`（2026-12-20） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
 ## 版本发布记录（Releases）
 
-> **版本号规则（`vX.Y.Z`）**：第 1 位 `X`（总版本，当前 `1`）未经项目负责人批准不改动；第 2 位 `Y`（大版本/新功能，当前 `0`）仅在新增完整新功能或大版本升级时递增；第 3 位 `Z`（小版本/修复，当前 `7`）用于小 Bug 修复、性能优化与体验微调。每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与各端工程版本号。
+> **版本号规则（`vX.Y.Z`）**：第 1 位 `X`（总版本，当前 `1`）未经项目负责人批准不改动；第 2 位 `Y`（大版本/新功能，当前 `0`）仅在新增完整新功能或大版本升级时递增；第 3 位 `Z`（小版本/修复，当前 `8`）用于小 Bug 修复、性能优化与体验微调。每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与各端工程版本号。
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.0.8`** | 2026-12-20 | **商业化门面清零与每日固定待办模板可控化（ADR-016）**：根治 Tailwind v4 与 `k-sheet-center-in` 双重偏移导致的 `1440×900` `+ 投喂` 弹窗顶部裁切；侧边栏与今日页常驻「待确认」入口（0 条温和灰态不断链）；新建 `v2_harness_task.md`（禁吐英文枚举与工程师黑话，保留 `v1` 回滚）并全站清洗开发黑话与主播绑定词；新增 `TodoTemplatesSheet.vue` 支持每日固定待办完整 CRUD + 3 套场景包一键导入（私域零售/直播运营/独立顾问）；修复 `KEmpty` `#action` 插槽、日历真农历小字、人列表窄栏换行、0 事实伪更新提示与全站人称统一为「TA」 | `ruff` 0 错 · **133 端点**无漂移 · `vue-tsc` 0 错 · 前端 `vitest` + `vite build` 通过 · Helium 子 Agent 真机复验通过 |
 | **`v1.0.7`** | 2026-12-20 | **DeepSeek Harness 亚秒级冷启动优化与常驻保活（ADR-015）**：切换至官方轻量化 `sdk-minimal` profile 并修复 `cordis.patch.yml` 旧失效语法，将加载插件从 ~90 个裁剪至 19 个；配置静态 `models` 清单彻底消除 `initialize` 阶段外网 `/models` 阻塞请求；注入 Node 22 `NODE_COMPILE_CACHE`（镜像构建期预热）；冷启压至 **~0.23s**（较 26s 提速 ~110×）、单进程 RSS 砍半（`213MB → 96MB`）；2G ECS 重新开启启动/登录预热与 1 小时常驻保活，首轮 0ms 等待 | `dsh --dump-config` 0 warning · 冷启 `0.231s` / RSS `96MB` · `ruff` 0 错 · **133 端点**无漂移 · Harness & 架构单测 `142 passed` |
 | **`v1.0.6`** | 2026-12-19 | **商业化上线冲刺与 2G ECS 首次生产部署**（原内部 `v1.5.0`）：新增租户级 AI 配额闸门（80% 软预警 + 100% 硬拦截）与一次性邀请码自助注册（Migration `0031`）；老客名单 Excel/CSV 批量导入与新手 3 步开箱引导；AI 抽取脱敏反馈回写 + 簇级递进负反馈 + 农历节令推品加权；Owner 商业运营与 AI 成本驾驶舱；DNS 级 Webhook SSRF / XLSX ZIP 炸弹 / CSV 公式注入 / prod OpenAPI 关闭 / Caddyfile 安全头加固；登录 IP 限流持久化（Migration `0032`）；`docker-compose.2g.yml` 2 核 2G 轻量化覆写与阿里云 ECS 生产部署 | Migration `0032` · **31 表（27 强制 RLS）** · **133 端点**无漂移 · 后端 **`791 passed`** · 前端 **`87 passed`** · `desktop-sync` **`8 passed`** · Hydrogen 全站复测 0×P0/P1 · Playwright E2E **`16/16`** |
 | **`v1.0.5`** | 2026-12-19 | **商业化性能与体验打磨**（原内部 `v1.4.0`，0 新增功能）：QA-001~008 全量收口；200 条批量确认单事务重构（`~110s → 53.4ms`）；全局 HTTP 连接池 + 数据库连接池升级 + 并发信号量；高频 SQL 瘦身；Harness 任务 Prompt 版本化（`v1_harness_task.md`）；`PersonDetailView` 四子组件拆分 + 路由分包 + Pinia SWR 0ms 切页缓存；`KSkeleton` 骨架屏 + 乐观更新；10 并发压测脚本（100 RPS / 100% 成功率） | Migration `0030` · 122 端点 · 后端 **`754 passed`** · 前端 **`87 passed`** · 10 并发压测 P50 `60ms` / P95 `265ms` · Playwright E2E **`16/16`** |

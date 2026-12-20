@@ -75,10 +75,11 @@ export async function run({ page, config, shot }) {
   }
   expect(await page.getByText('128.50').count(), '删除后不该还在').toBe(0)
 
-  // ③ 导出能下载（浏览器会触发 download 事件）
+  // ③ 导出能下载（已收进「更多」菜单，点击后浏览器会触发 download 事件）
+  await page.getByRole('button', { name: '更多' }).first().click()
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 10_000 }),
-    page.getByRole('button', { name: '导出 JSON' }).click(),
+    page.getByRole('menuitem', { name: /导出档案|导出 JSON/ }).click(),
   ])
   expect(download.suggestedFilename().endsWith('.json'), '导出文件名应是 .json').toBeTruthy()
 }

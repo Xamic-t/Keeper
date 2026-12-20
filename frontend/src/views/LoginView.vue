@@ -84,6 +84,9 @@ function startDemo() {
           Keeper
         </h1>
         <p class="mt-3 text-[14px] text-ink-2">人只做两件事：投喂，和查看</p>
+        <p class="mt-2 text-[12px] leading-relaxed text-ink-3">
+          截图与语音自动建档 · 避开成分禁忌 · 关键日子提前提醒
+        </p>
       </header>
 
       <div class="mb-5 flex justify-center" data-testid="login-mode-switch">
@@ -170,11 +173,11 @@ function startDemo() {
       </p>
 
       <div class="mt-7">
-        <KButton variant="line" block @click="startDemo">
-          离线演示（不连后端）
+        <KButton variant="line" block data-testid="demo-start-btn" @click="startDemo">
+          先逛逛演示体验
         </KButton>
         <p class="mt-2 text-center text-[12px] text-ink-3">
-          演示数据是预录的，不会写入你的账号。
+          使用预置样板数据体验界面，不会影响你的正式账号。
         </p>
       </div>
     </div>

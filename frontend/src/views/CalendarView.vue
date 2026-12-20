@@ -38,6 +38,68 @@ const persons = ref<PersonListItem[]>([])
 
 const coarsePointer = window.matchMedia('(pointer: coarse)').matches
 
+const LUNAR_DAYS = [
+  '',
+  '初一',
+  '初二',
+  '初三',
+  '初四',
+  '初五',
+  '初六',
+  '初七',
+  '初八',
+  '初九',
+  '初十',
+  '十一',
+  '十二',
+  '十三',
+  '十四',
+  '十五',
+  '十六',
+  '十七',
+  '十八',
+  '十九',
+  '二十',
+  '廿一',
+  '廿二',
+  '廿三',
+  '廿四',
+  '廿五',
+  '廿六',
+  '廿七',
+  '廿八',
+  '廿九',
+  '三十',
+]
+
+const lunarFmt = (() => {
+  try {
+    return new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'short', day: 'numeric' })
+  } catch {
+    return null
+  }
+})()
+
+const lunarCache = new Map<string, string>()
+
+/** 用浏览器原生农历历法生成月历小字（初一显示月份如「腊月」，其余显示「初二」…「三十」）。 */
+function lunarLabelFor(date: Date): string {
+  if (!lunarFmt) return ''
+  const key = dayOf(date)
+  const hit = lunarCache.get(key)
+  if (hit !== undefined) return hit
+  try {
+    const parts = lunarFmt.formatToParts(date)
+    const monthPart = parts.find((p) => p.type === 'month')?.value ?? ''
+    const dayRaw = Number(parts.find((p) => p.type === 'day')?.value ?? '0')
+    const label = dayRaw === 1 ? monthPart : (LUNAR_DAYS[dayRaw] ?? '')
+    lunarCache.set(key, label)
+    return label
+  } catch {
+    return ''
+  }
+}
+
 function dayOf(value: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
@@ -349,6 +411,18 @@ onMounted(() => {
       <!-- FullCalendar 网格（DOM 结构不改） -->
       <div class="min-w-0">
         <FullCalendar ref="calendarRef" :options="calendarOptions">
+          <template #dayCellContent="arg">
+            <div class="flex flex-col items-end leading-tight">
+              <span class="fc-daygrid-day-number !p-0">{{ arg.dayNumberText.replace(/日$/, '') }}</span>
+              <span
+                v-if="lunarLabelFor(arg.date)"
+                class="mt-0.5 text-[10px] font-normal text-ink-3"
+                data-testid="calendar-lunar-day"
+              >
+                {{ lunarLabelFor(arg.date) }}
+              </span>
+            </div>
+          </template>
           <template #eventContent="arg">
             <span
               v-if="coarsePointer"

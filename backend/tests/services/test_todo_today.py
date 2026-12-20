@@ -184,7 +184,7 @@ async def test_today_templates_only_created_once(single_user: Account) -> None:
         await today_service.get_today(session, single_user.id, today)
         view = await today_service.get_today(session, single_user.id, today)
 
-    template_titles = {"复盘今日数据", "回复私信", "更新哥姐动态"}
+    template_titles = {"复盘今日跟进", "回复未读消息", "随手记录客户动态"}
     titles = {item.title for item in view.tasks}
     assert titles <= template_titles
     assert view.tasks_more == 0

@@ -14,11 +14,13 @@ function localTodayIso(): string {
 
 export const useTodayBadgeStore = defineStore('todayBadge', () => {
   const hasDueToday = ref(false)
+  const pendingCount = ref(0)
   const loaded = ref(false)
 
   function syncFromToday(data: TodayView): void {
     const today = localTodayIso()
     hasDueToday.value = data.tasks.some((t) => t.due === today)
+    pendingCount.value = data.pending_count ?? 0
     loaded.value = true
   }
 
@@ -35,8 +37,9 @@ export const useTodayBadgeStore = defineStore('todayBadge', () => {
 
   function reset(): void {
     hasDueToday.value = false
+    pendingCount.value = 0
     loaded.value = false
   }
 
-  return { hasDueToday, loaded, syncFromToday, ensureLoaded, reset }
+  return { hasDueToday, pendingCount, loaded, syncFromToday, ensureLoaded, reset }
 })
