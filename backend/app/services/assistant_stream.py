@@ -207,7 +207,7 @@ async def stream_events(
     tracker = agent_runs.TurnTracker(
         user_id=user_id,
         user_text=text,
-        prompt_version=conversation_service.PROMPT_VERSION,
+        prompt_version=PROMPT_VERSION,
     )
     decision = chat_intent.classify_chat_intent(text)
     try:
@@ -236,6 +236,7 @@ async def stream_events(
             return
 
         if not harness.available():
+            tracker.prompt_version = conversation_service.PROMPT_VERSION
             tracker.degrade("Harness 未启用")
             yield {"type": "notice", "text": "Harness 未启用，这一轮用内置对话"}
             async for event in _native_events(user_id, text):
@@ -244,10 +245,9 @@ async def stream_events(
             yield {"type": "done"}
             return
 
-        # 进程已经预热过就别再吓用户。只有真的要冷启动（26 秒）才提示——
-        # 这段时间一个事件都没有，界面会像卡死，与其让人怀疑坏了，不如直说。
+        # 进程已经预热过就不再提示；仅在极少数未命中预热时提示热身（ADR-015 后约 0.23s）
         if not harness.is_warm(user_id):
-            yield {"type": "notice", "text": "Harness 启动中，首次约 26 秒（之后就快了）…"}
+            yield {"type": "notice", "text": "助理引擎热身中（约 1 秒）…"}
 
         # 一轮写动作预算：纯应答词不给写动作预算，防止模型顺着上文重复建待办/往来
         if decision.intent != "ack":
@@ -265,6 +265,7 @@ async def stream_events(
         except harness.HarnessError as exc:
             # 侧车这一轮失败 → 不整页报错，退回内置对话（§19.7.3 第三条）
             logger.warning("harness turn failed user_id=%s reason=%s", user_id, exc)
+            tracker.prompt_version = conversation_service.PROMPT_VERSION
             tracker.degrade(str(exc))
             yield {"type": "notice", "text": f"{exc}，这一轮改用内置对话"}
             async for event in _native_events(user_id, text):
