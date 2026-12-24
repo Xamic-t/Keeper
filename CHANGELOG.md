@@ -1,8 +1,56 @@
 # Changelog
 
 本文件记录 Keeper 所有正式版本的关键变更（格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)）。  
-**版本号规范（`vX.Y.Z`，2026-12-20 用户拍板铁律）**：每次更新前必须先判断版本级别——**第 1 位 `X`（总版本，当前 `1`）未经用户批准严禁改动**；**第 2 位 `Y`（大版本/新功能，当前 `0`）仅在新增完整新功能或大版本升级时递增并令 `Z=0`**；**第 3 位 `Z`（小版本/小 Bug 修复）用于 Bug 修复、性能优化、体验微调与运维加固**。历史早期内部编号与 Git Tag 对照已在各节标题括注，方便溯源。  
+**版本号规范（`vX.Y.Z`，2026-12-20 用户拍板铁律）**：每次更新前必须先判断版本级别——**第 1 位 `X`（总版本，当前 `1`）未经用户批准严禁改动**；**第 2 位 `Y`（大版本/新功能，当前 `1`）仅在新增完整新功能或大版本升级时递增并令 `Z=0`**；**第 3 位 `Z`（小版本/小 Bug 修复）用于 Bug 修复、性能优化、体验微调与运维加固**。历史早期内部编号与 Git Tag 对照已在各节标题括注，方便溯源。  
 每次发版同步更新本文件、[`README.md`](./README.md) 顶部版本表、各端工程配置版本号以及 GitHub Release Tag。
+
+---
+
+## [1.1.0] - 2026-12-24
+
+### Added（核心新功能 · Migration `0033`–`0034`）
+- **极简直写与整批软撤销（Migration `0033`）**：
+  - `facts` / `events` / `ledger` 新增 `extraction_log_id` 外键并扩展 `status` CHECK 约束支持 `'revoked'`，抽取结果直写 `confirmed` 态并支持单条或整批软撤销，同时脱敏回写 `extraction_logs.user_edits`；
+  - 新建抽取 Prompt `backend/prompts/v8_extract.md`（保留 `v7` 回滚），强化极简直写与身份标签抽取规则。
+- **人物身份小标签与偏好加权融合（Migration `0033`）**：
+  - `persons` 新增 `persona_tags jsonb`（含 GIN 索引），提供预设、增删改与自动抽取合并接口，列表支持胶囊筛选；
+  - 新增 `PreferenceFusionConfig` 与 `PERSONA_PRIOR_MAP`，将个人事实、人群先验加权、Embedding 与 Rerank 融合，严格保留四道硬拦截并透出双依据推荐拆解。
+- **通用知识库工具与自然聊天路由**：
+  - 新增 `backend/app/services/general_knowledge.py` 与 Harness 工具 `query_general_knowledge`；
+  - 新建 `backend/prompts/v3_harness_task.md` 与 `backend/prompts/v4_assistant.md`，支持跨场景礼赠/沟通通用知识自然问答。
+- **需求感知引擎 `R1–R8` 与静默观察（Migration `0033`）**：
+  - 新建 `perception_states` 业务表（强制 RLS）与 `backend/app/services/perception.py`，落地 `R1–R8` 需求感知与关系温度降温确认、T3 轻问话术、静默观察重评；
+  - 新建 `backend/prompts/v4_reminder.md` 并加越界黑名单词后置校验，`facts` 增 `scene_role` 与 `ends_at` 支撑场景衰减兜底。
+
+### Added（数据中台、安全脱敏与统一评测中台 · Migration `0034`）
+- **数据中台与 24h 只读排障审计**：
+  - `agent_runs` 新增 `cache_read_tokens`、`llm_steps`、`first_step_ms`、`stop_reason` 4 列；新建 `telemetry_daily_rollups` 与 `support_access_grants`（均强制 RLS）并扩展 `admin_audit_logs.ck_admin_audit_action` 支持 `'support_inspect'`；
+  - 新增 `backend/app/services/data_hub.py`（逐租户预聚合、Prompt Git 真源只读盘点）、`redactor.py`（服务端确定性 PII 脱敏，覆盖手机号/邮箱/身份证 `X`/微信号等）、`support_access.py`（`SET TRANSACTION READ ONLY` + `try...finally` 强制审计 + 错误文本脱敏）；
+  - 新增 21 条 API（覆盖数据中台、评测中台、匿名 Bad Case 池、24h 只读排障与 C 端 👎 反馈/授权开关），全站端点扩至 **166 条**。
+- **5 套件统一评测引擎与组件横评（`backend/eval_engine/`）**：
+  - 新建 5 张 `RLS_EXEMPT` 评测表（`eval_datasets`、`eval_cases`、`eval_runs`、`eval_case_results`、`eval_bad_case_reports`，零 `user_id` 匿名 30d TTL）；
+  - 完成 `sensing`、`preference`、`rag`、`extraction`、`harness` 5 大套件及组件横评矩阵，28 条真实/离线对比实验入库本地 PG `eval_runs`（`run_id 1..28`，真实 API 总费用 **¥0.259 CNY**）：
+    - `sensing`（`v1 → v2`）：`0.7500 → 0.9062`（+7 improved）
+    - `preference`（`tags-off → tags-on`）：`0.5500 → 0.9500`（+8 improved, `taboo=0%`）
+    - `rag`（12 组矩阵含 `BAAI/bge-m3` 116 次调用）：`synthetic 0.8571 → live bge-m3 0.9286`（`taboo=0%`；`RERANK_API_KEY` 未填已优雅降级为 heuristic rerank）
+    - `extraction`（`v7 → v8` 真实 DeepSeek 36 次调用）：`0.4000 → 0.9500`（+11 improved）
+    - `harness`（`v2 → v3`）：离线 `k=3` `0.6071 → 1.0000`；真实 DeepSeek + `--with-judge --with-pairwise`（132 次调用）`0.4286 → 0.7857`（`taboo=0%`）
+
+### Changed（全站 Apple HIG 双主题 UI 重构）
+- 新增 `frontend/src/styles/tokens.css` 落地浅（`#F5F5F7/#FFFFFF`）/深（`#000000/#1C1C1E`）双主题 Design Tokens，兼容迁移旧 `paper/night` 主题状态；
+- 重构 C 端 4 大核心页（今日页需求感知分档与降温确认/静默观察抽屉、联系人筛选与档案身份标签/温度/双依据推荐卡、AI 助理 👎 脱敏上报弹窗、设置页深色模式与 24h 只读协助开关），去除全局与今日页 `pending` 角标压迫感；
+- 重构 `/admin` 为 4 大中台面板（`DataHubPanel`、`EvalHubPanel`、`BadCasePoolPanel`、`SupportAuditPanel`）及 `LegacyOpsPanel` 运维抽屉，提供只读 Prompt 表、四象限 Diff、HITL Veto 门禁签核、MD/防公式注入 CSV/JSON 导出与只读诊断抽屉。
+
+### Fixed（独立 Code Review 缺陷清零与浏览器 QA 修复）
+- **P0 修复（3 项）**：服务端 `signoff_run()` 强制校验 Veto/禁忌门禁；对齐 `extraction_logs.user_edits` 键名与 `category_diffs`/`layer_diffs` 结构（兼容 `list`/`dict`）；修复 `eval_engine/runner.py` HTTP 导入扁平载荷与 `external_run_id` 去重一致性。
+- **P1 修复（8 项）**：`redactor.py` 补末尾 `X/x` 身份证与纯数字微信号脱敏；`support_access.py` `try...finally` 必写审计并脱敏错误文案；`daily.py` 同时 rollup 昨日与今日；`perception.py` 线上补传高轮次冲突特征触发 R4；Bad Case 查询/拉取过滤过期记录；前端 `recomputePerception(day?)` 透传 `day`；对齐 `ExtractionBatchRevokeOut` 字段名；`run_eval.py` 自动回退读取 `settings.database_url`。
+- **P2 修复（9 项，含本次 `v1.1.0` 升版）**：对齐 `BadCaseToolTraceItem.ms`、`diff_runs` 同套校验与独有用例计数、导入幂等防重复与 `IntegrityError` 捕获、收窄 `_ADVICE_TABOO_NEGATION_PREFIX` 与 `recency_hours` 基准、`list_today_perception` 先统计后截断、修复 `first_step_ms_p95` 二次聚合偏差、CSV 公式注入 `lstrip()` 加固、`/admin/support/grants` 返回 `consent_required`、以及 `PersonsListPane.vue` 身份标签筛选胶囊改 `flex-wrap` 自动换行。
+
+### Verification（v1.1.0 全量验收门禁）
+- Alembic `0034 (head)` · **39 表（30 强制 RLS + 9 `RLS_EXEMPT`）** · `ruff` 0 错 · `check_api_docs.py` **166/166 零漂移**
+- 后端 `pytest -q`：**887 passed, 0 failed**（含 `test_rls_metadata.py`、`test_architecture.py`、`test_v110_qa_regressions.py`、`test_eval_engine.py`）
+- 前端 `vue-tsc --noEmit` 0 错 · `vitest` **13/13 文件, 93/93 passed** · `vite build` 零报错零警告
+- 真机浏览器 QA：**6/6 全 PASS**（`console.error` / `pageerror` **0 条**，登录后 `>=400` 请求 **0 条**，QA 种子账号已 `--purge` 清场）
 
 ---
 

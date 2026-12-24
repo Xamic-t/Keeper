@@ -409,7 +409,7 @@ defineExpose({
     <!-- 身份标签快捷筛选胶囊（v1.1.0） -->
     <div
       v-if="personaTagOptions.length"
-      class="no-scrollbar mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+      class="mb-2.5 flex flex-wrap items-center gap-1.5 pb-0.5"
       data-testid="persona-filter-bar"
     >
       <button
