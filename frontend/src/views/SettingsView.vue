@@ -6,10 +6,12 @@ import { api } from '@/api/client'
 import type {
   QuotaStatusOut,
   SettingsOut,
+  SupportAccessStatusOut,
   SyncDeviceCreatedOut,
   SyncDeviceOut,
   TodoTemplateOut,
 } from '@/api/types'
+import { v110Api } from '@/api/v110'
 import PageHeader from '@/components/PageHeader.vue'
 import { demoEnabled, disableDemo } from '@/demo/flag'
 import { useAuthStore } from '@/stores/auth'
@@ -50,21 +52,20 @@ const channelSecret = ref('')
 const error = ref('')
 const message = ref('')
 
-type Group = 'account' | 'remind' | 'sync' | 'data' | 'look' | 'assistant' | 'about'
-const VALID_GROUPS = new Set<Group>(['account', 'remind', 'sync', 'data', 'look', 'assistant', 'about'])
-const initialTab = typeof route.query.tab === 'string' && VALID_GROUPS.has(route.query.tab as Group)
-  ? (route.query.tab as Group)
-  : 'account'
+type Group = 'look' | 'remind' | 'data' | 'sync' | 'account'
+const VALID_GROUPS = new Set<Group>(['look', 'remind', 'data', 'sync', 'account'])
+const initialTab =
+  typeof route.query.tab === 'string' && VALID_GROUPS.has(route.query.tab as Group)
+    ? (route.query.tab as Group)
+    : 'look'
 const group = ref<Group>(initialTab)
 
 const GROUP_TABS: TabItem[] = [
-  { key: 'account', label: '账号与安全', testId: 'settings-tab-account' },
+  { key: 'look', label: '外观与排版', testId: 'settings-tab-look' },
   { key: 'remind', label: '提醒与推送', testId: 'settings-tab-remind' },
+  { key: 'data', label: '隐私与协助', testId: 'settings-tab-data' },
   { key: 'sync', label: '集成与同步', testId: 'settings-tab-sync' },
-  { key: 'data', label: '数据与隐私', testId: 'settings-tab-data' },
-  { key: 'look', label: '外观', testId: 'settings-tab-look' },
-  { key: 'assistant', label: '助理', testId: 'settings-tab-assistant' },
-  { key: 'about', label: '关于', testId: 'settings-tab-about' },
+  { key: 'account', label: '账号与安全', testId: 'settings-tab-account' },
 ]
 
 const SYNC_SCOPE_OPTIONS = [
@@ -74,8 +75,8 @@ const SYNC_SCOPE_OPTIONS = [
 
 const THEME_OPTIONS = [
   { label: '跟随系统', value: 'system' },
-  { label: '纸 · 日间', value: 'paper' },
-  { label: '夜 · 暗光', value: 'night' },
+  { label: '浅色', value: 'light' },
+  { label: '深色', value: 'dark' },
 ]
 
 const FONT_OPTIONS = [
@@ -352,11 +353,61 @@ async function changePassword() {
   toast.success('密码已修改')
 }
 
+// ── 24h 只读协助排障授权（v1.1.0 模块 6） ──────────────────
+const supportAccess = ref<SupportAccessStatusOut | null>(null)
+const supportBusy = ref(false)
+
+async function loadSupportAccess() {
+  if (demoMode) return
+  try {
+    supportAccess.value = await v110Api.getSupportAccess()
+  } catch {
+    // 非阻断
+  }
+}
+
+const supportRemainingLabel = computed(() => {
+  const exp = supportAccess.value?.active_grant?.expires_at
+  if (!exp) return ''
+  const ms = new Date(exp).getTime() - Date.now()
+  if (ms <= 0) return '已过期'
+  const totalMin = Math.floor(ms / 60000)
+  const hrs = Math.floor(totalMin / 60)
+  const mins = totalMin % 60
+  return `剩余 ${hrs} 小时 ${mins} 分`
+})
+
+async function toggleSupportAccess(enabled: boolean) {
+  if (supportBusy.value) return
+  supportBusy.value = true
+  try {
+    if (enabled) {
+      supportAccess.value = await v110Api.enableSupportAccess(24)
+      toast.success('已开启 24 小时只读协助排查')
+    } else {
+      supportAccess.value = await v110Api.revokeSupportAccess()
+      toast.success('已立即撤回管理员排障授权')
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败，请稍后重试')
+  } finally {
+    supportBusy.value = false
+  }
+}
+
+const supportAccessEnabled = computed({
+  get: () => Boolean(supportAccess.value?.active_grant?.is_active),
+  set: (val: boolean) => {
+    void toggleSupportAccess(val)
+  },
+})
+
 onMounted(() => {
   void load()
   void loadQuota()
   void loadTemplates()
   void loadSyncDevices()
+  void loadSupportAccess()
   applyFontSize(fontSize.value)
 })
 
@@ -504,8 +555,35 @@ const keepOriginal = computed({
             </form>
           </div>
 
-          <div class="border-t border-line pt-6">
-            <KButton variant="line" class="!text-seal" @click="signOut">
+          <details class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-5 py-3.5 shadow-[var(--shadow-card)]">
+            <summary class="cursor-pointer select-none text-[13.5px] font-medium text-[var(--text-secondary)]">
+              关于 Keeper 与运行版本信息
+            </summary>
+            <p class="mt-2.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              面向私域关系维护的 AI 私人助理：随手投喂聊天截图或一句话，自动整理档案、避开禁忌、主动提醒。
+            </p>
+            <dl class="mt-3 divide-y divide-[var(--border-subtle)] text-[13px]">
+              <div class="flex justify-between py-2">
+                <dt class="text-[var(--text-tertiary)]">主通道</dt>
+                <dd class="font-mono text-[12px] text-[var(--text-primary)]">{{ settings?.models?.vision ?? '—' }}</dd>
+              </div>
+              <div class="flex justify-between py-2">
+                <dt class="text-[var(--text-tertiary)]">备用通道</dt>
+                <dd class="font-mono text-[12px] text-[var(--text-primary)]">{{ settings?.models?.fallback ?? '—' }}</dd>
+              </div>
+              <div
+                v-for="row in promptRows"
+                :key="row.label"
+                class="flex justify-between py-2"
+              >
+                <dt class="text-[var(--text-tertiary)]">{{ row.label }}</dt>
+                <dd class="num font-mono text-[12px] text-[var(--text-primary)]">{{ row.version }}</dd>
+              </div>
+            </dl>
+          </details>
+
+          <div class="border-t border-[var(--border-hairline)] pt-5">
+            <KButton variant="line" class="!text-[var(--semantic-urgent)]" @click="signOut">
               退出登录
             </KButton>
           </div>
@@ -723,37 +801,112 @@ const keepOriginal = computed({
           </div>
         </section>
 
-        <!-- 数据与隐私 -->
-        <section v-else-if="group === 'data'" class="space-y-8">
-          <div>
-            <SectionHeader title="原图保留" />
-            <div class="flex items-center justify-between gap-4 border-b border-line py-4">
+        <!-- 隐私与协助 -->
+        <section v-else-if="group === 'data'" class="space-y-6">
+          <!-- v1.1.0: 24 小时管理员只读协助排障开关 -->
+          <div
+            class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]"
+            data-testid="settings-support-access-card"
+          >
+            <div class="flex items-start justify-between gap-4">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="type-headline text-[var(--text-primary)]">
+                    24 小时管理员只读协助排查
+                  </span>
+                  <KBadge v-if="supportAccessEnabled" tone="ochre">授权中</KBadge>
+                  <KBadge v-else tone="mute">已关闭</KBadge>
+                </div>
+                <p class="mt-1.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  默认关闭。开启后 24 小时内管理员仅可只读查看运行轨迹与报错日志，不可修改档案或替你发消息，且每次查阅都会留痕。
+                </p>
+              </div>
+              <KSwitch
+                v-model="supportAccessEnabled"
+                :disabled="supportBusy || demoMode"
+                aria-label="24 小时管理员只读协助排查"
+                data-testid="support-access-switch"
+              />
+            </div>
+
+            <div
+              v-if="supportAccess?.active_grant"
+              class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-[var(--semantic-warning-soft)] px-3.5 py-2.5 text-[13px] text-[var(--semantic-warning)]"
+            >
+              <span class="num">
+                {{ supportRemainingLabel }} · 到期
+                {{ new Date(supportAccess.active_grant.expires_at).toLocaleString('zh-CN') }}
+              </span>
+              <KButton
+                variant="text"
+                size="sm"
+                class="!text-[var(--semantic-urgent)]"
+                :disabled="supportBusy"
+                data-testid="support-access-revoke-btn"
+                @click="toggleSupportAccess(false)"
+              >
+                立即撤回
+              </KButton>
+            </div>
+
+            <div
+              v-if="supportAccess?.recent_grants?.length"
+              class="mt-4 border-t border-[var(--border-subtle)] pt-3"
+            >
+              <div class="mb-2 text-[12px] font-medium text-[var(--text-tertiary)]">
+                最近授权与查阅留痕
+              </div>
+              <ul class="space-y-1.5 text-[12.5px] text-[var(--text-secondary)]">
+                <li
+                  v-for="g in supportAccess.recent_grants.slice(0, 5)"
+                  :key="g.id"
+                  class="flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span class="num">
+                    {{ new Date(g.created_at).toLocaleString('zh-CN') }}
+                    ·
+                    {{ g.revoked_at ? '已撤回' : g.is_active ? '生效中' : '已过期' }}
+                  </span>
+                  <span class="text-[var(--text-tertiary)]">
+                    {{
+                      g.last_inspected_at
+                        ? `管理员查阅于 ${new Date(g.last_inspected_at).toLocaleString('zh-CN')}`
+                        : '暂无查阅记录'
+                    }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-5 py-4 shadow-[var(--shadow-card)]">
+            <div class="flex items-center justify-between gap-4">
               <div>
-                <div class="text-[15px] font-medium text-ink">保留聊天原图</div>
-                <p class="mt-0.5 text-[12.5px] text-ink-3">
-                  关掉后，识别完就把图片从磁盘删掉，只留文字（已经打开的缩略图会失效）。
+                <div class="text-[15px] font-medium text-[var(--text-primary)]">保留聊天原图</div>
+                <p class="mt-0.5 text-[12.5px] text-[var(--text-tertiary)]">
+                  关掉后，识别完就把图片从磁盘删掉，只留文字。
                 </p>
               </div>
               <KSwitch v-model="keepOriginal" aria-label="保留聊天原图" />
             </div>
           </div>
 
-          <div>
-            <SectionHeader title="导出与清理" />
-            <p class="mt-3 text-[13px] text-ink-3">
+          <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-5 py-4 shadow-[var(--shadow-card)]">
+            <div class="type-headline text-[var(--text-primary)]">导出与清理</div>
+            <p class="mt-1 text-[13px] text-[var(--text-tertiary)]">
               导出会打包成 ZIP，里面是你全部人的档案。
             </p>
             <div class="mt-4 flex flex-wrap gap-2.5">
               <a
                 href="/api/export"
                 download
-                class="inline-flex h-[42px] items-center justify-center rounded-[10px] border border-line-2 px-4 text-[14.5px] font-medium text-ink transition-colors hover:bg-line"
+                class="inline-flex h-[42px] items-center justify-center rounded-[10px] border border-[var(--border-strong)] px-4 text-[14px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-grouped)]"
               >
                 导出全部数据
               </a>
               <KButton
                 variant="text"
-                class="!text-seal"
+                class="!text-[var(--semantic-urgent)]"
                 :loading="clearingChat"
                 :disabled="clearingChat"
                 @click="clearChat"
@@ -764,28 +917,29 @@ const keepOriginal = computed({
           </div>
         </section>
 
-        <!-- 外观 -->
-        <section v-else-if="group === 'look'" class="space-y-8">
-          <div>
+        <!-- 外观与排版 -->
+        <section v-else-if="group === 'look'" class="space-y-5">
+          <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]">
             <SectionHeader title="外观主题" />
-            <p class="mt-2.5 text-[13px] text-ink-3">
-              「纸」为默认日间色，「夜」采用暖黑底，适合夜间低光或睡前复盘时查看。
+            <p class="mt-1.5 text-[13px] text-[var(--text-secondary)]">
+              浅色采用中性浅灰画布，深色采用 OLED 纯黑底色，夜间暗光护眼更舒适。
             </p>
-            <div class="mt-3.5">
+            <div class="mt-4">
               <KSegmented
                 :model-value="theme.mode"
                 :options="THEME_OPTIONS"
+                data-testid="settings-theme-segment"
                 @update:model-value="(v) => theme.setMode(v as ThemeMode)"
               />
             </div>
           </div>
 
-          <div>
+          <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]">
             <SectionHeader title="字号" />
-            <p class="mt-2.5 text-[13px] text-ink-3">
+            <p class="mt-1.5 text-[13px] text-[var(--text-secondary)]">
               光线暗或者手机字号偏小时，用大号更省眼。
             </p>
-            <div class="mt-3.5">
+            <div class="mt-4">
               <KSegmented
                 :model-value="fontSize"
                 :options="FONT_OPTIONS"
@@ -793,51 +947,6 @@ const keepOriginal = computed({
               />
             </div>
           </div>
-        </section>
-
-        <!-- 助理 -->
-        <section v-else-if="group === 'assistant'" class="space-y-6">
-          <div>
-            <SectionHeader title="AI 私人助理工作方式" />
-            <ul class="mt-3 space-y-2.5 text-[14px] leading-relaxed text-ink-2">
-              <li>· <b class="font-medium text-ink">实事求是查档案</b>：回答前先查你的真实客户档案、往来和在售商品，查不到会直说没记着，绝不编造。</li>
-              <li>· <b class="font-medium text-ink">严守确认闸门</b>：助理提取的新客户事实会先进入「待确认」队列，你点过盖章才正式写入档案。</li>
-              <li>· <b class="font-medium text-ink">推品自动避雷</b>：选礼与推品优先校验客户过敏/忌口与近一年送礼记录，避开踩雷。</li>
-            </ul>
-          </div>
-
-          <details class="rounded-[12px] border border-line bg-surface px-4 py-3">
-            <summary class="cursor-pointer select-none text-[13px] text-ink-3 hover:text-ink-2">
-              查看系统诊断信息（当前运行引擎版本）
-            </summary>
-            <dl class="mt-3 divide-y divide-line text-[13.5px]">
-              <div class="flex justify-between py-2.5">
-                <dt class="text-ink-3">主通道</dt>
-                <dd class="font-mono text-[12.5px] text-ink">{{ settings?.models?.vision ?? '—' }}</dd>
-              </div>
-              <div class="flex justify-between py-2.5">
-                <dt class="text-ink-3">备用通道</dt>
-                <dd class="font-mono text-[12.5px] text-ink">{{ settings?.models?.fallback ?? '—' }}</dd>
-              </div>
-              <div
-                v-for="row in promptRows"
-                :key="row.label"
-                class="flex justify-between py-2.5"
-              >
-                <dt class="text-ink-3">{{ row.label }}</dt>
-                <dd class="num font-mono text-[12.5px] text-ink">{{ row.version }}</dd>
-              </div>
-            </dl>
-          </details>
-        </section>
-
-        <!-- 关于 -->
-        <section v-else-if="group === 'about'" class="space-y-4">
-          <SectionHeader title="关于 Keeper" />
-          <p class="font-serif text-[17px] leading-[1.85] text-ink">
-            面向私域关系维护的 AI 私人助理：随手投喂聊天截图或语音，自动整理客户档案、避开成分禁忌，并在关键日子提前提醒你。
-          </p>
-          <p class="num text-[13px] text-ink-3">当前版本：Keeper v1.0.8</p>
         </section>
       </div>
     </div>

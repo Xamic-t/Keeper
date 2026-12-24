@@ -24,7 +24,7 @@ const sparkData = computed(() => {
     .filter((s): s is number => typeof s === 'number')
   if (hist.length < 2) return null
   const w = 260
-  const ht = 44
+  const ht = 40
   const mn = Math.min(...hist) - 4
   const mx = Math.max(...hist) + 4
   const span = Math.max(1, mx - mn)
@@ -50,103 +50,105 @@ const tempTone = computed<'seal' | 'ochre' | 'mute'>(() => {
 
 <template>
   <div class="order-2 mb-5">
-    <div class="rounded-[16px] border border-line bg-surface px-[18px] py-4">
-      <div class="flex items-center justify-between text-[12.5px] font-semibold tracking-[0.04em] text-ink-3">
-        <span>关系温度</span>
-        <span v-if="temperature.insufficient">数据不足</span>
-        <span v-else class="num">
-          <span v-if="temperature.trend !== null && temperature.trend > 0" class="text-moss">
-            ↑ {{ temperature.trend }}
-          </span>
-          <span v-else-if="temperature.trend !== null && temperature.trend < 0" class="text-ochre">
-            ↓ {{ -temperature.trend }}
-          </span>
-          <span v-else>{{ temperature.trend === null ? '首次' : '持平' }}</span>
-        </span>
+    <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-card)]">
+      <div v-if="temperature.insufficient" class="flex items-center justify-between gap-3">
+        <span class="type-caption text-[var(--text-tertiary)]">关系温度</span>
+        <span class="text-[12.5px] text-[var(--text-tertiary)]">互动不足 2 次，暂不评分</span>
       </div>
 
-      <p v-if="temperature.insufficient" class="mt-2 text-[12px] leading-relaxed text-ink-3">
-        互动还不到 2 次，先不评分——编一个分数不如不给。
-      </p>
-
       <template v-else>
-        <div class="mt-1.5 flex items-baseline gap-2">
-          <span class="num text-[46px] font-light leading-none tracking-[-0.03em] text-ink">
-            {{ temperature.score }}
-          </span>
-          <span class="text-[13px] text-ink-3">/ 100</span>
-          <KBadge
-            :tone="tempTone"
-            class="ml-auto self-center"
-            data-testid="temperature-quadrant"
-          >
-            {{ temperature.quadrant_label }}
-          </KBadge>
-        </div>
+        <!-- 紧凑单行摘要（默认收起，点开看五维明细与 30 天趋势） -->
+        <button
+          type="button"
+          class="flex min-h-[36px] w-full items-center justify-between gap-3 text-left"
+          @click="tempOpen = !tempOpen"
+        >
+          <div class="flex items-baseline gap-2">
+            <span class="type-caption text-[var(--text-tertiary)]">关系温度</span>
+            <span class="num text-[22px] font-semibold leading-none text-[var(--text-primary)]">
+              {{ temperature.score }}
+            </span>
+            <span
+              v-if="temperature.trend !== null && temperature.trend !== 0"
+              class="num text-[12.5px] font-medium"
+              :class="
+                temperature.trend > 0
+                  ? 'text-[var(--semantic-success)]'
+                  : 'text-[var(--semantic-warning)]'
+              "
+            >
+              {{ temperature.trend > 0 ? `↑ ${temperature.trend}` : `↓ ${-temperature.trend}` }}
+            </span>
+            <span v-else class="text-[12px] text-[var(--text-tertiary)]">
+              {{ temperature.trend === null ? '首次' : '持平' }}
+            </span>
+          </div>
 
-        <!-- 手机折叠，桌面常展开 -->
-        <div :class="tempOpen ? 'block' : 'hidden @[900px]/app:block'">
+          <div class="flex items-center gap-2">
+            <KBadge :tone="tempTone" data-testid="temperature-quadrant">
+              {{ temperature.quadrant_label }}
+            </KBadge>
+            <KIcon
+              :name="tempOpen ? 'down' : 'chev'"
+              :size="14"
+              class="text-[var(--text-tertiary)]"
+            />
+          </div>
+        </button>
+
+        <div v-if="tempOpen" class="mt-3 border-t border-[var(--border-subtle)] pt-3">
           <svg
             v-if="sparkData"
-            class="mt-3 mb-1 block h-11 w-full"
+            class="mb-2 block h-10 w-full"
             :viewBox="`0 0 ${sparkData.w} ${sparkData.ht}`"
             preserveAspectRatio="none"
             aria-label="近 30 天温度"
           >
-            <path :d="sparkData.area" fill="var(--color-line)" opacity="0.7" />
+            <path :d="sparkData.area" fill="var(--accent-soft)" />
             <path
               :d="sparkData.line"
               fill="none"
-              stroke="var(--color-ink)"
-              stroke-width="1.5"
+              stroke="var(--accent)"
+              stroke-width="1.6"
               vector-effect="non-scaling-stroke"
             />
             <circle
               :cx="sparkData.lastX"
               :cy="sparkData.lastY"
               r="3"
-              fill="var(--color-ink)"
+              fill="var(--accent)"
             />
           </svg>
 
-          <div class="mt-2.5 space-y-1">
+          <div class="space-y-1.5">
             <div
               v-for="(factor, key) in temperature.factors"
               :key="key"
-              class="grid grid-cols-[44px_1fr_28px_36px] items-center gap-2 py-0.5 text-[12px]"
+              class="grid grid-cols-[48px_1fr_30px_38px] items-center gap-2 text-[12px]"
             >
-              <span class="text-ink-2">{{ factor.label }}</span>
-              <span class="h-1 overflow-hidden rounded-full bg-bg-2">
+              <span class="text-[var(--text-secondary)]">{{ factor.label }}</span>
+              <span class="h-1.5 overflow-hidden rounded-full bg-[var(--bg-grouped)]">
                 <i
-                  class="block h-full rounded-full bg-ink"
+                  class="block h-full rounded-full bg-[var(--accent)]"
                   :style="{ width: `${Math.round(factor.normalized * 100)}%` }"
                 />
               </span>
-              <span class="num text-right text-ink-2">
+              <span class="num text-right text-[var(--text-secondary)]">
                 {{ Math.round(factor.normalized * 100) }}
               </span>
-              <span class="num text-right text-ink-3">
+              <span class="num text-right text-[var(--text-tertiary)]">
                 ×{{ Math.round(factor.weight * 100) }}%
               </span>
             </div>
           </div>
 
-          <p v-if="temperature.alert_allowed" class="mt-2.5 text-[12.5px] leading-relaxed text-ochre">
+          <p
+            v-if="temperature.alert_allowed"
+            class="mt-3 rounded-[var(--radius-sm)] bg-[var(--semantic-warning-soft)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--semantic-warning)]"
+          >
             可能只是忙——最近有 {{ temperature.declining_factors }} 个维度同时在降，降幅超过 20 分。
           </p>
-          <p class="mt-2.5 border-t border-line pt-2.5 text-[12px] leading-relaxed text-ink-3">
-            温度是算出来的，不是 AI 说的。只用于排序和提示，不会自动发消息。
-          </p>
         </div>
-
-        <button
-          type="button"
-          class="mt-2 inline-flex items-center gap-0.5 text-[12.5px] text-ink-2 hover:text-ink @[900px]/app:hidden"
-          @click="tempOpen = !tempOpen"
-        >
-          <span>{{ tempOpen ? '收起' : '怎么算的' }}</span>
-          <KIcon :name="tempOpen ? 'down' : 'chev'" :size="13" />
-        </button>
       </template>
     </div>
   </div>

@@ -34,9 +34,9 @@ const classes = computed(() => {
       ? "h-8 rounded-[8px] px-3 text-[13px] before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
       : 'h-[42px] rounded-[10px] px-4 text-[14.5px]'
   const variantCls: Record<NonNullable<typeof props.variant>, string> = {
-    primary: 'border-transparent bg-ink text-bg hover:opacity-90',
+    primary: 'border-transparent bg-[var(--accent)] text-[var(--text-on-accent)] hover:bg-[var(--accent-hover)]',
     seal: 'border-transparent bg-seal text-white hover:opacity-90',
-    line: 'border-line-2 bg-transparent text-ink hover:bg-line',
+    line: 'border-line-2 bg-surface text-ink hover:bg-bg-2',
     text: 'border-transparent bg-transparent text-ink-2 hover:bg-line hover:text-ink',
   }
   return [base, sizeCls, variantCls[props.variant], props.block ? 'w-full' : '']

@@ -17,6 +17,7 @@ export interface PersonListItem {
   stage: string
   stage_source: string
   tags: string[]
+  persona_tags?: string[]
   last_interaction_at: string | null
 }
 
@@ -49,6 +50,7 @@ export interface PersonOut {
   nickname: string
   subject_type?: string
   profile?: Record<string, unknown>
+  persona_tags?: string[]
   aliases: string[]
   platform_ids: Record<string, unknown>
   contact: Record<string, unknown>
@@ -121,6 +123,9 @@ export interface FactOut {
   raw_text?: string | null
   status: string
   layer?: 'meta' | 'behavior' | 'attitude' | null
+  scene_role?: 'emotional_care' | 'busy_hold' | 'advice_seek' | 'social_opening' | 'none' | null
+  ends_at?: string | null
+  extraction_log_id?: number | null
   captured_by?: string | null
   captured_at?: string | null
   last_confirmed_at: string | null
@@ -471,6 +476,9 @@ export interface RawInputOut {
   original_filename: string | null
   raw_text?: string | null
   error_msg: string | null
+  extraction_log_id?: number | null
+  auto_applied_count?: number
+  applied_summary?: Record<string, unknown> | null
   created_at: string
   processed_at: string | null
 }
@@ -575,6 +583,7 @@ export interface InferredPreferenceOut {
   reason: string
   cluster_summary: string | null
   evidence_fact_ids: number[]
+  persona_evidence?: { tag: string; weight_note: string }[]
   catalog_code: string | null
   confidence: number
   status: 'active' | 'dismissed'
@@ -678,4 +687,207 @@ export interface PersonImportConfirmOut {
   merged: number
   skipped: number
   person_ids: number[]
+}
+
+/* ============================================================================
+ * Keeper v1.1.0 C 端新增类型（模块 1 / 2 / 5 / 6）
+ * ============================================================================ */
+
+export interface ExtractionFactItem {
+  id: number
+  person_id: number
+  content: string
+  category: string
+  layer?: string | null
+  scene_role?: string | null
+  ends_at?: string | null
+  evidence?: string | null
+  status: string
+}
+
+export interface ExtractionEventItem {
+  id: number
+  person_id: number
+  type: string
+  title: string
+  occurs_on: string
+  status: string
+}
+
+export interface ExtractionLedgerItem {
+  id: number
+  person_id: number
+  direction: string
+  kind: string
+  amount: string
+  occurred_at: string
+  note?: string | null
+  status: string
+}
+
+export interface ExtractionBatchDetailOut {
+  extraction_log_id: number
+  raw_input_id: number | null
+  person_id: number | null
+  prompt_version: string
+  model_name: string
+  user_action: string
+  auto_applied_count: number
+  added_persona_tags: string[]
+  user_edits: Record<string, unknown> | null
+  created_at: string
+  facts: ExtractionFactItem[]
+  events: ExtractionEventItem[]
+  ledgers: ExtractionLedgerItem[]
+}
+
+export interface ExtractionBatchRevokeOut {
+  extraction_log_id?: number
+  revoked_facts?: number
+  revoked_events?: number
+  revoked_ledgers?: number
+  reverted_persona_tags?: string[]
+  [key: string]: unknown
+}
+
+export type PerceptionTier = 'T1' | 'T2' | 'T3'
+
+export type PerceptionAction =
+  | 'T1_CARE'
+  | 'T2_OPENING'
+  | 'T2_POST_CARE'
+  | 'T2_ADVICE'
+  | 'T3_INQUIRY'
+  | 'T3_CARE'
+  | 'SILENT_HOLD'
+  | 'MAINTAIN'
+  | 'NONE'
+  | string
+
+export interface PerceptionDecisionOut {
+  person_id: number
+  nickname: string
+  status: 'emit' | 'silent_watch' | 'cooldown' | 'maintain' | 'dormant' | string
+  action: PerceptionAction
+  tier: PerceptionTier | null
+  next_state: string
+  reason_code: string | null
+  recheck_on: string | null
+  ignore_streak: number
+  cooldown_until: string | null
+  cooldown_reset: boolean
+  source_fact_id: number | null
+  signal_role: string | null
+  headline: string
+  suggestion: string
+  reasons: string[]
+  script: string
+  degraded: boolean
+  high_turn_conflict: boolean
+  temp_score: number | null
+  temp_trend: number | null
+  recency_hours: number
+  inactive_days: number | null
+  allow_push: boolean
+  inquiry_prompt: string | null
+  rules_hit: string[]
+}
+
+export interface PerceptionTodayOut {
+  day: string
+  items: PerceptionDecisionOut[]
+  counts_by_tier: { T1: number; T2: number; T3: number }
+  silent_watch_count: number
+  cooldown_count: number
+  dormant_count: number
+  push_plan?: Record<string, unknown>
+}
+
+export interface SilentWatchItemOut {
+  person_id: number
+  nickname: string
+  state: string
+  reason_code: string | null
+  source_fact_id: number | null
+  recheck_on: string | null
+  is_due: boolean
+  ignore_streak: number
+  updated_at: string | null
+}
+
+export type PerceptionAnswer =
+  | 'busy'
+  | 'not_busy'
+  | 'yes'
+  | 'no'
+  | 'done'
+  | 'to_todo'
+  | 'ignore'
+
+export interface GentleT3CareOut {
+  headline?: string
+  suggestion?: string
+  script?: string
+  reasons?: string[]
+  [key: string]: unknown
+}
+
+export interface PerceptionRespondOut {
+  person_id: number
+  answer: string
+  state: string
+  action?: string
+  tier?: string
+  recheck_on?: string | null
+  ignore_streak?: number
+  cooldown_until?: string | null
+  t3_care: GentleT3CareOut | null
+}
+
+export type BadCaseSourceChannel = 'assistant' | 'extract' | 'recommend' | 'reminder'
+
+export type BadCaseFeedbackType =
+  | 'off_topic'
+  | 'missed_profile'
+  | 'hallucination'
+  | 'taboo_hit'
+  | 'wrong_action'
+  | 'other'
+
+export interface BadCaseSubmitIn {
+  source_channel: BadCaseSourceChannel
+  feedback_type: BadCaseFeedbackType
+  raw_input: string
+  raw_output?: string
+  note?: string
+  tool_trace?: Record<string, unknown>[]
+  prompt_version?: string
+  model?: string
+}
+
+export interface BadCaseSubmitOut {
+  id: number
+  status: string
+  expires_at: string
+  redacted_input: string
+}
+
+export interface SupportAccessGrantOut {
+  id: number
+  scope: string
+  note: string | null
+  is_active: boolean
+  expires_at: string
+  revoked_at: string | null
+  last_inspected_at: string | null
+  last_inspected_by: number | null
+  created_at: string
+}
+
+export interface SupportAccessStatusOut {
+  user_id: number
+  consent_required: boolean
+  active_grant: SupportAccessGrantOut | null
+  recent_grants: SupportAccessGrantOut[]
+  revoked_count?: number
 }

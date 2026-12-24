@@ -40,6 +40,7 @@ const showPromotions = ref(false)
 const promoBusyId = ref<number | null>(null)
 const keyword = ref('')
 const tagFilter = ref('')
+const personaFilter = ref('')
 const loading = ref(!personsStore.loadedCircle.core)
 const listError = ref('')
 const showCreate = ref(false)
@@ -98,14 +99,28 @@ const tagFilterOptions = computed(() => [
   ...tagOptions.value,
 ])
 
+const personaTagOptions = computed(() => {
+  const seen = new Set<string>()
+  for (const p of items.value) {
+    for (const t of p.persona_tags ?? []) {
+      if (t) seen.add(t)
+    }
+  }
+  return [...seen]
+})
+
 const visibleItems = computed(() => {
-  if (!tagFilter.value) return items.value
+  let list = items.value
+  if (personaFilter.value) {
+    list = list.filter((person) => (person.persona_tags ?? []).includes(personaFilter.value))
+  }
+  if (!tagFilter.value) return list
   const [key, ...rest] = tagFilter.value.split(':')
   const value = rest.join(':')
   const personIds = new Set(
     tags.value.filter((tag) => tag.key === key && tag.value === value).map((tag) => tag.person_id),
   )
-  return items.value.filter((person) => personIds.has(person.id))
+  return list.filter((person) => personIds.has(person.id))
 })
 
 function relativeLast(iso: string | null): string {
@@ -391,6 +406,40 @@ defineExpose({
       <KButton variant="line" size="sm" type="submit" class="h-[42px] shrink-0">搜索</KButton>
     </form>
 
+    <!-- 身份标签快捷筛选胶囊（v1.1.0） -->
+    <div
+      v-if="personaTagOptions.length"
+      class="no-scrollbar mb-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+      data-testid="persona-filter-bar"
+    >
+      <button
+        type="button"
+        class="shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors"
+        :class="
+          !personaFilter
+            ? 'bg-[var(--accent)] text-white'
+            : 'bg-[var(--bg-grouped)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+        "
+        @click="personaFilter = ''"
+      >
+        全部
+      </button>
+      <button
+        v-for="pt in personaTagOptions"
+        :key="pt"
+        type="button"
+        class="shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors"
+        :class="
+          personaFilter === pt
+            ? 'bg-[var(--accent)] text-white'
+            : 'bg-[var(--bg-grouped)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+        "
+        @click="personaFilter = personaFilter === pt ? '' : pt"
+      >
+        {{ pt }}
+      </button>
+    </div>
+
     <!-- 标签筛选 -->
     <div v-if="tagOptions.length" class="mb-3">
       <KSelect
@@ -415,38 +464,50 @@ defineExpose({
 
     <KSkeleton v-if="loading" variant="list" />
 
-    <div v-else-if="visibleItems.length" class="k-fade-in mt-1">
+    <div
+      v-else-if="visibleItems.length"
+      class="k-fade-in mt-1 overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[900px]/app:bg-transparent @[900px]/app:shadow-none"
+    >
       <RouterLink
         v-for="person in visibleItems"
         :key="person.id"
         :to="{ name: 'person', params: { id: person.id } }"
         data-testid="person-card"
-        class="flex w-full items-center gap-3 border-b border-line py-[15px] transition-colors @[900px]/app:mb-0.5 @[900px]/app:rounded-[10px] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:py-3 @[900px]/app:hover:bg-line"
+        class="flex min-h-[56px] w-full items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3 transition-colors last:border-b-0 @[900px]/app:mb-0.5 @[900px]/app:rounded-[var(--radius-sm)] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:py-2.5 @[900px]/app:hover:bg-[var(--bg-grouped)]"
         :class="
           selectedId === person.id
-            ? '@[900px]/app:bg-surface @[900px]/app:shadow-[0_0_0_1px_var(--color-line)]'
+            ? '@[900px]/app:bg-[var(--accent-soft)] @[900px]/app:text-[var(--accent)]'
             : ''
         "
       >
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5">
-            <span class="truncate font-serif text-[17px] font-bold leading-[1.3] text-ink">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="truncate text-[15px] font-semibold leading-[1.3] text-[var(--text-primary)]">
               {{ person.nickname }}
             </span>
             <span
+              v-for="pt in (person.persona_tags ?? []).slice(0, 2)"
+              :key="pt"
+              class="shrink-0 rounded-full bg-[var(--semantic-neutral-fill)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              {{ pt }}
+            </span>
+            <span
               v-if="isSearching && person.circle"
-              class="shrink-0 rounded-[4px] border border-line px-1.5 py-0.5 text-[10.5px] text-ink-3"
+              class="shrink-0 rounded-[5px] border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-tertiary)]"
             >
               {{ person.circle === 'pool' ? '泛客' : '核心' }}
             </span>
           </div>
-          <div class="mt-0.5 truncate text-[12.5px] text-ink-3">
+          <div class="mt-0.5 truncate text-[12.5px] text-[var(--text-tertiary)]">
             <span>{{ stageLabels[person.stage] ?? person.stage }}</span>
             <span v-if="person.stage_source === 'manual'"> · 手动</span>
-            <span v-if="person.tags.length"> · {{ person.tags.slice(0, 2).join(' / ') }}</span>
+            <span v-if="!(person.persona_tags ?? []).length && person.tags.length">
+              · {{ person.tags.slice(0, 2).join(' / ') }}
+            </span>
           </div>
         </div>
-        <span class="num shrink-0 whitespace-nowrap text-[12px] text-ink-3">
+        <span class="num shrink-0 whitespace-nowrap text-[12px] text-[var(--text-tertiary)]">
           {{ relativeLast(person.last_interaction_at) }}
         </span>
       </RouterLink>

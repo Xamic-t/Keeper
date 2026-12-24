@@ -77,15 +77,14 @@ function startDemo() {
 </script>
 
 <template>
-  <div class="flex min-h-dvh items-center justify-center bg-bg px-5 py-10 text-ink">
-    <div class="w-full max-w-[360px]">
-      <header class="mb-8 text-center">
-        <h1 class="font-serif text-[40px] font-bold leading-none tracking-[0.02em] text-ink">
+  <div class="flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-5 py-10 text-[var(--text-primary)]">
+    <div class="w-full max-w-[380px]">
+      <header class="mb-7 text-center">
+        <h1 class="type-large-title text-[var(--text-primary)]">
           Keeper
         </h1>
-        <p class="mt-3 text-[14px] text-ink-2">人只做两件事：投喂，和查看</p>
-        <p class="mt-2 text-[12px] leading-relaxed text-ink-3">
-          截图与语音自动建档 · 避开成分禁忌 · 关键日子提前提醒
+        <p class="type-subhead mt-2 text-[var(--text-secondary)]">
+          人只做两件事：投喂，和查看。
         </p>
       </header>
 
@@ -97,7 +96,10 @@ function startDemo() {
         />
       </div>
 
-      <form class="space-y-4 border-t border-b border-line py-7" @submit.prevent="submit">
+      <form
+        class="space-y-4 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-card)]"
+        @submit.prevent="submit"
+      >
         <KInput
           v-if="mode === 'register'"
           id="invite-code"
