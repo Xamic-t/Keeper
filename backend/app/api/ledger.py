@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.response import DataResponse, PageMeta, PageResponse, ok, page_meta
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
+from app.services import confirm as confirm_service
 from app.services import ledger as ledger_service
 
 router = APIRouter(tags=["ledger"])
@@ -184,6 +185,21 @@ async def update_ledger(
         session, ledger_id, payload.model_dump(exclude_unset=True)
     )
     return ok(_out(item))
+
+
+@router.post(
+    "/ledger/{ledger_id}/revoke",
+    response_model=DataResponse[dict],
+    summary="软撤销一笔往来",
+    dependencies=[Depends(require_csrf)],
+)
+async def revoke_ledger(
+    ledger_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """将往来置为 revoked，同步重算累计与结款事件，并写入 extraction_logs.user_edits。"""
+    res = await confirm_service.revoke_ledger(session, ledger_id)
+    return ok({"ledger_id": res.fact_id, "status": res.status, "cascaded": res.cascaded})
 
 
 @router.delete(

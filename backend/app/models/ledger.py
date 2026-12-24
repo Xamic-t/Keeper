@@ -35,12 +35,17 @@ class Ledger(SQLModel, table=True):
         CheckConstraint("amount > 0", name="ck_ledger_amount_positive"),
         CheckConstraint("due_date IS NULL OR due_date >= occurred_at", name="ck_ledger_due_date"),
         CheckConstraint(
-            "status IN ('pending', 'confirmed', 'rejected')",
+            "status IN ('pending', 'confirmed', 'rejected', 'revoked')",
             name="ck_ledger_status",
         ),
         Index("ix_ledger_person_time", "person_id", "occurred_at"),
         Index("ix_ledger_user_time", "user_id", "occurred_at"),
         Index("ix_ledger_user_status", "user_id", "status"),
+        Index(
+            "ix_ledger_extraction_log_id",
+            "extraction_log_id",
+            postgresql_where=text("extraction_log_id IS NOT NULL"),
+        ),
         Index(
             "ix_ledger_due",
             "user_id",
@@ -71,6 +76,10 @@ class Ledger(SQLModel, table=True):
         max_length=20,
         nullable=False,
         sa_column_kwargs={"server_default": "confirmed"},
+    )
+    # v1.1.0（迁移 0033）：关联抽取批次，支持一键整批撤销
+    extraction_log_id: int | None = Field(
+        default=None, foreign_key="extraction_logs.id", ondelete="SET NULL"
     )
     confirmed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     created_at: datetime = Field(

@@ -58,11 +58,15 @@ class RawInputOut(BaseModel):
     # 文本投喂或语音转写结果，供前端回看（批次 5）
     raw_text: str | None = None
     error_msg: str | None = None
+    extraction_log_id: int | None = None
+    auto_applied_count: int = 0
+    applied_summary: dict[str, Any] | None = None
     created_at: datetime
     processed_at: datetime | None = None
 
 
-def _raw_input_out(row: Any) -> RawInputOut:
+def _raw_input_out(row: Any, ext_meta: dict[str, Any] | None = None) -> RawInputOut:
+    meta = ext_meta or {}
     return RawInputOut(
         id=row.id or 0,
         kind=row.kind,
@@ -73,6 +77,9 @@ def _raw_input_out(row: Any) -> RawInputOut:
         original_filename=row.original_filename,
         raw_text=row.raw_text,
         error_msg=row.error_msg,
+        extraction_log_id=meta.get("extraction_log_id"),
+        auto_applied_count=int(meta.get("auto_applied_count") or 0),
+        applied_summary=meta.get("applied_summary"),
         created_at=row.created_at,
         processed_at=row.processed_at,
     )
@@ -216,8 +223,14 @@ async def list_raw_inputs(
 ) -> dict[str, Any]:
     """投喂页用它显示每条材料的处理/降噪状态及今日统计摘要。"""
     rows = await ingest_service.list_raw_inputs(session, limit)
+    meta_map = await ingest_service.latest_extraction_meta_map(
+        session, [row.id for row in rows if row.id is not None]
+    )
     summary = await ingest_service.today_ingest_summary(session)
-    return ok([_raw_input_out(row) for row in rows], meta={"today_summary": summary})
+    return ok(
+        [_raw_input_out(row, meta_map.get(row.id or -1)) for row in rows],
+        meta={"today_summary": summary},
+    )
 
 
 @router.get(
@@ -231,7 +244,8 @@ async def get_raw_input(
 ) -> dict[str, Any]:
     """前端上传后轮询这个接口，看抽取成没成（语音含转写文本）。"""
     raw_input = await ingest_service.get_raw_input(session, raw_input_id)
-    return ok(_raw_input_out(raw_input))
+    meta_map = await ingest_service.latest_extraction_meta_map(session, [raw_input_id])
+    return ok(_raw_input_out(raw_input, meta_map.get(raw_input_id)))
 
 
 @router.get("/raw-inputs/{raw_input_id}/file", summary="取原图")

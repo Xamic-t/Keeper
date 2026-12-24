@@ -40,6 +40,7 @@ from app.models.todo import Todo
 from app.services import chat_intent, idempotency
 from app.services import event as event_service
 from app.services import extract as extract_service
+from app.services import general_knowledge as knowledge_service
 from app.services import ingest as ingest_service
 from app.services import ledger as ledger_service
 from app.services import product_import as product_import_service
@@ -52,7 +53,7 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 
 # 一条消息最多多少字
 MAX_MESSAGE_CHARS = 4000
@@ -563,19 +564,25 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
         person_id=person.id,
         content=content[:500],
         category=category,
-        confidence=0.6,
+        confidence=0.8,
         source_type="manual",
-        status="pending",
+        status="confirmed",
         layer=layer,
         captured_by="chat",
         captured_at=datetime.now(UTC) if layer == "attitude" else None,
+        last_confirmed_at=datetime.now(UTC),
     )
     session.add(fact)
     await session.flush()
+    from app.services import confirm as confirm_service
+
+    await confirm_service.derive_tags(session, fact, user_id)
+    person.summary_stale = True
+    session.add(person)
     return ActionResult(
         "add_fact",
         True,
-        f"记下了（待确认）：{person.nickname} · {content[:40]}",
+        f"已记下：{person.nickname} · {content[:40]}",
         ref_id=fact.id,
     )
 
@@ -1211,6 +1218,18 @@ async def run_turn(
     await session.commit()
 
     snapshot = await build_snapshot(session, focus_text=user_text)
+    if decision.intent == "general_chat" and decision.sub_intent == "general_knowledge":
+        kb_hits = knowledge_service.search_knowledge(user_text, limit=3).get("items") or []
+        if kb_hits:
+            snapshot["通用知识参考"] = [
+                {
+                    "title": item["title"],
+                    "summary": item["summary"],
+                    "key_points": item["key_points"],
+                    "avoid": item["avoid"],
+                }
+                for item in kb_hits
+            ]
     history = await _history(session)
     # _history 已经把刚落的这条捞进来，拼 messages 时别重复加
     history = [item for item in history if item.id != user_message.id]

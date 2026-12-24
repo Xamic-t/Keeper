@@ -224,7 +224,8 @@ async def test_audio_ingest_extract_retry_and_cleanup(
     assert row_done.file_path is None
     assert not Path(saved_path).exists()
     assert len(facts) == 1
-    assert facts[0].status == "pending"
+    assert facts[0].status == "confirmed"
+    assert facts[0].captured_by == "ai_auto"
     assert facts[0].source_type == "text"
     assert len(chunks) == 1
     assert "老人下周住院" in chunks[0].content

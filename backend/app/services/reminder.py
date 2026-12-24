@@ -29,13 +29,13 @@ from app.models.person import Person
 from app.models.person_tag import PersonTag
 from app.models.relationship import Relationship
 from app.models.todo import Todo
-from app.services import notify, profile
+from app.services import notify, perception, profile
 from app.services import preference_inference as pref_service
 from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 _BUSY_KEYWORDS = ("忙", "出差", "住院", "生病", "加班", "备考", "赶项目", "开会", "手术")
 _RECENT_SITUATION_DAYS = 60
@@ -207,6 +207,9 @@ def _render_prompt(
     tags: list[Tag],
     person_tags: list[PersonTag] | None = None,
     matched_products: list[dict[str, Any]] | None = None,
+    perception_tier: str | None = None,
+    perception_action: str | None = None,
+    high_turn_conflict: bool = False,
 ) -> str:
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_reminder.md"
     try:
@@ -219,6 +222,9 @@ def _render_prompt(
     )
     values = {
         "level": level,
+        "perception_tier": perception_tier or "",
+        "perception_action": perception_action or "",
+        "high_turn_conflict": "true" if high_turn_conflict else "false",
         "event_type": event.type,
         "event_title": event.title,
         "event_date": event.occurs_on.isoformat(),
@@ -273,15 +279,27 @@ def _degraded_payload(event: Event, days_left: int) -> dict[str, Any]:
 
 
 async def generate_content(
-    session: AsyncSession, event: Event, person_id: int, level: str, days_left: int
+    session: AsyncSession,
+    event: Event,
+    person_id: int,
+    level: str,
+    days_left: int,
+    *,
+    perception_tier: str | None = None,
+    perception_action: str | None = None,
+    high_turn_conflict: bool = False,
 ) -> dict[str, Any]:
-    """生成一条完整提醒：事实陈述 + 建议 + 依据 + 话术。"""
+    """生成一条完整提醒：事实陈述 + 建议 + 依据 + 话术（含黑名单词后置校验）。"""
     person, relationship, facts, ledger, tags = await _person_context(session, person_id)
     if person is None:
         return _degraded_payload(event, days_left)
     person_tags = await _load_person_tags(session, person_id)
     matched_products: list[dict[str, Any]] = []
-    if relationship is None or relationship.circle == "core":
+    if (
+        (relationship is None or relationship.circle == "core")
+        and perception_tier != "T1"
+        and perception_action != "T1_CARE"
+    ):
         active_recs = await pref_service.list_active_preferences(session, person_id)
         matched_products = [
             {
@@ -305,6 +323,9 @@ async def generate_content(
         tags=tags,
         person_tags=person_tags,
         matched_products=matched_products,
+        perception_tier=perception_tier,
+        perception_action=perception_action,
+        high_turn_conflict=high_turn_conflict,
     )
 
     try:
@@ -320,13 +341,46 @@ async def generate_content(
         logger.warning("reminder had no reasons event_id=%s", event.id)
         return _degraded_payload(event, days_left)
 
+    headline = str(data.get("headline") or event.title)
+    suggestion = str(data.get("suggestion") or "")
+    script = str(data.get("script") or "")
+
+    # v1.1.0 越界黑名单词后置校验：命中禁忌/推销腔/责备词/精确金额对比立即降级安全模板
+    taboos = list(relationship.taboo or []) if relationship and relationship.taboo else []
+    for fact in facts:
+        if fact.status == "confirmed" and fact.category == "taboo" and (fact.content or "").strip():
+            taboos.append(fact.content.strip())
+    is_safe, violations = perception.validate_output_text(
+        f"{headline} {suggestion} {script}",
+        taboos=taboos,
+        tier=perception_tier,
+        action=perception_action,
+        high_turn_conflict=high_turn_conflict,
+    )
+    if not is_safe:
+        logger.warning(
+            "reminder output blocked event_id=%s rules=%s",
+            event.id,
+            ",".join(violations),
+        )
+        return _degraded_payload(event, days_left)
+
     return {
-        "headline": str(data.get("headline") or event.title),
-        "suggestion": str(data.get("suggestion") or ""),
+        "headline": headline,
+        "suggestion": suggestion,
         "reasons": [str(item) for item in reasons][:5],
-        "script": str(data.get("script") or ""),
+        "script": script,
         "degraded": bool(data.get("degraded", False)),
     }
+
+
+def build_perception_push_plan(
+    items: list[perception.PerceptionDecision],
+    *,
+    t2_t3_digest_threshold: int = perception.DIGEST_T2T3_THRESHOLD,
+) -> dict[str, Any]:
+    """统一外推打包策略（§12 #3）：T1 逐条推送 + T2/T3 超 2 条合并 1 条晨报摘要。"""
+    return perception.build_push_batches(items, t2_t3_digest_threshold=t2_t3_digest_threshold)
 
 
 async def upsert_reminder(session: AsyncSession, draft: ReminderDraft) -> tuple[Reminder, bool]:

@@ -108,6 +108,7 @@ async def test_get_person_detail_counts(two_users: tuple[Account, Account]) -> N
                 category="structure",
                 confidence=0.9,
                 source_type="manual",
+                status="confirmed",
             )
         )
         await session.commit()

@@ -254,3 +254,9 @@ async def test_sync_messages_fingerprint_idempotency_scope_and_denoise(
             await session.execute(select(Relationship).where(Relationship.person_id == core_id))
         ).scalar_one()
         assert rel.last_interaction_at is not None
+        facts = (
+            await session.execute(select(Fact).where(Fact.person_id == core_id))
+        ).scalars().all()
+        assert len(facts) == 1
+        assert facts[0].status == "confirmed"
+        assert facts[0].captured_by == "ai_auto"

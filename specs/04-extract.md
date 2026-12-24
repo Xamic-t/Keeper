@@ -200,3 +200,21 @@
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+
+
+---
+
+## v1.1.0 增补 · 极简直写与 v8 抽取字段
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `build_prompt`（v8） | 渲染 `v8_extract.md`，支持 `persona_tags`/`scene_role`/`ends_at` | `extract_from_raw_input` |
+| `parse_result`（v8） | 校验并清洗 `persona_tags`、`scene_role`、`ends_at` | `extract_from_raw_input` |
+| `persist_candidates`（直写） | 默认 `auto_confirm=True` 直写 `confirmed` 并绑定 `extraction_log_id` | `extract_from_raw_input` |
+
+- **WHAT**：取消强制 `pending` 阻断，识图/文本/语音解析后默认直写 `confirmed` 并立即生效；同步记录 `extraction_log_id`、`auto_applied_count` 与 `applied_summary`。
+- **WHO**：`ingest` 后台抽取任务与前端轻量撤销提示条。
+- **INPUT**：`raw_input_id`、`user_id`、`auto_confirm=True`、`extraction_log_id`。
+- **OUTPUT**：`ExtractionResult`（含 `persona_tags`、`extraction_log_id`、`auto_applied_count`、`applied_summary`）。
+- **HAPPY**：抽取结果立即写入档案并派生标签、更新往来累计与触发综述刷新，返回批次 ID 供一键撤销。
+- **EDGE**：无 `evidence` 丢弃；非法 `scene_role` 置 `None`；非法 `ends_at` 置 `None`；企业档案禁止 `attitude`；无原文依据的 `persona_tags` 返回 `[]`。

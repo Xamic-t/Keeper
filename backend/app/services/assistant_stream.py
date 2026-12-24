@@ -40,7 +40,7 @@ from app.services import conversation as conversation_service
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 
@@ -73,6 +73,11 @@ _INTENT_HINTS: dict[str, str] = {
         "keeper_search(include_products=true) 给带依据的建议。"
     ),
     "query": "本轮属于【查人/查记录/查产品】，优先调只读工具回源核查，不要误建写动作。",
+    "general_chat": (
+        "本轮属于【通用闲聊/礼仪/茶酒/人情世故咨询】，**绝不要强求先绑定联系人**。"
+        "如涉及送礼礼仪、茶酒知识、节令讲究、沟通分寸或避雷常识，可直接调 keeper_general_knowledge "
+        "自然流畅回答，不要误建任何写动作。"
+    ),
     "write_action": "本轮可能包含【写动作】，仅执行用户明确指定的白名单动作，信息不全先反问。",
     "ack": "本轮是用户的简短确认/应答，**不要执行任何写动作**，只需简短礼貌回应即可。",
 }

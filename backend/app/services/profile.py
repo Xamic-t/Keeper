@@ -377,9 +377,11 @@ async def rebuild_tags(session: AsyncSession, *, person_id: int, user_id: int) -
 async def facts_of(
     session: AsyncSession, person_id: int, *, include_pending: bool = False
 ) -> list[Fact]:
-    """某人已确认的事实，按权重排序。档案页与确认队列都用它。"""
+    """某人有效事实，按权重排序（默认过滤 revoked / rejected）。"""
     stmt = select(Fact).where(Fact.person_id == person_id)
-    if not include_pending:
+    if include_pending:
+        stmt = stmt.where(Fact.status.in_(("confirmed", "pending")))
+    else:
         stmt = stmt.where(Fact.status == "confirmed")
     stmt = stmt.order_by(Fact.weight.desc(), Fact.created_at.desc())
     return list((await session.execute(stmt)).scalars().all())

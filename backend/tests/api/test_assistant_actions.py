@@ -105,7 +105,7 @@ async def test_unknown_person_does_not_create(
 
 
 async def test_fact_goes_to_pending(client: httpx.AsyncClient, assistant_as: Account) -> None:
-    """ "记事实"只能进待确认队列——AI 不许直接写档案（§19.7.10）。"""
+    """v1.1.0 模块 1："记事实"直写 confirmed 立即生效，保留 captured_by='chat' 可撤销。"""
     await _person(assistant_as, "小雨")
 
     response = await client.post(
@@ -124,7 +124,9 @@ async def test_fact_goes_to_pending(client: httpx.AsyncClient, assistant_as: Acc
     async with rls_session(assistant_as.id) as session:
         facts = list((await session.execute(select(Fact))).scalars().all())
     assert len(facts) == 1
-    assert facts[0].status == "pending"
+    assert facts[0].status == "confirmed"
+    assert facts[0].captured_by == "chat"
+    assert facts[0].last_confirmed_at is not None
 
 
 async def test_add_fact_rejects_unknown_category(

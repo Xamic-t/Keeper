@@ -486,3 +486,213 @@ async def test_effective_weight_single_decay_matches_profile_after_refresh_weigh
         assert f_half.weight == pytest.approx(expected_half)
         assert pref_service._effective_weight(f_half, now) == pytest.approx(expected_half)
         assert pref_service._effective_weight(f_stale, now) == pytest.approx(expected_stale)
+
+
+# ── v1.1.0 模块 3 纯单测（零数据库依赖）：人群加权 / 四道硬拦截 / 负反馈 / 双依据 ──
+
+
+def _make_fake_product(
+    pid: int,
+    name: str,
+    *,
+    category: str = "茶",
+    status: str = "active",
+    price_min: float = 100.0,
+    price_max: float = 200.0,
+    selling_points: str = "",
+    scene_tags: list[str] | None = None,
+    target_audience: str = "",
+    avoid_taboos: list[str] | None = None,
+):
+    from decimal import Decimal
+
+    from app.models.product import Product
+
+    return Product(
+        id=pid,
+        user_id=1,
+        name=name,
+        category=category,
+        status=status,
+        price_min=Decimal(str(price_min)),
+        price_max=Decimal(str(price_max)),
+        selling_points=selling_points,
+        scene_tags=scene_tags or [],
+        target_audience=target_audience,
+        avoid_taboos=avoid_taboos or [],
+    )
+
+
+def _make_fake_fact(
+    fid: int, content: str, *, category: str = "preference", status: str = "confirmed"
+):
+    return Fact(
+        id=fid,
+        user_id=1,
+        person_id=1,
+        content=content,
+        category=category,
+        confidence=0.9,
+        source_type="manual",
+        status=status,
+        weight=1.0,
+    )
+
+
+def test_v110_persona_prior_and_dual_evidences_split() -> None:
+    """人群标签先验加权 + 双依据清晰拆分（personal_fact_evidences vs persona_tag_evidences）。"""
+    p_tea = _make_fake_product(
+        1,
+        "老白茶雅致礼盒",
+        category="茶礼",
+        selling_points="温润回甘，体面待客，无香精",
+        scene_tags=["居家仪式感", "送礼"],
+    )
+    p_unrelated = _make_fake_product(
+        2,
+        "金属扳手套装",
+        category="五金工具",
+        selling_points="家用维修铬钒钢",
+    )
+    facts = [
+        _make_fake_fact(10, "平时喜欢喝老白茶", status="confirmed"),
+        _make_fake_fact(11, "喜欢金属扳手", status="revoked"),  # 已撤销，绝不能参与依据
+    ]
+    ranked, _stats = pref_service.score_and_rank_product_candidates(
+        [(p_tea, 0.8), (p_unrelated, 0.9)],
+        facts=facts,
+        persona_tags=["公司老板娘"],
+        today=datetime(2026, 5, 1, tzinfo=UTC).date(),
+    )
+    assert len(ranked) == 1
+    hit = ranked[0]
+    assert hit["id"] == 1
+    assert hit["personal_fact_evidences"]
+    assert hit["personal_fact_evidences"][0]["fact_id"] == 10
+    assert hit["persona_tag_evidences"]
+    assert hit["persona_tag_evidences"][0]["tag"] == "公司老板娘"
+    # 确保 revoked 事实绝不穿透
+    assert all(ev["fact_id"] != 11 for ev in hit["personal_fact_evidences"])
+    assert "score_breakdown" in hit
+
+
+def test_v110_four_hard_gates_zero_taboo_penetration() -> None:
+    """四道硬拦截铁律：即使人群先验/向量/Rerank 分全满，禁忌/超预算/下架/防重也 0 穿透。"""
+    from decimal import Decimal
+
+    p_taboo = _make_fake_product(
+        1,
+        "坚果手工牛轧糖礼盒",
+        category="礼盒",
+        selling_points="含坚果、香甜软糯",
+        avoid_taboos=["坚果过敏"],
+    )
+    p_cat_oil = _make_fake_product(
+        2,
+        "高端香薰精油礼盒",
+        category="香氛",
+        selling_points="含精油，居家仪式感",
+    )
+    p_budget = _make_fake_product(
+        3,
+        "奢华老白茶礼盒",
+        category="茶",
+        price_min=500.0,
+        price_max=600.0,
+        selling_points="适合企业老板待客",
+    )
+    p_archived = _make_fake_product(
+        4,
+        "已下架明前龙井",
+        category="茶",
+        status="archived",
+        selling_points="白茶绿茶礼盒",
+    )
+    p_recent = _make_fake_product(
+        5,
+        "桂花乌龙茶礼盒",
+        category="茶",
+        selling_points="清香雅致茶礼",
+    )
+    p_dismissed = _make_fake_product(
+        6,
+        "陈皮白茶礼盒",
+        category="茶",
+        selling_points="养生润燥茶礼",
+    )
+    p_safe = _make_fake_product(
+        7,
+        "0蔗糖无坚果老白茶礼盒",
+        category="茶",
+        price_min=180.0,
+        price_max=220.0,
+        selling_points="无坚果、0蔗糖、温和白茶",
+    )
+
+    facts = [
+        _make_fake_fact(20, "家里养了两只蓝猫", category="structure", status="confirmed"),
+        _make_fake_fact(21, "喜欢白茶", category="preference", status="confirmed"),
+    ]
+    ranked, stats = pref_service.score_and_rank_product_candidates(
+        [
+            (p_taboo, 0.99),
+            (p_cat_oil, 0.98),
+            (p_budget, 0.97),
+            (p_archived, 0.96),
+            (p_recent, 0.95),
+            (p_dismissed, 0.94),
+            (p_safe, 0.72),
+        ],
+        facts=facts,
+        persona_tags=["公司老板娘", "企业老板"],
+        taboos=["坚果过敏"],
+        budget_max=Decimal("200"),
+        recent_ledger_notes=["去年中秋送过桂花乌龙茶礼盒"],
+        dismissed_labels=["陈皮白茶礼盒"],
+        rerank_scores={1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0, 5: 1.0, 6: 1.0, 7: 0.7},
+        today=datetime(2026, 5, 1, tzinfo=UTC).date(),
+    )
+    assert [it["id"] for it in ranked] == [7]
+    assert stats["blocked_taboo"] == 2
+    assert stats["blocked_budget"] == 1
+    assert stats["blocked_status"] == 1
+    assert stats["blocked_recent"] == 1
+    assert stats["blocked_dismissed"] == 1
+
+
+def test_v110_fusion_config_toggles_and_negative_feedback() -> None:
+    """支持切换权重/开关（供 Phase 2 横评），且簇级负反馈递进降权。"""
+    p_tea = _make_fake_product(1, "老白茶礼盒", category="茶", selling_points="清香白茶")
+    facts = [_make_fake_fact(30, "喜欢喝老白茶")]
+
+    # 关闭 rerank / embedding / persona_tags 后权重动态归一化
+    cfg_fact_only = pref_service.PreferenceFusionConfig(
+        w_personal_fact=1.0,
+        use_embedding=False,
+        use_rerank=False,
+        use_persona_tags=False,
+    )
+    ranked_base, _ = pref_service.score_and_rank_product_candidates(
+        [(p_tea, 0.9)],
+        facts=facts,
+        persona_tags=["企业老板"],
+        config=cfg_fact_only,
+        today=datetime(2026, 7, 15, tzinfo=UTC).date(),
+    )
+    assert len(ranked_base) == 1
+    assert ranked_base[0]["persona_tag_evidences"] == []
+    assert ranked_base[0]["score_breakdown"]["rerank"] is None
+    assert ranked_base[0]["score_breakdown"]["weights_used"] == {"personal_fact": 1.0}
+
+    # 簇级负反馈：忽略 2 次茶类 → 评分明显低于无忽略
+    ranked_penalized, _ = pref_service.score_and_rank_product_candidates(
+        [(p_tea, 0.9)],
+        facts=facts,
+        persona_tags=["企业老板"],
+        dismissed_labels=["岩茶礼盒", "普洱礼盒"],
+        config=cfg_fact_only,
+        today=datetime(2026, 7, 15, tzinfo=UTC).date(),
+    )
+    assert ranked_penalized[0]["score_breakdown"]["negative_feedback_penalty"] == 0.08
+    assert ranked_penalized[0]["score"] < ranked_base[0]["score"]
+

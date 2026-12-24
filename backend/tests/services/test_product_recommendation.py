@@ -307,8 +307,10 @@ async def test_reminder_v3_injects_products_for_core_and_not_pool(
     prompts_dir = Path(__file__).resolve().parents[2] / "prompts"
     assert (prompts_dir / "v1_infer_preference.md").exists()
     assert (prompts_dir / "v2_reminder.md").exists()
+    assert (prompts_dir / "v3_reminder.md").exists()
+    assert (prompts_dir / "v4_reminder.md").exists()
     assert pref_service.PROMPT_VERSION == "v2"
-    assert reminder_service.PROMPT_VERSION == "v3"
+    assert reminder_service.PROMPT_VERSION == "v4"
 
     monkeypatch.setattr(settings, "embedding_api_key", SecretStr(""))
     async with rls_session(single_user.id) as session:

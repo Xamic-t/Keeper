@@ -130,7 +130,7 @@ async def test_daily_todos_follow_active_templates(single_user: Account) -> None
     today = local_today()
     async with rls_session(single_user.id) as session:
         items = await template_service.list_templates(session, single_user.id)
-        disabled = [item for item in items if item.title == "回复私信"][0]
+        disabled = [item for item in items if item.title == "回复未读消息"][0]
         await template_service.deactivate_template(session, disabled.id or 0)
 
     async with rls_session(single_user.id) as session:

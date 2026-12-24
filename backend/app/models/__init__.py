@@ -14,6 +14,7 @@ from app.models.job import BackgroundJob
 from app.models.ledger import Ledger
 from app.models.log import ExtractionLog
 from app.models.notification import NotificationChannel
+from app.models.perception import PerceptionState
 from app.models.person import Person
 from app.models.person_tag import PersonTag
 from app.models.preference import CatalogChunk, InferredPreference
@@ -45,6 +46,7 @@ __all__ = [
     "InviteCode",
     "Ledger",
     "NotificationChannel",
+    "PerceptionState",
     "Person",
     "PersonTag",
     "Product",

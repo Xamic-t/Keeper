@@ -1,7 +1,7 @@
 """事实 / 标签的业务规则。API 层只调这里，不直接碰数据库。"""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +11,7 @@ from app.models.fact import Fact, Tag
 from app.models.input import RawInput
 from app.models.person import Person
 from app.models.vector import VectorChunk
+from app.services import confirm as confirm_service
 from app.services import preference_inference as pref_service
 from app.services import profile as profile_service
 from app.services import rag
@@ -69,24 +70,54 @@ async def update_fact(
     session: AsyncSession,
     fact_id: int,
     *,
-    content: str | None,
-    category: str | None,
-    weight: float | None,
+    content: str | None = None,
+    category: str | None = None,
+    weight: float | None = None,
+    layer: str | None = None,
+    scene_role: str | None = None,
+    ends_at: date | None = None,
+    ends_at_set: bool = False,
 ) -> Fact:
-    """改事实内容/类别/权重。已确认的事实不能改类别（要改先驳回）。"""
+    """改事实内容/类别/权重/分层/感知子角色/结束日，并向 extraction_logs.user_edits 记纠偏。"""
     fact = await session.get(Fact, fact_id)
     if fact is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
+    if fact.status == "revoked":
+        raise AppError(ErrorCode.INVALID_STATE, "已撤销的事实不能编辑", status_code=400)
     if category is not None and fact.status == "confirmed":
-        raise AppError(ErrorCode.INVALID_STATE, "已确认的事实不能改类别，请先驳回", status_code=400)
+        raise AppError(ErrorCode.INVALID_STATE, "已确认的事实不能改类别，请先撤销", status_code=400)
 
+    before = {
+        "status": fact.status,
+        "category": fact.category,
+        "layer": fact.layer,
+        "scene_role": fact.scene_role,
+        "ends_at": fact.ends_at,
+        "weight": fact.weight,
+    }
+    changed_fields: list[str] = []
     content_changed = content is not None and content != fact.content
     if content is not None:
+        if content != fact.content:
+            changed_fields.append("content")
         fact.content = content
     if category is not None:
+        if category != fact.category:
+            changed_fields.append("category")
         fact.category = category
     if weight is not None:
+        if weight != fact.weight:
+            changed_fields.append("weight")
         fact.weight = weight
+    if layer is not None and layer != fact.layer:
+        changed_fields.append("layer")
+        fact.layer = layer
+    if scene_role is not None and scene_role != fact.scene_role:
+        changed_fields.append("scene_role")
+        fact.scene_role = scene_role
+    if ends_at_set and ends_at != fact.ends_at:
+        changed_fields.append("ends_at")
+        fact.ends_at = ends_at
     session.add(fact)
 
     if content_changed:
@@ -100,6 +131,31 @@ async def update_fact(
             await profile_service.rebuild_tags(
                 session, person_id=fact.person_id, user_id=fact.user_id
             )
+
+    if changed_fields and (
+        fact.extraction_log_id is not None
+        or (fact.source_type in ("screenshot", "text") and fact.source_id is not None)
+    ):
+        raw_id = fact.source_id if fact.source_type in ("screenshot", "text") else None
+        await confirm_service.record_entity_edit_feedback(
+            session,
+            extraction_log_id=fact.extraction_log_id,
+            raw_input_id=raw_id,
+            action="edit",
+            entity_type="fact",
+            entity_id=fact_id,
+            before=before,
+            after={
+                "status": fact.status,
+                "category": fact.category,
+                "layer": fact.layer,
+                "scene_role": fact.scene_role,
+                "ends_at": fact.ends_at,
+                "weight": fact.weight,
+                "changed_fields": changed_fields,
+            },
+            category=fact.category,
+        )
 
     await session.commit()
 

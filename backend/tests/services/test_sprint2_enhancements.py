@@ -230,6 +230,7 @@ async def test_persist_conflicts_company_guard_and_event_ledger_dedup(
             person_id=pid,
             result=draft,
             source_type="text",
+            auto_confirm=False,
         )
         await session.commit()
 

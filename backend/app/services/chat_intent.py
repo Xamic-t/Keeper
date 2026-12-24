@@ -84,6 +84,17 @@ _WRITE_ACTION_RE = re.compile(
 _QUERY_PRODUCT_RE = re.compile(
     r"(?:产品|商品|新品|在售|限定|库存|价目|哪款|茶歇|礼盒|欧包|甜点|咖啡|茶叶)"
 )
+_GENERAL_KNOWLEDGE_RE = re.compile(
+    r"(?:白茶|乌龙|单丛|铁观音|岩茶|普洱|绿茶|红茶|龙井|金骏眉|泡茶|冲泡|茶叶保存|醒茶|"
+    r"白酒|酱香|浓香|清香|红酒|葡萄酒|醒酒|配餐|礼仪|讲究|风俗|禁忌|避雷|"
+    r"怎么送礼|送礼注意|送长辈|送领导|送老板|乔迁送|探病|满月酒|端午安康|"
+    r"委婉催.*款|怎么催.*款|催尾款|怎么道歉|人情世故|话术怎么说|怎么破冰|养猫能不能)"
+)
+_CASUAL_GREETING_RE = re.compile(
+    r"^(?:你好|您好|嗨|哈喽|早上好|中午好|下午好|晚上好|晚安|在吗|在不在|"
+    r"辛苦了|早安|hi|hello|hey|忙完啦|下播了|今天好累|心情不错)[呀啊哦啦呢吧！!。.~～\s]*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +238,22 @@ def classify_chat_intent(
             intent="ingest_chat_material",
             sub_intent="chat_text",
             reason="识别为聊天记录归档投喂",
+        )
+
+    if _CASUAL_GREETING_RE.match(cleaned):
+        return ChatIntentDecision(
+            intent="general_chat",
+            sub_intent="casual",
+            reason="识别为日常闲聊/问候，无需绑定联系人",
+        )
+
+    if _GENERAL_KNOWLEDGE_RE.search(cleaned) and not re.search(
+        r"(?:店里|推荐|推什么|推品)", cleaned
+    ):
+        return ChatIntentDecision(
+            intent="general_chat",
+            sub_intent="general_knowledge",
+            reason="识别为通用礼仪/茶酒/人情世故常识咨询，优先参考通用知识库",
         )
 
     if _RECOMMEND_RE.search(cleaned):

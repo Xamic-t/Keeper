@@ -181,3 +181,24 @@ GET /api/confirmations
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+
+
+---
+
+## v1.1.0 增补 · 轻量撤销、批次明细与纠偏回写
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `sanitize_edit_snapshot` | 脱敏纠偏快照（剔除原文/证据/人名） | `append_user_edit_event` |
+| `append_user_edit_event` | 向 `extraction_logs.user_edits` 追加 revoke/edit 审计 | `revoke_*` / `record_entity_edit_feedback` |
+| `record_entity_edit_feedback` | 按 `extraction_log_id` 或 `raw_input_id` 回写纠偏 | `facts.update_fact` / `event.update_event` / `ledger.update_ledger` / `revoke_*` |
+| `revoke_fact` / `revoke_event` / `revoke_ledger` | 单条软撤销为 `revoked` 并级联刷新 | `POST /api/{facts,events,ledger}/{id}/revoke` |
+| `get_extraction_detail` | 查询单次抽取批次明细 | `GET /api/extractions/{log_id}` |
+| `revoke_extraction_batch` | 整批软撤销并回滚新增 `persona_tags` | `POST /api/extractions/{log_id}/revoke` |
+
+- **WHAT**：为直写 `confirmed` 提供秒级单条/整批软撤销与行内纠偏，并自动回写脱敏 `extraction_logs.user_edits` 供数据中台统计准确率。
+- **WHO**：投喂回执条、档案页行内操作、数据中台统计。
+- **INPUT**：`fact_id` / `event_id` / `ledger_id` / `log_id` 与 `user_id`。
+- **OUTPUT**：撤销结果与计数摘要；批次明细含 `facts`/`events`/`ledgers`/`added_persona_tags`。
+- **HAPPY**：撤销后置 `status='revoked'`、清理向量切片、重算标签/累计/结款事件、写 `user_edits`。
+- **EDGE**：重复撤销幂等返回 `already_revoked=True`；`rejected` 条目不可撤销报 400；越权/不存在返回 404；旧 `/confirm` 路由保持兼容不 500。

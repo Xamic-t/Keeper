@@ -1233,11 +1233,20 @@ async def recommend_products_for_person(
     *,
     query: str | None = None,
     limit: int = 3,
+    persona_tags: Sequence[str] | None = None,
+    fusion_config: Any | None = None,
 ) -> dict[str, Any]:
-    """统一 RAG 单客实时推品：复用 M4 四道硬闸门，必带真实事实依据，绝不写 facts/vector_chunks。"""
-    if await session.get(Person, person_id) is None:
+    """统一 RAG 单客实时推品：Facts + persona_tags + Embedding + Rerank 融合，严滤 revoked。"""
+    from app.services import preference_inference as pref_service
+
+    cfg = fusion_config or pref_service.PreferenceFusionConfig()
+    person = await session.get(Person, person_id)
+    if person is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
+    resolved_persona_tags = list(
+        persona_tags if persona_tags is not None else (getattr(person, "persona_tags", None) or [])
+    )
     limit = min(max(limit, 1), 5)
     active_count = await product_service.count_active_products(session)
     if not settings.rag_enabled or active_count == 0:
@@ -1257,13 +1266,16 @@ async def recommend_products_for_person(
     ctx = await product_guard.load_person_guard_context(session, person_id)
     now = datetime.now(UTC)
 
-    # 只允许使用已确认且非禁忌的事实作为正向依据（禁忌仅用于硬碰撞拦截）
+    # 只允许使用已生效且未撤销（status == 'confirmed'，明确排除 revoked）且非禁忌的事实作为正向依据
     positive_facts = [
         f
         for f in ctx.all_confirmed_facts
-        if f.category != "taboo" and (f.content or "").strip() and f.id is not None
+        if getattr(f, "status", None) == "confirmed"
+        and f.category != "taboo"
+        and (f.content or "").strip()
+        and f.id is not None
     ]
-    if not positive_facts:
+    if not positive_facts and not (cfg.use_persona_tags and resolved_persona_tags):
         return {
             "person_id": person_id,
             "active_product_count": active_count,
@@ -1279,24 +1291,26 @@ async def recommend_products_for_person(
 
     # 批量读取这些事实已有的向量切片（免重复调 Embedding）
     fact_ids = [int(f.id) for f in positive_facts if f.id is not None]
-    vec_rows = (
-        await session.execute(
-            select(VectorChunk.source_id, VectorChunk.embedding).where(
-                VectorChunk.source_type == "fact",
-                VectorChunk.source_id.in_(fact_ids),
-                VectorChunk.embedding.is_not(None),
-            )
-        )
-    ).all()
     vec_by_fact: dict[int, list[float]] = {}
-    for sid, vec in vec_rows:
-        if sid is not None and vec and int(sid) not in vec_by_fact:
-            vec_by_fact[int(sid)] = [float(v) for v in vec]
+    if cfg.use_embedding and fact_ids:
+        vec_rows = (
+            await session.execute(
+                select(VectorChunk.source_id, VectorChunk.embedding).where(
+                    VectorChunk.source_type == "fact",
+                    VectorChunk.source_id.in_(fact_ids),
+                    VectorChunk.embedding.is_not(None),
+                )
+            )
+        ).all()
+        for sid, vec in vec_rows:
+            if sid is not None and vec and int(sid) not in vec_by_fact:
+                vec_by_fact[int(sid)] = [float(v) for v in vec]
 
     weighted_facts: list[tuple[Fact, list[float] | None, float]] = []
     for fact in positive_facts:
         eff = _fact_effective_weight(fact, now)
         weighted_facts.append((fact, vec_by_fact.get(int(fact.id or 0)), eff))
+
     def _cat_rank(category: str) -> int:
         if category == "preference":
             return 0
@@ -1308,23 +1322,28 @@ async def recommend_products_for_person(
 
     cleaned_query = (query or "").strip()
     top_profile_texts = [item[0].content.strip() for item in weighted_facts[:6]]
+    persona_hint = " ".join(resolved_persona_tags) if cfg.use_persona_tags else ""
     combined_query = " ".join(
-        part for part in [cleaned_query, *top_profile_texts] if part
+        part for part in [cleaned_query, persona_hint, *top_profile_texts] if part
     ).strip()
 
-    # 构造查询向量：有场景词优先融合场景向量 + 客户偏好均值向量
+    # 构造查询向量（受 fusion_config.use_embedding 控制，供 Phase 2 多组件横评切换）
     query_vec: list[float] | None = None
-    if embedding.available() and combined_query:
+    if cfg.use_embedding and embedding.available() and combined_query:
         embed_inputs = [cleaned_query] if cleaned_query else [combined_query]
         vecs = await embedding.embed(embed_inputs)
         if vecs:
             query_vec = vecs[0]
 
-    pref_vecs = [
-        (vec, max(w, 0.1))
-        for f, vec, w in weighted_facts
-        if vec is not None and f.category in ("preference", "situation")
-    ]
+    pref_vecs = (
+        [
+            (vec, max(w, 0.1))
+            for f, vec, w in weighted_facts
+            if vec is not None and f.category in ("preference", "situation")
+        ]
+        if cfg.use_embedding
+        else []
+    )
     if pref_vecs:
         dim = len(pref_vecs[0][0])
         acc = [0.0] * dim
@@ -1344,7 +1363,7 @@ async def recommend_products_for_person(
                 if fnorm > 0:
                     query_vec = [v / fnorm for v in fused]
 
-    profile_text = " ".join(top_profile_texts).strip()
+    profile_text = " ".join(part for part in [persona_hint, *top_profile_texts] if part).strip()
     scored_products = await _score_live_products(
         session,
         query=cleaned_query,
@@ -1361,24 +1380,90 @@ async def recommend_products_for_person(
         budget_max=ctx.budget_max,
         recent_ledger_notes=ctx.recent_ledger_notes,
         dismissed_labels=ctx.dismissed_labels,
-        limit=max(limit * 2, 6),
+        limit=max(limit * 3, 12),
     )
     passed = await product_guard.filter_semantic_dismissed(
         passed, ctx.dismissed_labels, label_key="name"
     )
 
+    # 可选 Cross-Encoder Rerank 二阶段打分（受 fusion_config.use_rerank 控制）
+    rerank_scores: dict[int, float] = {}
+    if cfg.use_rerank and rerank.available() and len(passed) > 1 and combined_query:
+        docs = [
+            f"{it.get('name', '')} {it.get('category', '')} {it.get('selling_points', '')}"
+            for it in passed
+        ]
+        rr_list = await rerank.rerank_documents(combined_query[:400], docs, top_n=len(docs))
+        if rr_list and len(rr_list) == len(passed):
+            for it, rr_val in zip(passed, rr_list, strict=True):
+                rerank_scores[int(it["id"])] = float(rr_val)
+
+    _season_name, active_kws, _boost = pref_service.active_seasonal_context()
     items: list[dict[str, Any]] = []
-    for cand in passed[:limit]:
+    for cand in passed:
         pid = int(cand["id"])
         model = prod_model_map.get(pid)
         if model is None:
             continue
-        ev_facts = _match_evidence_facts(model, weighted_facts, limit=3)
+        ev_facts = _match_evidence_facts(model, weighted_facts, limit=3) if weighted_facts else []
         ev_ids = [int(f.id) for f in ev_facts if f.id is not None]
-        if not ev_ids:
-            continue
         ev_snippets = [f.content.strip()[:80] for f in ev_facts if (f.content or "").strip()]
-        confidence = round(min(max(float(cand.get("score") or 0.0), 0.35), 0.99), 4)
+        personal_fact_evidences = [
+            {
+                "fact_id": int(f.id),
+                "category": f.category,
+                "content": f.content.strip()[:80],
+            }
+            for f in ev_facts
+            if f.id is not None and (f.content or "").strip()
+        ]
+        scene_tags_str = " ".join(str(t) for t in (cand.get("scene_tags") or []))
+        prod_blob = (
+            f"{cand.get('name', '')} {cand.get('selling_points', '')} "
+            f"{scene_tags_str} {cand.get('target_audience', '')}"
+        )
+        if cfg.use_persona_tags and resolved_persona_tags:
+            persona_prior_score, persona_tag_evidences = pref_service.compute_persona_prior_score(
+                resolved_persona_tags, prod_blob, category=str(cand.get("category") or "")
+            )
+        else:
+            persona_prior_score, persona_tag_evidences = 0.0, []
+
+        # 无个人事实依据且无人群标签先验依据 → 绝不编造推荐理由
+        if not personal_fact_evidences and not persona_tag_evidences:
+            continue
+
+        fact_score = (
+            min(1.0, max(_product_text_overlap_score(model, f.content) for f in ev_facts))
+            if ev_facts
+            else 0.0
+        )
+        semantic_score = float(cand.get("score") or 0.0) if cfg.use_embedding else 0.0
+        rr_score = rerank_scores.get(pid) if rerank_scores else None
+        is_seasonal_hit = bool(active_kws) and (
+            bool(cand.get("is_seasonal")) or any(kw in prod_blob for kw in active_kws)
+        )
+        neg_penalty = pref_service._compute_negative_feedback_penalty(
+            prod_blob,
+            ctx.dismissed_labels,
+            step1=cfg.negative_feedback_step1,
+            step2=cfg.negative_feedback_step2,
+        )
+        fused_res = pref_service.fuse_preference_scores(
+            personal_fact_score=fact_score,
+            persona_prior_score=persona_prior_score,
+            semantic_score=semantic_score,
+            rerank_score=rr_score,
+            seasonal_bonus=cfg.seasonal_boost if is_seasonal_hit else 0.0,
+            negative_feedback_penalty=neg_penalty,
+            personal_fact_evidences=personal_fact_evidences,
+            persona_tag_evidences=persona_tag_evidences,
+            config=cfg,
+        )
+        reason_parts = [_build_realtime_reason(cand, ev_facts, cleaned_query or None)]
+        if persona_tag_evidences:
+            reason_parts.append(persona_tag_evidences[0]["reason"])
+
         items.append(
             {
                 "id": pid,
@@ -1388,18 +1473,22 @@ async def recommend_products_for_person(
                 "category": cand["category"],
                 "price_label": cand.get("price_label"),
                 "is_seasonal": bool(cand.get("is_seasonal")),
-                "reason": _build_realtime_reason(cand, ev_facts, cleaned_query or None),
+                "reason": "；".join(p for p in reason_parts if p),
                 "evidence_fact_ids": ev_ids,
                 "evidence_snippets": ev_snippets,
-                "confidence": confidence,
+                "personal_fact_evidences": fused_res["personal_fact_evidences"],
+                "persona_tag_evidences": fused_res["persona_tag_evidences"],
+                "score_breakdown": fused_res["score_breakdown"],
+                "confidence": fused_res["final_score"],
                 "source": "realtime_rag",
             }
         )
 
+    items.sort(key=lambda x: (-float(x["confidence"]), int(x["product_id"])))
     return {
         "person_id": person_id,
         "active_product_count": active_count,
-        "items": items,
+        "items": items[:limit],
         "guard_stats": guard_stats,
     }
 

@@ -53,6 +53,10 @@
 | `preference_inference.list_active_preferences` | 列出某人当前活跃（`status='active'`）软建议，自动过滤已下架或无在售产品的 `product` 项 | `GET /api/persons/{person_id}/inferred-preferences`、`reminder.py`、`api/assistant.py` |
 | `preference_inference.dismiss_preference` | 将一条软建议标为已忽略并记 `dismissed_at` | `POST /api/inferred-preferences/{pref_id}/dismiss` |
 | `preference_inference.schedule_preference_refresh` | 确认新偏好事实后按阈值增量异步触发推断 | `confirm.confirm_fact`、`confirm.reassign_fact`、`facts.create_manual_fact` |
+| `preference_inference.PreferenceFusionConfig` | 可配置融合权重与 Embedding/Rerank/人群标签开关（供 Phase 2 多组件横评） | `fuse_preference_scores`、`score_and_rank_product_candidates`、`rag.recommend_products_for_person` |
+| `preference_inference.compute_persona_prior_score` | 基于 `person.persona_tags` 计算结构化人群身份先验分与真实 `persona_tag_evidences` | `score_and_rank_product_candidates`、`rag.recommend_products_for_person` |
+| `preference_inference.fuse_preference_scores` | 个人有效非撤销 Facts + 人群先验 + Embedding + Rerank + 节令/负反馈可配置融合打分与双依据拆分 | `score_and_rank_product_candidates`、`rag.recommend_products_for_person` |
+| `preference_inference.score_and_rank_product_candidates` | 离线/在线共用的四道硬拦截 + 融合打分 + 双依据输出管道（禁忌 0 穿透） | `refresh_inferred_preferences`、Phase 2 横评与单测 |
 
 ---
 
@@ -299,3 +303,21 @@
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-11 | v1.0 | 首版：覆盖 Phase A 分层 RAG 索引/检索与 Phase B 分簇质心偏好推断引擎 |
+| 2026-12-24 | v1.1 | v1.1.0 模块 3：新增 `PreferenceFusionConfig`、`compute_persona_prior_score`、`fuse_preference_scores`、`score_and_rank_product_candidates`；严格过滤 `revoked` 事实并拆分输出 `personal_fact_evidences` 与 `persona_tag_evidences` |
+
+
+---
+
+## v1.1.0 增补 · 通用知识库 Tool（与私域档案物理隔离）
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `general_knowledge.search_knowledge` | 离线确定性检索送礼礼仪/茶酒/节令/沟通/避雷知识 | `GET /api/assistant/knowledge` / `conversation.run_turn` |
+| `general_knowledge.list_categories` | 列出通用知识分类 | 未来管理/提示展示 |
+
+- **WHAT**：提供零外部依赖、零隐私的通用知识库工具 `keeper_general_knowledge`，支撑闲聊与礼仪/茶酒/人情世故咨询。
+- **WHO**：Harness 侧车（`v3_harness_task.md`）与降级对话（`v4_assistant.md`）。
+- **INPUT**：`q: str`、`category: str | None`、`limit: int`。
+- **OUTPUT**：`{query, category, total, items: [{code, category, title, summary, key_points, avoid, tags, score}]}`。
+- **HAPPY**：纯常识/闲聊无需绑定联系人，自然流畅回答；`keeper_general_knowledge` 与私域档案工具边界清晰。
+- **EDGE**：空查询返回分类前 N 条；无匹配返回空 `items` 不报错。

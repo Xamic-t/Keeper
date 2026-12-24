@@ -54,6 +54,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "inferred_preferences",
         "ledger",
         "notification_channels",
+        "perception_states",
         "person_tags",
         "persons",
         "products",
@@ -168,9 +169,10 @@ def test_business_table_count_matches_architecture() -> None:
     2026-11-03 增 `chat_messages`；2026-11-04 增 `vector_chunks`（RAG 切片）；
     2026-11-05 增 `agent_runs`（运行审计，迁移 0009）；
     2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）、
-    `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）。
+    `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）；
+    2026-12-24 增 `perception_states`（v1.1.0，迁移 0033）。
     """
-    assert len(_business_tables()) == 27
+    assert len(_business_tables()) == 28
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 

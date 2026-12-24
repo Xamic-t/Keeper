@@ -4,11 +4,12 @@
 tags 是派生表，可从 facts 重算，允许丢失。
 """
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     Index,
@@ -29,7 +30,18 @@ class Fact(SQLModel, table=True):
             "category IN ('permanent', 'taboo', 'structure', 'preference', 'situation', 'mood')",
             name="ck_fact_category",
         ),
-        CheckConstraint("status IN ('pending', 'confirmed', 'rejected')", name="ck_fact_status"),
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'rejected', 'revoked')", name="ck_fact_status"
+        ),
+        CheckConstraint(
+            "scene_role IS NULL OR scene_role IN "
+            "('emotional_care', 'busy_hold', 'advice_seek', 'social_opening', 'none')",
+            name="ck_fact_scene_role",
+        ),
+        CheckConstraint(
+            "captured_by IS NULL OR captured_by IN ('ai_auto', 'ai_pending', 'manual', 'chat')",
+            name="ck_fact_captured_by",
+        ),
         CheckConstraint(
             "source_type IN ('screenshot', 'text', 'manual')",
             name="ck_fact_source_type",
@@ -40,6 +52,11 @@ class Fact(SQLModel, table=True):
         Index("ix_fact_person_category", "person_id", "category"),
         Index("ix_fact_user_status", "user_id", "status"),
         Index("ix_fact_person_weight", "person_id", "weight"),
+        Index(
+            "ix_facts_extraction_log_id",
+            "extraction_log_id",
+            postgresql_where=text("extraction_log_id IS NOT NULL"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -71,6 +88,12 @@ class Fact(SQLModel, table=True):
     conflicts_with_fact_id: int | None = Field(
         default=None, foreign_key="facts.id", ondelete="SET NULL"
     )
+    # v1.1.0（迁移 0033）：关联抽取批次以支持整批撤销，以及需求感知子角色与预计结束日
+    extraction_log_id: int | None = Field(
+        default=None, foreign_key="extraction_logs.id", ondelete="SET NULL"
+    )
+    scene_role: str | None = Field(default=None, max_length=24)
+    ends_at: date | None = Field(default=None, sa_column=Column(Date))
     last_confirmed_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
     )

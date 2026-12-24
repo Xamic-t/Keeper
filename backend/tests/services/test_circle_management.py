@@ -347,9 +347,12 @@ async def test_confirmations_circle_priority_and_pending_person_circle_choice(
         pool_only = await confirm_service.list_confirmations(session, circle="pool")
         assert [g.person_id for g in pool_only] == [pool_p.person.id]
 
-        # AI 新建 pending 人默认落 pool，确认时可一键改选 core
+        # 回滚兼容路径：传 auto_confirm=False 建 pending 人默认落 pool，确认时可一键改选 core
         pending_id = await extract_service._resolve_or_create_person(
-            session, single_user.id, extract_service.ExtractionResult(detected_name="陌生大客")
+            session,
+            single_user.id,
+            extract_service.ExtractionResult(detected_name="陌生大客"),
+            auto_confirm=False,
         )
         assert pending_id is not None
         rel_before = (
