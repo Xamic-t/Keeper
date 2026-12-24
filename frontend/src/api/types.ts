@@ -746,7 +746,8 @@ export interface ExtractionBatchRevokeOut {
   revoked_facts?: number
   revoked_events?: number
   revoked_ledgers?: number
-  reverted_persona_tags?: string[]
+  removed_persona_tags?: string[]
+  total_revoked?: number
   [key: string]: unknown
 }
 

@@ -263,6 +263,9 @@ export interface EvalCaseDiffRow {
 export interface EvalDiffReport {
   baseline: EvalRunItem
   candidate: EvalRunItem
+  dataset_mismatch?: boolean
+  only_in_baseline?: string[]
+  only_in_candidate?: string[]
   config_diff: Record<string, EvalConfigDiffEntry>
   metric_deltas: EvalMetricDelta[]
   quadrant_counts: Record<EvalQuadrant, number>
@@ -298,7 +301,9 @@ export interface BadCaseToolTraceItem {
   tool?: string
   ok?: boolean
   business_ok?: boolean
-  latency_ms?: number
+  ms?: number
+  step?: number
+  result_chars?: number
   [key: string]: unknown
 }
 

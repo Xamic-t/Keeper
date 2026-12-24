@@ -208,9 +208,12 @@ async def test_support_inspect_consent_modes_and_audit(monkeypatch: pytest.Monke
 
         async with scoped_session(owner.id) as so:
             audits, total = await support_access.list_support_audit_logs(so)
-            assert total == 1
+            # P1-2：无论被拒（403）还是成功均强写审计日志，因此共 2 条
+            assert total == 2
             assert audits[0].action == "support_inspect"
             assert audits[0].target_id == member.id
+            assert audits[0].detail.get("outcome") == "ok"
+            assert audits[1].detail.get("outcome") == "denied"
 
         # ③ 撤销后立刻失效返 403
         async with scoped_session(member.id) as sm:
@@ -230,7 +233,8 @@ async def test_support_inspect_consent_modes_and_audit(monkeypatch: pytest.Monke
         assert res2["readonly_tx"] is True
         async with scoped_session(owner.id) as so:
             _, total2 = await support_access.list_support_audit_logs(so)
-            assert total2 == 2
+            # 2 次 403 denied + 2 次成功 ok = 4 条完整审计记录
+            assert total2 == 4
     finally:
         delete_users(owner.id, member.id)
 

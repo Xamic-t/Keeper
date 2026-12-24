@@ -180,6 +180,16 @@ export function fetchSupportGrants(): Promise<SupportGrantEntry[]> {
   return api.get<SupportGrantEntry[]>('/admin/support/grants')
 }
 
+export function fetchSupportGrantsWithMeta(): Promise<{
+  data: SupportGrantEntry[]
+  meta?: { consent_required?: boolean }
+}> {
+  return api.raw<{
+    data: SupportGrantEntry[]
+    meta?: { consent_required?: boolean }
+  }>('/admin/support/grants')
+}
+
 export function inspectUserReadonly(
   targetUserId: number,
   payload?: { reason?: string | null; limit?: number },

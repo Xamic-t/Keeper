@@ -32,9 +32,10 @@ _PHONE_RE = re.compile(
 )
 # 邮箱
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-# 微信号（带上下文触发词，避免误伤普通英文单词）
+# 微信号（带上下文触发词，兼容字母开头与纯数字 6-20 位，避免误伤普通英文单词）
 _WECHAT_RE = re.compile(
-    r"(?i)((?:微信号?|wxid|wx|vx|wechat)\s*[:：=]?\s*)([A-Za-z][A-Za-z0-9_\-]{4,24})"
+    r"(?i)((?:微信号?|wxid|wx|vx|wechat)\s*[:：=]?\s*)"
+    r"([A-Za-z][A-Za-z0-9_\-]{4,24}|\d{6,20})(?![A-Za-z0-9])"
 )
 # 敏感地址（带常见前缀触发词）
 _ADDRESS_RE = re.compile(
@@ -45,7 +46,9 @@ _ADDRESS_RE = re.compile(
 _AMOUNT_RE = re.compile(
     r"(?:[¥￥]\s*\d+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?\s*(?:元|块|人民币|万(?:元|块)?))"
 )
-# 长数字串（>= 10 位，覆盖银行卡号/身份证/长订单号，避免误伤版本/日期）
+# 中国大陆 18 位身份证号（兼容末尾 X/x 校验位，先于长数字串执行）
+_ID_CARD_RE = re.compile(r"(?<![A-Za-z0-9])\d{17}[\dXx](?![A-Za-z0-9])")
+# 长数字串（>= 10 位，覆盖银行卡号/旧身份证/长订单号，避免误伤版本/日期）
 _LONG_DIGIT_RE = re.compile(r"(?<![A-Za-z0-9])\d{10,}(?![A-Za-z0-9])")
 # 兜底：中文常见姓氏 + 称谓
 _SURNAME_TITLE_RE = re.compile(
@@ -140,7 +143,12 @@ def redact_text(
     if n:
         counts["address"] = counts.get("address", 0) + n
 
-    # 6. 长数字串（银行卡/身份证/订单号）
+    # 6. 18 位身份证号（含 X/x 校验位，须先于长数字串）
+    result, n = _ID_CARD_RE.subn("[ID_NUM]", result)
+    if n:
+        counts["id_num"] = counts.get("id_num", 0) + n
+
+    # 7. 长数字串（银行卡/订单号）
     result, n = _LONG_DIGIT_RE.subn("[ID_NUM]", result)
     if n:
         counts["id_num"] = counts.get("id_num", 0) + n

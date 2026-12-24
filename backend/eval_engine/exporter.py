@@ -10,13 +10,13 @@ from typing import Any
 
 from eval_engine.schemas import DiffEntry, DiffReport, EvalRunReport
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def sanitize_csv_cell(value: Any) -> str:
-    """防 CSV 公式注入：以 `=`, `+`, `-`, `@`, `\\t`, `\\r` 开头的单元格前置 `'`。"""
+    """防 CSV 公式注入：以公式前缀（含前导空白后）开头的单元格前置 `'`。"""
     text = "" if value is None else str(value)
-    if text and text[0] in _FORMULA_PREFIXES:
+    if text and (text[0] in _FORMULA_PREFIXES or text.lstrip()[0:1] in _FORMULA_PREFIXES):
         return f"'{text}"
     return text
 

@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -208,8 +209,21 @@ async def import_eval_run(
         finished_at=payload.get("finished_at") or now,
     )
     session.add(run)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        if external_run_id:
+            existing = (
+                await session.execute(
+                    select(EvalRun).where(EvalRun.external_run_id == external_run_id)
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                return existing, False
+        raise
 
+    seen_trials: set[tuple[str, int]] = set()
     for res in payload.get("results") or []:
         code = str(res.get("case_code") or "").strip()
         if not code:
@@ -224,6 +238,10 @@ async def import_eval_run(
             )
             case_map[code] = case
         trial_index = max(1, int(res.get("trial_index") or 1))
+        trial_key = (code[:64], trial_index)
+        if trial_key in seen_trials:
+            continue
+        seen_trials.add(trial_key)
         session.add(
             EvalCaseResult(
                 run_id=run.id or 0,
@@ -241,7 +259,19 @@ async def import_eval_run(
             )
         )
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        if external_run_id:
+            existing = (
+                await session.execute(
+                    select(EvalRun).where(EvalRun.external_run_id == external_run_id)
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                return existing, False
+        raise
     await session.refresh(run)
     logger.info(
         "eval_run imported run_id=%s suite=%s external_run_id=%s",
@@ -431,6 +461,12 @@ async def diff_runs(
     cand_run = await session.get(EvalRun, candidate_id)
     if base_run is None or cand_run is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到要对比的评测实验", status_code=404)
+    if base_run.suite != cand_run.suite:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"不能跨套件对比：{base_run.suite} vs {cand_run.suite}",
+            status_code=400,
+        )
 
     base_res = list(
         (await session.execute(select(EvalCaseResult).where(EvalCaseResult.run_id == baseline_id)))
@@ -492,12 +528,18 @@ async def diff_runs(
     cand_map = _aggregate_by_case(cand_res)
     all_codes = sorted(set(base_map) | set(cand_map))
     quadrant_counts = {"regression": 0, "improved": 0, "both_pass": 0, "both_fail": 0}
+    only_in_baseline: list[str] = []
+    only_in_candidate: list[str] = []
     cases_diff: list[dict[str, Any]] = []
 
     for code in all_codes:
         b = base_map.get(code)
         c = cand_map.get(code)
-        if b is None or c is None:
+        if b is None:
+            only_in_candidate.append(code)
+            continue
+        if c is None:
+            only_in_baseline.append(code)
             continue
         if b["passed"] and not c["passed"]:
             quad = "regression"
@@ -529,11 +571,46 @@ async def diff_runs(
     return {
         "baseline": _serialize_run(base_run),
         "candidate": _serialize_run(cand_run),
+        "dataset_mismatch": base_run.dataset_id != cand_run.dataset_id,
+        "only_in_baseline": only_in_baseline,
+        "only_in_candidate": only_in_candidate,
         "config_diff": config_diff,
         "metric_deltas": metric_deltas,
         "quadrant_counts": quadrant_counts,
         "cases": cases_diff,
     }
+
+
+def _check_signoff_veto(run: EvalRun) -> None:
+    """服务端强制 Veto 门禁：未完成或禁忌/门禁未过的实验严禁签核为 approved。"""
+    if run.status != "done":
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            f"实验状态为 {run.status}，仅已完成的实验允许批准通过",
+            status_code=400,
+        )
+    metrics = run.summary_metrics if isinstance(run.summary_metrics, dict) else {}
+    if metrics.get("gate_passed") is False:
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "门禁未通过（gate_passed=false），禁止批准通过",
+            status_code=400,
+        )
+    taboo_rate = metrics.get("taboo_violation_rate")
+    if isinstance(taboo_rate, int | float) and not isinstance(taboo_rate, bool) and taboo_rate > 0:
+        raise AppError(
+            ErrorCode.INVALID_STATE,
+            "检测到禁忌碰撞率大于 0，触发 Veto 一票否决，禁止批准通过",
+            status_code=400,
+        )
+    for veto_key in ("veto_count", "taboo_violations", "taboo_hit_count"):
+        raw = metrics.get(veto_key)
+        if isinstance(raw, int | float) and not isinstance(raw, bool) and raw > 0:
+            raise AppError(
+                ErrorCode.INVALID_STATE,
+                f"检测到禁忌/Veto 命中（{veto_key}={raw}），禁止批准通过",
+                status_code=400,
+            )
 
 
 async def signoff_run(
@@ -544,7 +621,7 @@ async def signoff_run(
     decision: str,
     note: str | None = None,
 ) -> EvalRun:
-    """HITL 人工签核一次实验（approved / rejected）。"""
+    """HITL 人工签核一次实验（approved / rejected），approved 强制过服务端 Veto 门禁。"""
     if decision not in {"approved", "rejected"}:
         raise AppError(
             ErrorCode.VALIDATION_ERROR, "签核结论仅支持 approved 或 rejected", status_code=400
@@ -552,6 +629,8 @@ async def signoff_run(
     run = await session.get(EvalRun, run_id)
     if run is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到该评测实验", status_code=404)
+    if decision == "approved":
+        _check_signoff_veto(run)
     run.signoff_status = decision
     run.signoff_note = (note or "").strip()[:1000] or None
     run.signed_off_by = actor_id
@@ -768,9 +847,14 @@ async def list_bad_cases(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
-    """管理员审阅脱敏 Bad Case 候选池。"""
-    base = select(EvalBadCaseReport)
-    count_stmt = select(func.count()).select_from(EvalBadCaseReport)
+    """管理员审阅脱敏 Bad Case 候选池（严格排除已过期的 30d TTL 记录）。"""
+    now = datetime.now(UTC)
+    base = select(EvalBadCaseReport).where(EvalBadCaseReport.expires_at > now)
+    count_stmt = (
+        select(func.count())
+        .select_from(EvalBadCaseReport)
+        .where(EvalBadCaseReport.expires_at > now)
+    )
     if status:
         base = base.where(EvalBadCaseReport.status == status)
         count_stmt = count_stmt.where(EvalBadCaseReport.status == status)

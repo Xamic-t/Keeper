@@ -462,10 +462,10 @@ def extract_signals(
 # ── §11 越界黑名单词后置校验器 & 安全降级模板 ─────────────────────────
 
 _ADVICE_TABOO_NEGATION_PREFIX = (
-    r"(?:避开|避免|远离|不要送|不要提|不要带|不要加|不要放|不要选|不要买|不要聊|不要吃|不要喝|"
+    r"(?:避开|避免(?:使用|接触)?|远离|不要送|不要提|不要带|不要加|不要放|不要选|不要买|不要聊|不要吃|不要喝|"
     r"别送|别提|别带|别加|别放|别选|别买|别聊|别吃|别喝|别触碰|"
     r"不送|不提|不带|不加|不放|不选|不买|不聊|不吃|不喝|不触碰|"
-    r"不含|切忌|忌|无|免|去)"
+    r"不含(?:任何)?|不带(?:任何)?|不放|不加|切忌|忌食|忌用|忌口|无添加|无需|免去|去掉|去除)"
     r"(?:含|带|有|任何)?"
 )
 
@@ -773,7 +773,11 @@ def evaluate_person_perception(
 
         recency_hours = 0.0
         if sig is not None:
-            ref_dt = datetime(today.year, today.month, today.day, tzinfo=UTC)
+            now_utc = datetime.now(UTC)
+            if today == local_today():
+                ref_dt = now_utc
+            else:
+                ref_dt = datetime(today.year, today.month, today.day, 23, 59, 59, tzinfo=UTC)
             recency_hours = max(0.0, (ref_dt - sig.occurred_at).total_seconds() / 3600.0)
 
         return PerceptionDecision(
@@ -1310,6 +1314,39 @@ async def _upsert_state(
     await session.commit()
 
 
+async def _load_recent_turn_stats(
+    session: AsyncSession,
+    person_id: int,
+    today: date,
+) -> tuple[float, int | None]:
+    """统计近 7 天会话平均轮次与最近会话距今天数，供 R4 高轮次互怼保护（CE-05）使用。"""
+    window_start = datetime.combine(
+        today - timedelta(days=HIGH_TURNS_DAYS), datetime.min.time(), tzinfo=UTC
+    )
+    rows = (
+        await session.execute(
+            select(
+                ChatSegment.raw_input_id,
+                func.count(ChatSegment.id),
+                func.max(ChatSegment.said_at),
+            )
+            .where(
+                ChatSegment.person_id == person_id,
+                ChatSegment.said_at.is_not(None),
+                ChatSegment.said_at >= window_start,
+            )
+            .group_by(ChatSegment.raw_input_id)
+        )
+    ).all()
+    if not rows:
+        return 0.0, None
+    turn_counts = [int(cnt or 0) for _, cnt, _ in rows]
+    latest_dates = [_to_utc(dt).date() for _, _, dt in rows if _to_utc(dt) is not None]
+    avg_turns = sum(turn_counts) / len(turn_counts)
+    days_since = max(0, (today - max(latest_dates)).days) if latest_dates else None
+    return avg_turns, days_since
+
+
 async def evaluate_person(
     session: AsyncSession,
     user_id: int,
@@ -1352,6 +1389,9 @@ async def evaluate_person(
     )
     facts = await _load_person_fact_inputs(session, person_id)
     last_active_date, latest_raw_dt = await _load_last_active_date(session, person_id)
+    recent_avg_turns, recent_days_since_turns = await _load_recent_turn_stats(
+        session, person_id, ref
+    )
 
     has_new_interaction = False
     if latest_raw_dt is not None and prev_state.last_notified_at is not None:
@@ -1377,6 +1417,8 @@ async def evaluate_person(
         declining_factors=declining_factors,
         prev_state=prev_state,
         taboos=taboos,
+        recent_avg_turns=recent_avg_turns,
+        recent_days_since_turns=recent_days_since_turns,
         has_new_interaction=has_new_interaction,
     )
 
@@ -1436,13 +1478,14 @@ async def list_today_perception(
         elif decision.status == "dormant":
             dormant_count += 1
 
-    ordered = sort_perception_items(emitted)[: max(1, min(limit, 50))]
-    push_plan = build_push_batches(ordered)
+    all_ordered = sort_perception_items(emitted)
+    push_plan = build_push_batches(all_ordered)
     counts_by_tier = {
-        "T1": sum(1 for item in ordered if item.tier == "T1"),
-        "T2": sum(1 for item in ordered if item.tier == "T2"),
-        "T3": sum(1 for item in ordered if item.tier == "T3"),
+        "T1": sum(1 for item in all_ordered if item.tier == "T1"),
+        "T2": sum(1 for item in all_ordered if item.tier == "T2"),
+        "T3": sum(1 for item in all_ordered if item.tier == "T3"),
     }
+    ordered = all_ordered[: max(1, min(limit, 50))]
     return {
         "day": ref.isoformat(),
         "items": [item.to_dict() for item in ordered],

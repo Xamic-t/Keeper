@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.response import DataResponse, PageResponse, ok, page_meta
 from app.deps import (
     CurrentUser,
@@ -69,6 +70,11 @@ class BadCasePromoteIn(BaseModel):
 class SupportInspectIn(BaseModel):
     reason: str | None = Field(default=None, max_length=120)
     limit: int = Field(default=20, ge=1, le=50)
+
+
+class SupportGrantsResponse(BaseModel):
+    data: list[dict[str, Any]]
+    meta: dict[str, Any]
 
 
 # ── 数据中台 ─────────────────────────────────────────────
@@ -304,13 +310,16 @@ async def dismiss_bad_case(
 
 @router.get(
     "/support/grants",
-    response_model=DataResponse[list[dict[str, Any]]],
+    response_model=SupportGrantsResponse,
     summary="查看当前有效 24h 只读排障授权",
 )
 async def list_support_grants(
     _: Annotated[CurrentUser, Depends(require_owner)] = None,
 ) -> dict[str, Any]:
-    return ok(await support_service.list_support_grants())
+    return ok(
+        await support_service.list_support_grants(),
+        meta={"consent_required": bool(settings.support_require_user_consent)},
+    )
 
 
 @router.post(

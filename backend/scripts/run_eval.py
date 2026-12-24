@@ -61,13 +61,39 @@ def _parse_bool_list(raw: str | None) -> list[bool] | None:
 
 
 def _env_status_summary() -> dict[str, str]:
-    j = judge_config_status()
+    """安全探测关键配置是否已填（复用 Pydantic Settings 回退，绝不打印任何密钥值）。"""
+    ds_key = bool(os.environ.get("DEEPSEEK_API_KEY"))
+    emb_key = bool(os.environ.get("EMBEDDING_API_KEY"))
+    rr_key = bool(os.environ.get("RERANK_API_KEY"))
+    db_url = bool(os.environ.get("DATABASE_URL") or os.environ.get("DATABASE_URL_MIGRATE"))
+    judge_key = judge_config_status()["api_key"]
+    try:
+        from app.config import settings
+
+        ds_key = ds_key or bool(
+            settings.deepseek_api_key and settings.deepseek_api_key.get_secret_value()
+        )
+        emb_key = emb_key or bool(
+            settings.embedding_api_key and settings.embedding_api_key.get_secret_value()
+        )
+        rr_key = rr_key or bool(
+            settings.rerank_api_key and settings.rerank_api_key.get_secret_value()
+        )
+        db_url = db_url or bool(settings.database_url or settings.database_url_migrate)
+        if judge_key == "未填":
+            has_judge = bool(
+                settings.eval_judge_api_key and settings.eval_judge_api_key.get_secret_value()
+            )
+            if has_judge or ds_key:
+                judge_key = "已填"
+    except Exception:  # noqa: BLE001 - 离线缺必填配置时保持进程环境探测结果
+        pass
     return {
-        "DEEPSEEK_API_KEY": "已填" if os.environ.get("DEEPSEEK_API_KEY") else "未填",
-        "EMBEDDING_API_KEY": "已填" if os.environ.get("EMBEDDING_API_KEY") else "未填",
-        "RERANK_API_KEY": "已填" if os.environ.get("RERANK_API_KEY") else "未填",
-        "EVAL_JUDGE_API_KEY": j["api_key"],
-        "DATABASE_URL": "已填" if os.environ.get("DATABASE_URL") else "未填",
+        "DEEPSEEK_API_KEY": "已填" if ds_key else "未填",
+        "EMBEDDING_API_KEY": "已填" if emb_key else "未填",
+        "RERANK_API_KEY": "已填" if rr_key else "未填",
+        "EVAL_JUDGE_API_KEY": judge_key,
+        "DATABASE_URL": "已填" if db_url else "未填",
     }
 
 

@@ -58,7 +58,10 @@ export const v110Api = {
     api.post<PerceptionRespondOut>(`/perception/${personId}/respond`, { answer, day }),
   getSilentWatch: (day?: string) => api.get<SilentWatchItemOut[]>('/perception/silent-watch', { day }),
   recomputePerception: (day?: string) =>
-    api.post<Record<string, number>>('/perception/recompute', undefined),
+    api.post<Record<string, number>>(
+      day ? `/perception/recompute?day=${encodeURIComponent(day)}` : '/perception/recompute',
+      undefined,
+    ),
 
   // 模块 6：脱敏 Bad Case 上报 & 24h 只读协助授权
   submitBadCase: (payload: BadCaseSubmitIn) => api.post<BadCaseSubmitOut>('/feedback/bad-case', payload),

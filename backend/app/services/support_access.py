@@ -26,7 +26,8 @@ from app.models.input import RawInput
 from app.models.log import ExtractionLog
 from app.models.perception import PerceptionState
 from app.models.user import User
-from app.services.redactor import sanitize_tool_trace
+from app.services.data_hub import normalize_user_edit_counts
+from app.services.redactor import redact_text, sanitize_tool_trace
 
 logger = logging.getLogger(__name__)
 
@@ -184,94 +185,121 @@ async def inspect_user_readonly(
     if target is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到目标账号", status_code=404)
 
-    # ② 校验授权 + 在独立只读事务中读取脱敏诊断数据（绝不 BYPASSRLS）
+    # ② 校验授权 + 在独立只读事务中读取脱敏诊断数据（绝不 BYPASSRLS），异常路径同样强制写审计
     active_grant_id: int | None = None
-    async with scoped_session(target_user_id) as session:
-        # 强制数据库事务只读，物理阻断任何意外 INSERT/UPDATE/DELETE
-        await session.execute(text("SET TRANSACTION READ ONLY"))
-        grant = await _find_active_grant(session, now)
-        if settings.support_require_user_consent and grant is None:
-            raise AppError(
-                ErrorCode.FORBIDDEN,
-                "目标用户未开启或已撤销 24h 只读协助授权",
-                status_code=403,
-            )
-        active_grant_id = grant.id if grant is not None else None
-
-        runs = list(
-            (
-                await session.execute(
-                    select(AgentRun)
-                    .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
-                    .limit(safe_limit)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        ext_logs = list(
-            (
-                await session.execute(
-                    select(ExtractionLog)
-                    .order_by(ExtractionLog.created_at.desc(), ExtractionLog.id.desc())
-                    .limit(safe_limit)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        raw_inputs = list(
-            (
-                await session.execute(
-                    select(RawInput)
-                    .order_by(RawInput.created_at.desc(), RawInput.id.desc())
-                    .limit(safe_limit)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        perceptions = list(
-            (
-                await session.execute(
-                    select(PerceptionState)
-                    .order_by(PerceptionState.updated_at.desc(), PerceptionState.id.desc())
-                    .limit(safe_limit)
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-    # ③ 若存在有效授权，回填最近查阅时间（让用户端透明可见）
-    if active_grant_id is not None:
-        async with scoped_session(target_user_id) as update_session:
-            await update_session.execute(
-                update(SupportAccessGrant)
-                .where(SupportAccessGrant.id == active_grant_id)
-                .values(last_inspected_at=now, last_inspected_by=actor_id)
-            )
-            await update_session.commit()
-
-    # ④ 强制写审计日志（记在操作人名下，绝不漏记）
+    audit_outcome = "ok"
+    audit_error_type: str | None = None
     modules = ["agent_runs", "extraction_logs", "raw_inputs", "perception_states"]
-    async with scoped_session(actor_id) as audit_session:
-        audit_session.add(
-            AdminAuditLog(
-                user_id=actor_id,
-                actor_id=actor_id,
-                action="support_inspect",
-                target_id=target_user_id,
-                detail={
-                    "grant_id": active_grant_id,
-                    "consent_required": bool(settings.support_require_user_consent),
-                    "reason": (reason or "").strip()[:120] or None,
-                    "modules": modules,
-                    "readonly_tx": True,
-                },
+    runs: list[AgentRun] = []
+    ext_logs: list[ExtractionLog] = []
+    raw_inputs: list[RawInput] = []
+    perceptions: list[PerceptionState] = []
+
+    try:
+        async with scoped_session(target_user_id) as session:
+            # 强制数据库事务只读，物理阻断任何意外 INSERT/UPDATE/DELETE
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            grant = await _find_active_grant(session, now)
+            if settings.support_require_user_consent and grant is None:
+                audit_outcome = "denied"
+                audit_error_type = "CONSENT_REQUIRED"
+                raise AppError(
+                    ErrorCode.FORBIDDEN,
+                    "目标用户未开启或已撤销 24h 只读协助授权",
+                    status_code=403,
+                )
+            active_grant_id = grant.id if grant is not None else None
+
+            runs = list(
+                (
+                    await session.execute(
+                        select(AgentRun)
+                        .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
+                        .limit(safe_limit)
+                    )
+                )
+                .scalars()
+                .all()
             )
-        )
-        await audit_session.commit()
+            ext_logs = list(
+                (
+                    await session.execute(
+                        select(ExtractionLog)
+                        .order_by(ExtractionLog.created_at.desc(), ExtractionLog.id.desc())
+                        .limit(safe_limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            raw_inputs = list(
+                (
+                    await session.execute(
+                        select(RawInput)
+                        .order_by(RawInput.created_at.desc(), RawInput.id.desc())
+                        .limit(safe_limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            perceptions = list(
+                (
+                    await session.execute(
+                        select(PerceptionState)
+                        .order_by(PerceptionState.updated_at.desc(), PerceptionState.id.desc())
+                        .limit(safe_limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        # ③ 若存在有效授权，回填最近查阅时间（让用户端透明可见）
+        if active_grant_id is not None:
+            async with scoped_session(target_user_id) as update_session:
+                await update_session.execute(
+                    update(SupportAccessGrant)
+                    .where(SupportAccessGrant.id == active_grant_id)
+                    .values(last_inspected_at=now, last_inspected_by=actor_id)
+                )
+                await update_session.commit()
+    except Exception as exc:
+        if audit_outcome == "ok":
+            audit_outcome = "error"
+            audit_error_type = type(exc).__name__
+        raise
+    finally:
+        # ④ 无论成功、拒绝或异常均强制写审计日志（记在操作人名下，绝不漏记）
+        detail: dict[str, Any] = {
+            "grant_id": active_grant_id,
+            "consent_required": bool(settings.support_require_user_consent),
+            "reason": (reason or "").strip()[:120] or None,
+            "modules": modules,
+            "readonly_tx": True,
+            "outcome": audit_outcome,
+        }
+        if audit_error_type:
+            detail["error_type"] = audit_error_type
+        try:
+            async with scoped_session(actor_id) as audit_session:
+                audit_session.add(
+                    AdminAuditLog(
+                        user_id=actor_id,
+                        actor_id=actor_id,
+                        action="support_inspect",
+                        target_id=target_user_id,
+                        detail=detail,
+                    )
+                )
+                await audit_session.commit()
+        except Exception as audit_exc:  # noqa: BLE001 - 不掩盖主异常，仅告警
+            logger.warning(
+                "support_inspect audit write failed actor_id=%s target_user_id=%s error=%s",
+                actor_id,
+                target_user_id,
+                type(audit_exc).__name__,
+            )
 
     logger.info(
         "support_inspect executed actor_id=%s target_user_id=%s grant_id=%s",
@@ -304,7 +332,7 @@ async def inspect_user_readonly(
                 "cache_read_tokens": r.cache_read_tokens,
                 "stop_reason": r.stop_reason,
                 "status": r.status,
-                "error": (r.error or "")[:200] or None,
+                "error": redact_text(r.error or "").text[:200] or None,
                 "tool_calls": sanitize_tool_trace(r.tool_calls),
                 "started_at": r.started_at,
             }
@@ -319,7 +347,9 @@ async def inspect_user_readonly(
                 "confidence_avg": e.confidence_avg,
                 "user_action": e.user_action,
                 "user_edits_counts": (
-                    e.user_edits.get("counts") if isinstance(e.user_edits, dict) else None
+                    normalize_user_edit_counts(e.user_edits, user_action=e.user_action)
+                    if isinstance(e.user_edits, dict)
+                    else None
                 ),
                 "latency_ms": e.latency_ms,
                 "created_at": e.created_at,
@@ -333,7 +363,7 @@ async def inspect_user_readonly(
                 "status": ri.status,
                 "denoise_status": ri.denoise_status,
                 "source_channel": ri.source_channel,
-                "error_msg": (ri.error_msg or "")[:200] or None,
+                "error_msg": redact_text(ri.error_msg or "").text[:200] or None,
                 "created_at": ri.created_at,
                 "processed_at": ri.processed_at,
             }

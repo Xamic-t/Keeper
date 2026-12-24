@@ -10,7 +10,7 @@
 import argparse
 import asyncio
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import select
 
@@ -83,8 +83,9 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
         result.sent,
         result.failed,
     )
-    # v1.1.0 数据中台：逐租户日度零隐私预聚合 + 30d TTL 清理（独立容错，不拖垮提醒）
+    # v1.1.0 数据中台：同时回刷昨日（覆盖前日 08:00–24:00 增量）与今日 + 30d TTL 清理（独立容错）
     try:
+        await data_hub_service.rollup_daily_telemetry(reference - timedelta(days=1))
         await data_hub_service.rollup_daily_telemetry(reference)
         await data_hub_service.purge_expired_telemetry_and_bad_cases()
     except Exception as exc:  # noqa: BLE001

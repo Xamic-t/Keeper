@@ -59,6 +59,71 @@ def _percentile(values: list[int], q: float) -> int | None:
     return int(ordered[idx])
 
 
+def _weighted_percentile(samples: list[tuple[int, int]], q: float) -> int | None:
+    """按样本数加权计算近似分位数，缓解「对单日 P95 二次取 P95」的统计偏差。"""
+    cleaned = [(int(v), max(1, int(w))) for v, w in samples if v is not None]
+    if not cleaned:
+        return None
+    cleaned.sort(key=lambda pair: pair[0])
+    total_weight = sum(w for _, w in cleaned)
+    threshold = q * total_weight
+    acc = 0
+    for val, w in cleaned:
+        acc += w
+        if acc >= threshold:
+            return val
+    return cleaned[-1][0]
+
+
+_EDIT_COUNT_ALIASES: dict[str, tuple[str, ...]] = {
+    "accepted": ("accepted", "accept", "confirmed", "confirm"),
+    "edited": ("edited", "edit"),
+    "rejected": ("rejected", "reject"),
+    "revoked": ("revoked", "revoke"),
+}
+
+
+def normalize_user_edit_counts(
+    user_edits: dict[str, Any] | None, *, user_action: str | None = None
+) -> dict[str, int]:
+    """归一化 `extraction_logs.user_edits.counts`（兼容历史键名）。"""
+    out = {"accepted": 0, "edited": 0, "rejected": 0, "revoked": 0}
+    edits = user_edits if isinstance(user_edits, dict) else {}
+    raw_counts = edits.get("counts") if isinstance(edits.get("counts"), dict) else {}
+    if raw_counts:
+        for canonical, aliases in _EDIT_COUNT_ALIASES.items():
+            for key in aliases:
+                val = raw_counts.get(key)
+                if isinstance(val, int | float) and not isinstance(val, bool) and val > 0:
+                    out[canonical] += int(val)
+    if sum(out.values()) == 0 and user_action:
+        act = user_action.lower()
+        for canonical, aliases in _EDIT_COUNT_ALIASES.items():
+            if act in aliases:
+                out[canonical] = 1
+                break
+    return out
+
+
+def _accumulate_diff_entries(raw: Any, target: Counter[str]) -> None:
+    """兼容 `category_diffs` / `layer_diffs` 两种写入格式：`list[{from,to}]` 与 `dict[str,int]`。"""
+    if isinstance(raw, dict):
+        for pair, cnt in raw.items():
+            if isinstance(cnt, int) and not isinstance(cnt, bool) and cnt > 0:
+                target[str(pair)[:64]] += cnt
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            src = item.get("from")
+            dst = item.get("to")
+            src_s = str(src).strip() if src not in (None, "") else "none"
+            dst_s = str(dst).strip() if dst not in (None, "") else "none"
+            if src_s == dst_s:
+                continue
+            target[f"{src_s} -> {dst_s}"[:64]] += 1
+
+
 def _is_sop_compliant(tool_calls: list[dict[str, Any]] | None) -> bool | None:
     if not tool_calls:
         return None
@@ -160,6 +225,7 @@ async def _rollup_user_day(session: AsyncSession, user_id: int, target_date: dat
                     "llm_steps_sum": sum(llm_steps_vals),
                     "llm_steps_count": len(llm_steps_vals),
                     "first_step_ms_p95": _percentile(first_steps, 0.95),
+                    "first_step_count": len(first_steps),
                     "first_step_ms_avg": (
                         round(sum(first_steps) / len(first_steps)) if first_steps else None
                     ),
@@ -201,33 +267,15 @@ async def _rollup_user_day(session: AsyncSession, user_id: int, target_date: dat
         layer_diffs: Counter[str] = Counter()
 
         for x in items:
-            action = (x.user_action or "").lower()
             edits = x.user_edits if isinstance(x.user_edits, dict) else {}
-            counts = edits.get("counts") if isinstance(edits.get("counts"), dict) else {}
-            if counts:
-                accepted += max(0, int(counts.get("accepted", 0) or 0))
-                edited += max(0, int(counts.get("edited", 0) or 0))
-                rejected += max(0, int(counts.get("rejected", 0) or 0))
-                revoked += max(0, int(counts.get("revoked", 0) or 0))
-            elif action in {"confirm", "confirmed", "accept", "accepted"}:
-                accepted += 1
-            elif action in {"edit", "edited"}:
-                edited += 1
-            elif action in {"reject", "rejected"}:
-                rejected += 1
-            elif action in {"revoke", "revoked"}:
-                revoked += 1
+            norm_counts = normalize_user_edit_counts(edits, user_action=x.user_action)
+            accepted += norm_counts["accepted"]
+            edited += norm_counts["edited"]
+            rejected += norm_counts["rejected"]
+            revoked += norm_counts["revoked"]
 
-            raw_cat = edits.get("category_diffs")
-            if isinstance(raw_cat, dict):
-                for pair, cnt in raw_cat.items():
-                    if isinstance(cnt, int) and cnt > 0:
-                        category_diffs[str(pair)[:64]] += cnt
-            raw_layer = edits.get("layer_diffs")
-            if isinstance(raw_layer, dict):
-                for pair, cnt in raw_layer.items():
-                    if isinstance(cnt, int) and cnt > 0:
-                        layer_diffs[str(pair)[:64]] += cnt
+            _accumulate_diff_entries(edits.get("category_diffs"), category_diffs)
+            _accumulate_diff_entries(edits.get("layer_diffs"), layer_diffs)
 
         await _upsert_rollup(
             session,
@@ -373,7 +421,7 @@ async def get_data_hub_overview(*, days: int = 14) -> dict[str, Any]:
     total_cache_read_tokens = 0
     total_llm_steps_sum = 0
     total_llm_steps_count = 0
-    first_step_samples: list[int] = []
+    first_step_samples: list[tuple[int, int]] = []
     rollup_rows_total = 0
 
     for uid in user_ids:
@@ -447,8 +495,9 @@ async def get_data_hub_overview(*, days: int = 14) -> dict[str, Any]:
                     total_llm_steps_count += steps_cnt
                     if extra.get("first_step_ms_p95") is not None:
                         val = int(extra["first_step_ms_p95"])
-                        bucket["first_step_p95_samples"].append(val)
-                        first_step_samples.append(val)
+                        weight = int(extra.get("first_step_count") or r.run_count or 1)
+                        bucket["first_step_p95_samples"].append((val, max(1, weight)))
+                        first_step_samples.append((val, max(1, weight)))
                     if r.avg_latency_ms is not None and r.run_count > 0:
                         bucket["latency_weighted"] += r.avg_latency_ms * r.run_count
                         bucket["latency_weight"] += r.run_count
@@ -511,7 +560,7 @@ async def get_data_hub_overview(*, days: int = 14) -> dict[str, Any]:
                     if b["llm_steps_count"]
                     else None
                 ),
-                "first_step_ms_p95": _percentile(b["first_step_p95_samples"], 0.95),
+                "first_step_ms_p95": _weighted_percentile(b["first_step_p95_samples"], 0.95),
                 "avg_latency_ms": (
                     round(b["latency_weighted"] / b["latency_weight"])
                     if b["latency_weight"]
@@ -597,7 +646,7 @@ async def get_data_hub_overview(*, days: int = 14) -> dict[str, Any]:
                 if total_llm_steps_count
                 else None
             ),
-            "first_step_ms_p95": _percentile(first_step_samples, 0.95),
+            "first_step_ms_p95": _weighted_percentile(first_step_samples, 0.95),
             "est_cost_cny": _estimate_cost_cny(
                 prompt_tokens=total_prompt_tokens,
                 cache_read_tokens=total_cache_read_tokens,

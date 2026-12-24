@@ -7,7 +7,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import {
   fetchSupportAuditLogs,
-  fetchSupportGrants,
+  fetchSupportGrantsWithMeta,
   inspectUserReadonly,
 } from '@/api/adminHub'
 import type { SupportGrantEntry, SupportInspectResult } from '@/api/adminTypes'
@@ -55,8 +55,11 @@ async function loadGrants() {
   grantsLoading.value = true
   grantsError.value = ''
   try {
-    grants.value = await fetchSupportGrants()
-    if (grants.value.length > 0) {
+    const res = await fetchSupportGrantsWithMeta()
+    grants.value = res.data ?? []
+    if (typeof res.meta?.consent_required === 'boolean') {
+      lastConsentMode.value = res.meta.consent_required
+    } else if (grants.value.length > 0) {
       lastConsentMode.value = grants.value[0].consent_required
     }
   } catch (err) {

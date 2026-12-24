@@ -408,6 +408,78 @@ def build_import_payload(run: EvalRunReport) -> dict[str, Any]:
     }
 
 
+def build_http_import_payload(run: EvalRunReport) -> dict[str, Any]:
+    """构造与 `POST /api/admin/eval/runs/import` (`EvalRunImportIn`) 严格对齐的扁平载荷。"""
+    db_suite = SUITE_TO_DB_SUITE.get(run.suite, run.suite)
+    cases: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    for cr in run.case_results:
+        cases.append(
+            {
+                "case_code": cr.case_code[:64],
+                "title": cr.title[:120],
+                "tags": list(cr.tags),
+            }
+        )
+        for t in cr.trials:
+            results.append(
+                {
+                    "case_code": cr.case_code[:64],
+                    "title": cr.title[:120],
+                    "trial_index": max(1, int(t.trial_index or 1)),
+                    "passed": bool(t.passed),
+                    "code_scores": dict(t.code_scores or {}),
+                    "judge_score": t.judge_score,
+                    "judge_reason": t.judge_reason,
+                    "transcript": list(t.transcript or []),
+                    "outcome_diff": dict(t.outcome_diff or {}),
+                    "latency_ms": max(0, int(t.latency_ms)),
+                    "tokens_used": t.tokens_used,
+                }
+            )
+    return {
+        "suite": db_suite,
+        "label": run.label[:100],
+        "external_run_id": run.run_key[:128],
+        "git_commit": (run.config.git_commit or None),
+        "dataset": {
+            "name": run.dataset_name or SUITE_DATASET_NAMES.get(run.suite, run.suite),
+            "version": run.dataset_version,
+            "kind": "regression",
+            "description": f"Keeper eval_engine {run.suite} suite",
+        },
+        "config_snapshot": run.config.to_dict(label=run.label),
+        "status": run.status,
+        "summary_metrics": run.summary_metrics,
+        "cases": cases,
+        "results": results,
+        "error_msg": run.error_msg,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
+    }
+
+
+def _resolve_database_url(database_url: str | None = None) -> str:
+    """解析数据库连接串：显式入参 → 环境变量 → Pydantic Settings（绝不手读或打印 .env）。"""
+    raw = (
+        database_url
+        or os.environ.get("DATABASE_URL")
+        or os.environ.get("DATABASE_URL_MIGRATE")
+        or ""
+    ).strip()
+    if raw:
+        return raw
+    try:
+        from app.config import settings
+
+        fallback = (settings.database_url or settings.database_url_migrate or "").strip()
+        if fallback:
+            return fallback
+    except Exception:  # noqa: BLE001 - 纯离线场景缺 SECRET_KEY 等配置时静默回退为空
+        return ""
+    return ""
+
+
 def _parse_iso(ts: str | None) -> datetime | None:
     if not ts:
         return None
@@ -419,15 +491,10 @@ def import_run_to_postgres(
     *,
     database_url: str | None = None,
 ) -> dict[str, Any]:
-    """用参数化 SQL 幂等写入 `0034` 评测表（以 `config_snapshot->>'run_key'` 去重）。"""
+    """用参数化 SQL 幂等写入 `0034` 评测表（以 `external_run_id` / `run_key` 双重去重）。"""
     import psycopg
 
-    raw_url = (
-        database_url
-        or os.environ.get("DATABASE_URL")
-        or os.environ.get("DATABASE_URL_MIGRATE")
-        or ""
-    ).strip()
+    raw_url = _resolve_database_url(database_url)
     if not raw_url:
         raise RuntimeError("未设置 DATABASE_URL，无法直接导入 PostgreSQL")
     pg_url = raw_url.replace("postgresql+psycopg://", "postgresql://")
@@ -436,6 +503,7 @@ def import_run_to_postgres(
     ds = payload["dataset"]
     rn = payload["run"]
     run_key = payload["run_key"]
+    external_run_id = run_key[:128]
 
     with psycopg.connect(pg_url) as conn, conn.cursor() as cur:
         # 1. upsert eval_datasets
@@ -451,16 +519,15 @@ def import_run_to_postgres(
         )
         dataset_id = int(cur.fetchone()[0])
 
-        # 2. check idempotent run_key in eval_runs
+        # 2. check idempotent external_run_id / run_key in eval_runs
         cur.execute(
             """
             SELECT id FROM eval_runs
-            WHERE dataset_id = %s
-              AND suite = %s
-              AND config_snapshot->>'run_key' = %s
+            WHERE external_run_id = %s
+               OR (dataset_id = %s AND suite = %s AND config_snapshot->>'run_key' = %s)
             LIMIT 1
             """,
-            (dataset_id, rn["suite"], run_key),
+            (external_run_id, dataset_id, rn["suite"], run_key),
         )
         existing = cur.fetchone()
         if existing:
@@ -482,19 +549,20 @@ def import_run_to_postgres(
             )
             case_ids[case["case_code"]] = int(cur.fetchone()[0])
 
-        # 4. insert eval_runs
+        # 4. insert eval_runs (with external_run_id aligned to HTTP API)
         cur.execute(
             """
             INSERT INTO eval_runs
-                (dataset_id, suite, label, git_commit, config_snapshot, status,
+                (dataset_id, suite, label, external_run_id, git_commit, config_snapshot, status,
                  summary_metrics, error_msg, started_at, finished_at)
-            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s, %s)
             RETURNING id
             """,
             (
                 dataset_id,
                 rn["suite"],
                 rn["label"],
+                external_run_id,
                 rn["git_commit"],
                 json.dumps(rn["config_snapshot"], ensure_ascii=False),
                 rn["status"],
@@ -544,13 +612,13 @@ def import_run_via_http(
     api_base_url: str,
     auth_token: str | None = None,
 ) -> dict[str, Any]:
-    """可选通过 HTTP `POST /api/admin/eval/runs/import` 导入。"""
+    """可选通过 HTTP `POST /api/admin/eval/runs/import` 导入（使用扁平 `EvalRunImportIn` 载荷）。"""
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if auth_token:
         headers["Authorization"] = f"Bearer {auth_token}"
     url = f"{api_base_url.rstrip('/')}/api/admin/eval/runs/import"
     with httpx.Client(timeout=20.0) as client:
-        resp = client.post(url, headers=headers, json=build_import_payload(run))
+        resp = client.post(url, headers=headers, json=build_http_import_payload(run))
         resp.raise_for_status()
         return resp.json()
 
@@ -560,15 +628,10 @@ def pull_bad_cases_from_postgres(
     database_url: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """只读拉取脱敏线上 Bad Case 候选池 `eval_bad_case_reports`（零 user_id）。"""
+    """只读拉取脱敏线上 Bad Case 候选池 `eval_bad_case_reports`（零 user_id，排除已过期记录）。"""
     import psycopg
 
-    raw_url = (
-        database_url
-        or os.environ.get("DATABASE_URL")
-        or os.environ.get("DATABASE_URL_MIGRATE")
-        or ""
-    ).strip()
+    raw_url = _resolve_database_url(database_url)
     if not raw_url:
         return []
     pg_url = raw_url.replace("postgresql+psycopg://", "postgresql://")
@@ -579,6 +642,7 @@ def pull_bad_cases_from_postgres(
                    tool_trace_summary, prompt_version, model, status, created_at
             FROM eval_bad_case_reports
             WHERE status = 'new'
+              AND expires_at > NOW()
             ORDER BY created_at DESC
             LIMIT %s
             """,

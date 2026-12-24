@@ -87,7 +87,7 @@ const subTab = ref<SubTab>('runs')
             <template v-if="e.confidence_avg !== null"> · 置信度 {{ e.confidence_avg.toFixed(2) }}</template>
           </div>
           <div v-if="e.user_edits_counts" class="diag-meta num">
-            纠偏计数：采纳 {{ e.user_edits_counts.accepted ?? 0 }} · 编辑 {{ e.user_edits_counts.edited ?? 0 }} · 撤销 {{ e.user_edits_counts.revoked ?? 0 }}
+            纠偏计数：采纳 {{ (e.user_edits_counts.accepted ?? 0) + (e.user_edits_counts.confirmed ?? 0) }} · 编辑 {{ (e.user_edits_counts.edited ?? 0) + (e.user_edits_counts.edit ?? 0) }} · 驳回 {{ (e.user_edits_counts.rejected ?? 0) + (e.user_edits_counts.reject ?? 0) }} · 撤销 {{ (e.user_edits_counts.revoked ?? 0) + (e.user_edits_counts.revoke ?? 0) }}
           </div>
           <div class="diag-time num">{{ formatDateTime(e.created_at) }}</div>
         </div>
