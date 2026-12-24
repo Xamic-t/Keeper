@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api import (
     admin,
+    admin_hub,
     assistant,
     auth,
     confirmations,
@@ -12,6 +13,7 @@ from app.api import (
     export,
     extractions,
     facts,
+    feedback,
     health,
     ingest,
     ledger,
@@ -59,4 +61,6 @@ api_router.include_router(settings.router)
 api_router.include_router(sync.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin.overview_router)
+api_router.include_router(admin_hub.router)
+api_router.include_router(feedback.router)
 api_router.include_router(export.router)

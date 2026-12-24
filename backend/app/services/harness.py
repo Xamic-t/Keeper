@@ -716,9 +716,9 @@ def _extract_stop_reason(data: Any) -> str:
         return "completed"
     reason = data.get("reason")
     if isinstance(reason, dict) and reason.get("kind"):
-        return str(reason["kind"])
+        return str(reason["kind"])[:32]
     if isinstance(reason, str) and reason:
-        return reason
+        return reason[:32]
     return "completed"
 
 

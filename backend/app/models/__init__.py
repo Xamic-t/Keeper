@@ -6,6 +6,14 @@
 from app.models.agent_run import AgentRun
 from app.models.audit import AdminAuditLog
 from app.models.chat import ChatMessage
+from app.models.data_hub import SupportAccessGrant, TelemetryDailyRollup
+from app.models.eval_platform import (
+    EvalBadCaseReport,
+    EvalCase,
+    EvalCaseResult,
+    EvalDataset,
+    EvalRun,
+)
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
@@ -39,6 +47,11 @@ __all__ = [
     "CatalogChunk",
     "ChatMessage",
     "ChatSegment",
+    "EvalBadCaseReport",
+    "EvalCase",
+    "EvalCaseResult",
+    "EvalDataset",
+    "EvalRun",
     "Event",
     "ExtractionLog",
     "Fact",
@@ -54,7 +67,9 @@ __all__ = [
     "RateLimitBucket",
     "RawInput",
     "Relationship",
+    "SupportAccessGrant",
     "SyncDevice",
+    "TelemetryDailyRollup",
     "TemperatureSnapshot",
     "Reminder",
     "Tag",

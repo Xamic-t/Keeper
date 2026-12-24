@@ -87,6 +87,13 @@ class Settings(BaseSettings):
     # 4096 token 在 deepseek-flash 上实测约 12–18 秒写完，20 秒卡得太紧，给到 45 秒。
     assistant_budget_s: float = Field(default=45.0, gt=0, le=120)
 
+    # ---- v1.1.0 只读排障与评测中台（Judge 可选独立配置，未填回退 DeepSeek）----
+    # 内测阶段默认 False（管理员可只读排障并强制审计）；商业化开启后改为 True（须用户 24h 授权）
+    support_require_user_consent: bool = False
+    eval_judge_api_key: SecretStr | None = None
+    eval_judge_base_url: str | None = None
+    eval_judge_model: str | None = None
+
     # ---- 推送 ----
     wecom_webhook: str | None = None
     pushplus_token: SecretStr | None = None

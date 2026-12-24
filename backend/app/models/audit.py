@@ -21,7 +21,7 @@ class AdminAuditLog(SQLModel, table=True):
         CheckConstraint(
             "action IN ('create_user', 'disable_user', 'enable_user', "
             "'reset_password', 'update_role', 'update_user', 'retry_failed_jobs', "
-            "'create_invite', 'revoke_invite', 'update_quota')",
+            "'create_invite', 'revoke_invite', 'update_quota', 'support_inspect')",
             name="ck_admin_audit_action",
         ),
         Index("ix_admin_audit_user_time", "user_id", "created_at"),

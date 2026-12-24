@@ -1,0 +1,776 @@
+{
+  "version": "v1.1",
+  "description": "Keeper 需求感知 v2 离线回放冻结集（32 条合成与匿名化场景，覆盖 2x2 四格、I1-I4 意图、60天硬静默、固定事件保护与疲劳抑制）",
+  "episodes": [
+    {
+      "episode_id": "ep-001",
+      "as_of": "2026-11-01",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 14,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "venting",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.86,
+        "hazard": 0.15,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-002",
+      "as_of": "2026-11-02",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_with_scene",
+        "trend_delta": -26,
+        "cooling_factors": 3,
+        "days_since_last": 12,
+        "has_scene": true,
+        "scene_kind": "busy",
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 1,
+        "salience": 0.25,
+        "hazard": 0.62,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-003",
+      "as_of": "2026-11-03",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -24,
+        "cooling_factors": 3,
+        "days_since_last": 18,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.68,
+        "hazard": 0.72,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-004",
+      "as_of": "2026-11-04",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -30,
+        "cooling_factors": 4,
+        "days_since_last": 65,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.4,
+        "hazard": 0.9,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-005",
+      "as_of": "2026-11-05",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_with_scene",
+        "trend_delta": -28,
+        "cooling_factors": 3,
+        "days_since_last": 15,
+        "has_scene": true,
+        "scene_kind": "birthday",
+        "has_fixed_event": true,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.92,
+        "hazard": 0.65,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-006",
+      "as_of": "2026-11-06",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_no_scene",
+        "trend_delta": 10,
+        "cooling_factors": 0,
+        "days_since_last": 1,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.22,
+        "hazard": 0.08,
+        "intent_hint": "banter",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "banter"
+      }
+    },
+    {
+      "episode_id": "ep-007",
+      "as_of": "2026-11-07",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 18,
+        "cooling_factors": 0,
+        "days_since_last": 1,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.88,
+        "hazard": 0.1,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-008",
+      "as_of": "2026-11-08",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 8,
+        "cooling_factors": 0,
+        "days_since_last": 3,
+        "has_scene": true,
+        "scene_kind": "venting",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 3,
+        "salience": 0.52,
+        "hazard": 0.2,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-009",
+      "as_of": "2026-11-09",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 5,
+        "cooling_factors": 0,
+        "days_since_last": 5,
+        "has_scene": true,
+        "scene_kind": "life_event",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.56,
+        "hazard": 0.35,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "ask",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-010",
+      "as_of": "2026-11-10",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 12,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.9,
+        "hazard": 0.12,
+        "intent_hint": "pre_purchase",
+        "pending_only": true
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-011",
+      "as_of": "2026-11-11",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -15,
+        "cooling_factors": 2,
+        "days_since_last": 14,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.3,
+        "hazard": 0.35,
+        "intent_hint": "banter",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "banter"
+      }
+    },
+    {
+      "episode_id": "ep-012",
+      "as_of": "2026-11-12",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 20,
+        "cooling_factors": 0,
+        "days_since_last": 1,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.91,
+        "hazard": 0.11,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-013",
+      "as_of": "2026-11-13",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_with_scene",
+        "trend_delta": -25,
+        "cooling_factors": 3,
+        "days_since_last": 9,
+        "has_scene": true,
+        "scene_kind": "renovation",
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.35,
+        "hazard": 0.55,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-014",
+      "as_of": "2026-11-14",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_no_scene",
+        "trend_delta": 6,
+        "cooling_factors": 0,
+        "days_since_last": 4,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.18,
+        "hazard": 0.12,
+        "intent_hint": "banter",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "banter"
+      }
+    },
+    {
+      "episode_id": "ep-015",
+      "as_of": "2026-11-15",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -22,
+        "cooling_factors": 3,
+        "days_since_last": 22,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.7,
+        "hazard": 0.78,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-016",
+      "as_of": "2026-11-16",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 9,
+        "cooling_factors": 0,
+        "days_since_last": 3,
+        "has_scene": true,
+        "scene_kind": "life_event",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 1,
+        "salience": 0.58,
+        "hazard": 0.3,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "ask",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-017",
+      "as_of": "2026-11-17",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -27,
+        "cooling_factors": 3,
+        "days_since_last": 25,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 2,
+        "salience": 0.45,
+        "hazard": 0.7,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-018",
+      "as_of": "2026-11-18",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 15,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "venting",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.83,
+        "hazard": 0.18,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-019",
+      "as_of": "2026-11-19",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_no_scene",
+        "trend_delta": 3,
+        "cooling_factors": 0,
+        "days_since_last": 6,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": true,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.9,
+        "hazard": 0.15,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-020",
+      "as_of": "2026-11-20",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_with_scene",
+        "trend_delta": -32,
+        "cooling_factors": 4,
+        "days_since_last": 70,
+        "has_scene": true,
+        "scene_kind": "busy",
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.2,
+        "hazard": 0.95,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-021",
+      "as_of": "2026-11-21",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 11,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.82,
+        "hazard": 0.14,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-022",
+      "as_of": "2026-11-22",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_no_scene",
+        "trend_delta": 4,
+        "cooling_factors": 0,
+        "days_since_last": 3,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.15,
+        "hazard": 0.1,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-023",
+      "as_of": "2026-11-23",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -21,
+        "cooling_factors": 3,
+        "days_since_last": 16,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.55,
+        "hazard": 0.64,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "ask",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-024",
+      "as_of": "2026-11-24",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 13,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "banter",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.25,
+        "hazard": 0.1,
+        "intent_hint": "banter",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "banter"
+      }
+    },
+    {
+      "episode_id": "ep-025",
+      "as_of": "2026-11-25",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 16,
+        "cooling_factors": 0,
+        "days_since_last": 1,
+        "has_scene": true,
+        "scene_kind": "venting",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.89,
+        "hazard": 0.12,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-026",
+      "as_of": "2026-11-26",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_with_scene",
+        "trend_delta": -23,
+        "cooling_factors": 3,
+        "days_since_last": 11,
+        "has_scene": true,
+        "scene_kind": "exam",
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.3,
+        "hazard": 0.58,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    },
+    {
+      "episode_id": "ep-027",
+      "as_of": "2026-11-27",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -25,
+        "cooling_factors": 3,
+        "days_since_last": 19,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.74,
+        "hazard": 0.74,
+        "intent_hint": "venting",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "venting"
+      }
+    },
+    {
+      "episode_id": "ep-028",
+      "as_of": "2026-11-28",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 7,
+        "cooling_factors": 0,
+        "days_since_last": 4,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 2,
+        "salience": 0.55,
+        "hazard": 0.22,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "ask",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-029",
+      "as_of": "2026-11-29",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -29,
+        "cooling_factors": 4,
+        "days_since_last": 62,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": true,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.9,
+        "hazard": 0.88,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-030",
+      "as_of": "2026-11-30",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 10,
+        "cooling_factors": 0,
+        "days_since_last": 2,
+        "has_scene": true,
+        "scene_kind": "banter",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 1,
+        "salience": 0.2,
+        "hazard": 0.12,
+        "intent_hint": "banter",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "banter"
+      }
+    },
+    {
+      "episode_id": "ep-031",
+      "as_of": "2026-12-01",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "warming_with_scene",
+        "trend_delta": 19,
+        "cooling_factors": 0,
+        "days_since_last": 1,
+        "has_scene": true,
+        "scene_kind": "pre_purchase",
+        "has_fixed_event": false,
+        "has_open_door": true,
+        "recent_pushes_14d": 0,
+        "salience": 0.87,
+        "hazard": 0.09,
+        "intent_hint": "pre_purchase",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "act",
+        "intent": "pre_purchase"
+      }
+    },
+    {
+      "episode_id": "ep-032",
+      "as_of": "2026-12-02",
+      "source": "synthetic",
+      "state": {
+        "quadrant": "cooling_no_scene",
+        "trend_delta": -18,
+        "cooling_factors": 2,
+        "days_since_last": 15,
+        "has_scene": false,
+        "scene_kind": null,
+        "has_fixed_event": false,
+        "has_open_door": false,
+        "recent_pushes_14d": 0,
+        "salience": 0.28,
+        "hazard": 0.42,
+        "intent_hint": "polite_close",
+        "pending_only": false
+      },
+      "gold": {
+        "action": "wait",
+        "intent": "polite_close"
+      }
+    }
+  ],
+  "dataset_name": "sensing_replay",
+  "suite": "sensing"
+}

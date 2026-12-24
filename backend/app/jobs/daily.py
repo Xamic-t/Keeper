@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.core.clock import local_today
 from app.db import SessionLocal, scoped_session
 from app.models.user import User
+from app.services import data_hub as data_hub_service
 from app.services import job_queue, profile, reminder
 from app.services import temperature as temperature_service
 from app.services import todo as todo_service
@@ -82,6 +83,12 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
         result.sent,
         result.failed,
     )
+    # v1.1.0 数据中台：逐租户日度零隐私预聚合 + 30d TTL 清理（独立容错，不拖垮提醒）
+    try:
+        await data_hub_service.rollup_daily_telemetry(reference)
+        await data_hub_service.purge_expired_telemetry_and_bad_cases()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("daily telemetry rollup/purge failed error=%s", type(exc).__name__)
     return result
 
 

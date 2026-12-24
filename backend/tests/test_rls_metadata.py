@@ -30,6 +30,11 @@ RLS_EXEMPT: dict[str, str] = {
     "catalog_chunks": "公共礼赠词典表（零用户数据，keeper_app 仅 SELECT，docs/06 §5.19）",
     "invite_codes": "自助注册前核销邀请码（无 app.user_id，零客户隐私，docs/06 §15.3）",
     "rate_limit_buckets": "认证前 IP 限流持久化桶（无 app.user_id，零客户隐私，docs/06 §15.4）",
+    "eval_datasets": "全局合成/脱敏黄金数据集元信息（零租户隐私，docs/06 §16.2）",
+    "eval_cases": "全局合成/脱敏黄金测试用例（零租户隐私，docs/06 §16.2）",
+    "eval_runs": "全局离线实验快照台账（零租户隐私，docs/06 §16.2）",
+    "eval_case_results": "全局离线评测明细（零租户隐私，docs/06 §16.2）",
+    "eval_bad_case_reports": "脱敏线上 Bad Case 候选池（无 user_id，仅 reporter_hash + 30d TTL）",
 }
 
 # 不是业务表：Alembic 自己的版本表，不参与隔离审计。
@@ -62,8 +67,10 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "raw_inputs",
         "relationships",
         "reminders",
+        "support_access_grants",
         "sync_devices",
         "tags",
+        "telemetry_daily_rollups",
         "temperature_snapshots",
         "tenant_quotas",
         "todo_reminders",
@@ -170,9 +177,11 @@ def test_business_table_count_matches_architecture() -> None:
     2026-11-05 增 `agent_runs`（运行审计，迁移 0009）；
     2026-12-09 增 `todo_templates` / `todo_reminders`（迁移 0017）、
     `person_tags`（迁移 0018）与 `temperature_snapshots`（迁移 0019）；
-    2026-12-24 增 `perception_states`（v1.1.0，迁移 0033）。
+    2026-12-24 增 `perception_states`（v1.1.0，迁移 0033）、
+    `telemetry_daily_rollups` / `support_access_grants`（v1.1.0，迁移 0034）。
     """
-    assert len(_business_tables()) == 28
+    assert len(_business_tables()) == 30
+    assert len(RLS_EXEMPT) == 9
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
 
