@@ -45,6 +45,7 @@ TOOL_LABELS = {
     "keeper_products": "查在售产品",
     "keeper_recommendations": "查推品建议",
     "keeper_temperature": "查关系温度",
+    "keeper_general_knowledge": "查通用礼仪知识",
     "keeper_create_todo": "建待办",
     "keeper_create_event": "建事件",
     "keeper_add_fact": "记事实",
@@ -231,6 +232,9 @@ def _summary(tool: str, result: Any, limit: int = 80) -> str:
             score = data.get("score")
             label = str(data.get("quadrant_label") or "").split("：")[0]
             return f"关系温度 {score} 分（{label}）" if score is not None else "关系温度：暂无基线"
+        if tool == "keeper_general_knowledge":
+            items = data.get("items") or []
+            return f"参考 {len(items)} 条通用知识"
 
     text = json.dumps(data, ensure_ascii=False) if data is not None else str(result)
     text = " ".join(text.split())
@@ -712,9 +716,9 @@ def _extract_stop_reason(data: Any) -> str:
         return "completed"
     reason = data.get("reason")
     if isinstance(reason, dict) and reason.get("kind"):
-        return str(reason["kind"])
+        return str(reason["kind"])[:32]
     if isinstance(reason, str) and reason:
-        return reason
+        return reason[:32]
     return "completed"
 
 

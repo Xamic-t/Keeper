@@ -18,6 +18,7 @@ import math
 import re
 import time
 from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -344,6 +345,396 @@ def compute_weighted_centroid(
     return [v / norm for v in acc]
 
 
+# ── 模块 3（v1.1.0）：人群身份先验映射 & 可配置多组件融合评分器 ──────────
+
+
+@dataclass(slots=True)
+class PreferenceFusionConfig:
+    """可配置偏好推断与商品推荐融合参数（供 Phase 2 多组件横评矩阵直接切换）。"""
+
+    w_personal_fact: float = 0.45
+    w_persona_prior: float = 0.25
+    w_semantic_recall: float = 0.20
+    w_rerank: float = 0.10
+    seasonal_boost: float = 0.06
+    negative_feedback_step1: float = 0.08
+    negative_feedback_step2: float = 0.15
+    use_embedding: bool = True
+    use_rerank: bool = True
+    use_persona_tags: bool = True
+    embedding_model: str | None = None
+    rerank_model: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+PERSONA_PRIOR_MAP: dict[str, dict[str, Any]] = {
+    "公司老板娘": {
+        "affinity_keywords": (
+            "香氛", "香薰", "丝巾", "茶礼", "白茶", "花茶", "滋补",
+            "燕窝", "花胶", "礼盒", "护手霜", "精致", "雅致", "低糖",
+        ),
+        "preferred_categories": ("茶", "香氛", "滋补", "礼盒", "家居", "护肤"),
+        "prior_note": "注重体面感、居家仪式感与养颜健康",
+    },
+    "企业老板": {
+        "affinity_keywords": (
+            "普洱", "老白茶", "岩茶", "茶具", "紫砂", "沉香",
+            "礼盒", "商务", "稀缺", "年份", "陈皮", "精品",
+        ),
+        "preferred_categories": ("茶", "茶具", "商务礼盒", "滋补", "酒"),
+        "prior_note": "偏好品质稳定、克制体面且适合待客的礼赠方向",
+    },
+    "公务员": {
+        "affinity_keywords": (
+            "实用", "低调", "雅致", "茶叶", "白茶", "绿茶",
+            "保温杯", "养生", "枸杞", "无logo", "文房", "书香",
+        ),
+        "preferred_categories": ("茶", "养生", "家居", "实用礼"),
+        "prior_note": "强调低调克制、实用得体、不过度张扬",
+    },
+    "医生": {
+        "affinity_keywords": (
+            "护手霜", "护手", "舒缓", "助眠", "无咖啡因", "花茶",
+            "养生", "滋补", "润燥", "保温杯", "低糖", "健康",
+        ),
+        "preferred_categories": ("护理", "茶", "养生", "健康", "家居"),
+        "prior_note": "高频洗手与轮班值夜，偏好护手护理与舒缓健康类",
+    },
+    "教师": {
+        "affinity_keywords": (
+            "润喉", "花茶", "白茶", "蜂蜜", "护手霜", "茶杯",
+            "保温杯", "茶具", "舒缓", "书香", "养生",
+        ),
+        "preferred_categories": ("茶", "护理", "杯具", "养生"),
+        "prior_note": "用嗓较多，适合润喉茶饮与日常实用小物",
+    },
+    "宝妈": {
+        "affinity_keywords": (
+            "低糖", "无糖", "0蔗糖", "健康", "果干", "花茶", "无咖啡因",
+            "护手霜", "舒缓", "放松", "实用", "便捷", "母婴",
+        ),
+        "preferred_categories": ("健康食品", "花茶", "护理", "家居"),
+        "prior_note": "关注低糖安全、温和无刺激与轻松解压",
+    },
+    "长辈": {
+        "affinity_keywords": (
+            "养生", "滋补", "低糖", "无糖", "白茶", "陈皮", "枸杞",
+            "润燥", "暖饮", "保温", "实用", "软糯", "温和",
+        ),
+        "preferred_categories": ("养生", "滋补", "茶", "保暖家居"),
+        "prior_note": "偏好温和滋补、低糖好入口与日常实用",
+    },
+    "投资人": {
+        "affinity_keywords": (
+            "精品", "单品", "手冲", "老茶", "普洱", "岩茶",
+            "稀缺", "极简", "克制", "设计感", "商务",
+        ),
+        "preferred_categories": ("咖啡", "茶", "商务礼盒", "家居"),
+        "prior_note": "偏爱有故事感的精品小众与极简克制审美",
+    },
+    "高管": {
+        "affinity_keywords": (
+            "咖啡", "精品", "茶礼", "岩茶", "保温杯",
+            "护颈", "舒缓", "商务", "简洁", "高效",
+        ),
+        "preferred_categories": ("咖啡", "茶", "商务礼盒", "护理"),
+        "prior_note": "节奏快，偏好提神舒缓与简洁得体的品质礼",
+    },
+    "设计师": {
+        "affinity_keywords": (
+            "香薰", "设计感", "手工", "器物", "茶具",
+            "咖啡", "手冲", "香氛", "小众", "雅致",
+        ),
+        "preferred_categories": ("香氛", "器物", "咖啡", "茶具"),
+        "prior_note": "看重器物审美、工艺细节与小众品味",
+    },
+}
+
+
+def compute_persona_prior_score(
+    persona_tags: Sequence[str] | None,
+    candidate_text: str,
+    *,
+    category: str = "",
+) -> tuple[float, list[dict[str, Any]]]:
+    """根据 `person.persona_tags` 计算人群身份先验分与真实加权依据（绝不编造）。"""
+    if not persona_tags:
+        return 0.0, []
+    blob = f"{category} {candidate_text}".lower()
+    evidences: list[dict[str, Any]] = []
+    tag_scores: list[float] = []
+
+    for raw_tag in persona_tags:
+        tag = str(raw_tag or "").strip()
+        if not tag:
+            continue
+        profile_cfg = PERSONA_PRIOR_MAP.get(tag)
+        if profile_cfg is not None:
+            kws = profile_cfg["affinity_keywords"]
+            matched_kws = [kw for kw in kws if kw.lower() in blob]
+            pref_cats = profile_cfg["preferred_categories"]
+            cat_hit = any(pc.lower() in (category or "").lower() for pc in pref_cats)
+            if matched_kws or cat_hit:
+                raw_s = min(1.0, (len(matched_kws) * 0.28) + (0.32 if cat_hit else 0.0))
+                tag_scores.append(raw_s)
+                evidences.append(
+                    {
+                        "tag": tag,
+                        "matched_keywords": matched_kws[:4],
+                        "category_matched": cat_hit,
+                        "reason": f"人群标签「{tag}」先验：{profile_cfg['prior_note']}",
+                    }
+                )
+        elif tag.lower() in blob:
+            # 自定义标签直接命中商品描述/适用人群词面时才计分
+            tag_scores.append(0.55)
+            evidences.append(
+                {
+                    "tag": tag,
+                    "matched_keywords": [tag],
+                    "category_matched": False,
+                    "reason": f"人群标签「{tag}」与商品适用描述直接匹配",
+                }
+            )
+
+    if not tag_scores:
+        return 0.0, []
+    score = round(min(1.0, max(tag_scores) * 0.8 + (sum(tag_scores) / len(tag_scores)) * 0.2), 4)
+    return score, evidences
+
+
+def _compute_negative_feedback_penalty(
+    candidate_blob: str,
+    dismissed_labels: Sequence[str],
+    *,
+    dismissed_summaries: Sequence[str] | None = None,
+    step1: float = 0.08,
+    step2: float = 0.15,
+) -> float:
+    theme_counts: dict[str, int] = {}
+    summary_counts: dict[str, int] = {}
+    for label in dismissed_labels:
+        for theme in _detect_themes(str(label or "")):
+            theme_counts[theme] = theme_counts.get(theme, 0) + 1
+    for summary in dismissed_summaries or ():
+        clean_s = str(summary or "").strip().lower()
+        if clean_s:
+            summary_counts[clean_s] = summary_counts.get(clean_s, 0) + 1
+            for theme in _detect_themes(clean_s):
+                theme_counts[theme] = theme_counts.get(theme, 0) + 1
+    cand_themes = _detect_themes(candidate_blob)
+    max_dismiss = max((theme_counts.get(t, 0) for t in cand_themes), default=0)
+    if max_dismiss >= 3:
+        return float(step2)
+    if max_dismiss >= 2:
+        return float(step1)
+    return 0.0
+
+
+def fuse_preference_scores(
+    *,
+    personal_fact_score: float,
+    persona_prior_score: float,
+    semantic_score: float,
+    rerank_score: float | None = None,
+    seasonal_bonus: float = 0.0,
+    negative_feedback_penalty: float = 0.0,
+    personal_fact_evidences: Sequence[dict[str, Any]] = (),
+    persona_tag_evidences: Sequence[dict[str, Any]] = (),
+    config: PreferenceFusionConfig | None = None,
+) -> dict[str, Any]:
+    """可配置加权融合评分器：动态归一化有效组件权重并清晰拆分双依据。"""
+    cfg = config or PreferenceFusionConfig()
+
+    components: list[tuple[str, float, float]] = [
+        (
+            "personal_fact",
+            max(0.0, float(cfg.w_personal_fact)),
+            min(max(personal_fact_score, 0.0), 1.0),
+        )
+    ]
+    if cfg.use_persona_tags and float(cfg.w_persona_prior) > 0:
+        components.append(
+            ("persona_prior", float(cfg.w_persona_prior), min(max(persona_prior_score, 0.0), 1.0))
+        )
+    if cfg.use_embedding and float(cfg.w_semantic_recall) > 0:
+        components.append(
+            ("semantic_recall", float(cfg.w_semantic_recall), min(max(semantic_score, 0.0), 1.0))
+        )
+    if cfg.use_rerank and rerank_score is not None and float(cfg.w_rerank) > 0:
+        components.append(("rerank", float(cfg.w_rerank), min(max(float(rerank_score), 0.0), 1.0)))
+
+    total_w = sum(w for _, w, _ in components)
+    if total_w <= 0:
+        base_score = 0.0
+        weights_used: dict[str, float] = {}
+    else:
+        weights_used = {name: round(w / total_w, 4) for name, w, _ in components}
+        base_score = sum((w / total_w) * val for _, w, val in components)
+
+    final_score = round(
+        min(max(base_score + float(seasonal_bonus) - float(negative_feedback_penalty), 0.0), 0.99),
+        4,
+    )
+    return {
+        "final_score": final_score,
+        "personal_fact_evidences": list(personal_fact_evidences),
+        "persona_tag_evidences": list(persona_tag_evidences),
+        "score_breakdown": {
+            "personal_fact": round(min(max(personal_fact_score, 0.0), 1.0), 4),
+            "persona_prior": round(min(max(persona_prior_score, 0.0), 1.0), 4),
+            "semantic_recall": round(min(max(semantic_score, 0.0), 1.0), 4),
+            "rerank": round(min(max(float(rerank_score), 0.0), 1.0), 4)
+            if rerank_score is not None
+            else None,
+            "seasonal_bonus": round(float(seasonal_bonus), 4),
+            "negative_feedback_penalty": round(float(negative_feedback_penalty), 4),
+            "weights_used": weights_used,
+            "embedding_model": cfg.embedding_model,
+            "rerank_model": (
+                cfg.rerank_model if (cfg.use_rerank and rerank_score is not None) else None
+            ),
+        },
+    }
+
+
+def score_and_rank_product_candidates(
+    scored_products: Sequence[tuple[Product, float]],
+    *,
+    facts: Sequence[Fact],
+    persona_tags: Sequence[str] | None = None,
+    taboos: Sequence[str] = (),
+    budget_max: Decimal | None = None,
+    recent_ledger_notes: Sequence[str] = (),
+    dismissed_labels: Sequence[str] = (),
+    dismissed_summaries: Sequence[str] | None = None,
+    rerank_scores: dict[int, float] | None = None,
+    config: PreferenceFusionConfig | None = None,
+    today: date | None = None,
+    limit: int = 5,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """统一离线/在线管道：严滤 revoked → 四道硬拦截（禁忌 0 穿透）→ 加权融合 → 双依据拆分。"""
+    cfg = config or PreferenceFusionConfig()
+    confirmed_facts = [f for f in facts if getattr(f, "status", None) == "confirmed"]
+    positive_facts = [
+        f
+        for f in confirmed_facts
+        if f.category != "taboo" and (f.content or "").strip()
+    ]
+    confirmed_contents = [f.content.strip() for f in confirmed_facts if (f.content or "").strip()]
+    merged_taboos = list(dict.fromkeys([*taboos, *[
+        f.content.strip()
+        for f in confirmed_facts
+        if f.category == "taboo" and (f.content or "").strip()
+    ]]))
+
+    # 先执行四道硬拦截（禁忌 0 穿透，预算 1.5x，仅 active/seasonal，防重）
+    passed, guard_stats = product_guard.filter_products_by_guards(
+        scored_products,
+        taboos=merged_taboos,
+        confirmed_contents=confirmed_contents,
+        budget_max=budget_max,
+        recent_ledger_notes=recent_ledger_notes,
+        dismissed_labels=dismissed_labels,
+        limit=max(len(scored_products), limit * 3, 20),
+    )
+
+    _season_name, active_kws, season_boost = active_seasonal_context(today)
+    ranked: list[dict[str, Any]] = []
+    for item in passed:
+        pid = int(item["id"])
+        blob = " ".join(
+            [
+                str(item.get("name") or ""),
+                str(item.get("category") or ""),
+                str(item.get("selling_points") or ""),
+                " ".join(str(t) for t in (item.get("scene_tags") or [])),
+                str(item.get("target_audience") or ""),
+            ]
+        )
+        # 1) 个人有效非撤销 Facts 匹配依据
+        fact_evidences: list[dict[str, Any]] = []
+        fact_hit_scores: list[float] = []
+        for fact in positive_facts:
+            fc = fact.content.strip()
+            cleaned_fc = strip_preference_template(fc).lower()
+            tokens = {
+                cleaned_fc[i : i + 2]
+                for i in range(len(cleaned_fc) - 1)
+                if re.match(r"^[\u4e00-\u9fffA-Za-z0-9]{2}$", cleaned_fc[i : i + 2])
+            }
+            if not tokens:
+                continue
+            hits = sum(1 for tok in tokens if tok in blob.lower())
+            if hits > 0:
+                f_score = min(1.0, hits / max(min(len(tokens), 4), 1))
+                fact_hit_scores.append(f_score)
+                fact_evidences.append(
+                    {
+                        "fact_id": fact.id,
+                        "category": fact.category,
+                        "content": fc[:80],
+                        "match_score": round(f_score, 4),
+                    }
+                )
+        fact_evidences.sort(key=lambda e: (-float(e["match_score"]), e.get("fact_id") or 0))
+        personal_fact_score = max(fact_hit_scores, default=0.0)
+
+        # 2) persona_tags 人群身份先验分与依据
+        if cfg.use_persona_tags:
+            persona_score, persona_evidences = compute_persona_prior_score(
+                persona_tags, blob, category=str(item.get("category") or "")
+            )
+        else:
+            persona_score, persona_evidences = 0.0, []
+
+        # 3) 语义召回分 & 可选 Rerank 分
+        semantic_score = float(item.get("score") or 0.0) if cfg.use_embedding else 0.0
+        rr_score = rerank_scores.get(pid) if (cfg.use_rerank and rerank_scores) else None
+
+        # 4) 节令加权 & 簇级负反馈衰减
+        is_seasonal_hit = bool(active_kws) and (
+            bool(item.get("is_seasonal")) or any(kw in blob for kw in active_kws)
+        )
+        s_bonus = cfg.seasonal_boost if is_seasonal_hit else 0.0
+        neg_penalty = _compute_negative_feedback_penalty(
+            blob,
+            dismissed_labels,
+            dismissed_summaries=dismissed_summaries,
+            step1=cfg.negative_feedback_step1,
+            step2=cfg.negative_feedback_step2,
+        )
+
+        # 无个人事实依据且无人群标签先验依据 → 不编造推荐理由，直接过滤
+        if not fact_evidences and not persona_evidences:
+            continue
+
+        fused = fuse_preference_scores(
+            personal_fact_score=personal_fact_score,
+            persona_prior_score=persona_score,
+            semantic_score=semantic_score,
+            rerank_score=rr_score,
+            seasonal_bonus=s_bonus,
+            negative_feedback_penalty=neg_penalty,
+            personal_fact_evidences=fact_evidences[:3],
+            persona_tag_evidences=persona_evidences[:3],
+            config=cfg,
+        )
+        enriched = {
+            **item,
+            "score": fused["final_score"],
+            "personal_fact_evidences": fused["personal_fact_evidences"],
+            "persona_tag_evidences": fused["persona_tag_evidences"],
+            "score_breakdown": fused["score_breakdown"],
+        }
+        ranked.append(enriched)
+
+    ranked.sort(key=lambda x: (-float(x["score"]), int(x["id"])))
+    return ranked[:limit], guard_stats
+
+
 def _effective_weight(fact: Fact, now: datetime) -> float:
     """计算单次时间衰减后的有效权重，与 `profile.compute_weight` 同源。"""
     anchor = fact.last_confirmed_at or fact.created_at
@@ -541,12 +932,14 @@ def _render_infer_prompt(
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL_ERROR, "偏好推断模板缺失", status_code=500) from exc
 
+    persona_tags = list(getattr(person, "persona_tags", None) or [])
     values = {
         "mode": mode,
         "nickname": person.nickname,
         "stage": relationship.stage if relationship else "new",
         "budget_min": str(relationship.gift_budget_min) if relationship else "",
         "budget_max": str(relationship.gift_budget_max) if relationship else "",
+        "persona_tags": json.dumps(persona_tags, ensure_ascii=False),
         "cluster_facts": json.dumps(
             [{"id": f.id, "content": f.content} for f in cluster_facts],
             ensure_ascii=False,
@@ -636,6 +1029,7 @@ async def refresh_inferred_preferences(
     respect_cooldown: bool = True,
     tau: float = DEFAULT_CLUSTER_TAU,
     temporary: bool = False,
+    fusion_config: PreferenceFusionConfig | None = None,
 ) -> list[InferredPreference]:
     """执行抗干扰单客推品/偏好推断，并写入独立软建议表 `inferred_preferences`。"""
     person = await session.get(Person, person_id)
@@ -963,6 +1357,17 @@ async def refresh_inferred_preferences(
     adjusted = apply_seasonal_and_feedback_adjustments(
         filtered, dismissed_labels, dismissed_summaries=dismissed_summaries
     )
+    # 融合 persona_tags 人群身份先验加权（仅在未触禁忌的前提下轻加权排序）
+    cfg = fusion_config or PreferenceFusionConfig()
+    persona_tags = list(getattr(person, "persona_tags", None) or [])
+    if cfg.use_persona_tags and persona_tags:
+        for cand in adjusted:
+            p_blob = f"{cand.get('label', '')} {cand.get('reason', '')}"
+            p_score, _p_ev = compute_persona_prior_score(persona_tags, p_blob)
+            if p_score > 0:
+                cand["confidence"] = round(
+                    min(0.99, float(cand.get("confidence", 0.7)) + 0.08 * p_score), 4
+                )
     deduped: dict[str, dict[str, Any]] = {}
     for cand in adjusted:
         norm_key = cand["label"].lower()

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import local_today
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
+from app.services import confirm as confirm_service
 from app.services import event as event_service
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -141,6 +142,21 @@ async def update_event(
             "is_done": event.is_done,
         }
     )
+
+
+@router.post(
+    "/{event_id}/revoke",
+    response_model=DataResponse[dict],
+    summary="软撤销一条事件",
+    dependencies=[Depends(require_csrf)],
+)
+async def revoke_event(
+    event_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """将事件置为 revoked（从日历与提醒排除），并写入 extraction_logs.user_edits。"""
+    res = await confirm_service.revoke_event(session, event_id)
+    return ok({"event_id": res.fact_id, "status": res.status, "cascaded": res.cascaded})
 
 
 @router.delete(

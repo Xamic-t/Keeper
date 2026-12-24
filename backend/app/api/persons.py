@@ -93,7 +93,14 @@ class PersonCreate(BaseModel):
     platform_ids: dict[str, str] | None = None
     note: str | None = Field(default=None, max_length=2000)
     subject_type: Literal["personal", "company", "end_user", "decision_team"] = "personal"
+    persona_tags: list[str] | None = None
     circle: Circle = "core"
+
+
+class PersonaTagsUpdate(BaseModel):
+    """整体替换人物身份/人群小标签（v1.1.0 模块 2）。"""
+
+    persona_tags: list[str] = Field(default_factory=list, max_length=20)
 
 
 class PersonCircleUpdate(BaseModel):
@@ -112,6 +119,7 @@ class PersonUpdate(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     subject_type: Literal["personal", "company", "end_user", "decision_team"] | None = None
     profile: dict[str, Any] | None = None
+    persona_tags: list[str] | None = None
 
 
 class RelationshipUpdate(BaseModel):
@@ -154,6 +162,7 @@ class PersonListItem(BaseModel):
     stage: str
     stage_source: str
     tags: list[str]
+    persona_tags: list[str] = Field(default_factory=list)
     last_interaction_at: datetime | None = None
 
 
@@ -200,6 +209,7 @@ class PersonOut(BaseModel):
     nickname: str
     subject_type: str = "personal"
     profile: dict[str, Any] = {}
+    persona_tags: list[str] = Field(default_factory=list)
     aliases: list[str]
     platform_ids: dict[str, Any]
     contact: dict[str, Any]
@@ -357,6 +367,7 @@ def _person_out(person: Person, relationship: Relationship) -> PersonOut:
         nickname=person.nickname,
         subject_type=person.subject_type,
         profile=person.profile,
+        persona_tags=list(person.persona_tags or []),
         aliases=person.aliases,
         platform_ids=person.platform_ids,
         contact=person.contact,
@@ -378,6 +389,7 @@ def _list_item(summary: PersonSummary) -> PersonListItem:
         stage=summary.relationship.stage,
         stage_source=summary.relationship.stage_source,
         tags=summary.tags,
+        persona_tags=list(summary.person.persona_tags or []),
         last_interaction_at=summary.relationship.last_interaction_at,
     )
 
@@ -416,6 +428,9 @@ async def list_persons(
     session: Annotated[AsyncSession, Depends(get_session)],
     keyword: Annotated[str | None, Query(max_length=50, description="搜昵称或别名")] = None,
     circle: Annotated[Circle | None, Query(description="圈层筛选：core / pool")] = None,
+    persona_tag: Annotated[
+        str | None, Query(max_length=20, description="按身份/人群小标签筛选")
+    ] = None,
 ) -> dict[str, Any]:
     """分页查人（有 keyword 时跨圈全局搜索）。meta 附带两圈人数。"""
     items, total = await person_service.list_persons(
@@ -424,6 +439,7 @@ async def list_persons(
         limit=pagination.size,
         keyword=keyword,
         circle=circle,
+        persona_tag=persona_tag,
     )
     core_count, pool_count = await person_service.count_circles(session)
     meta = {
@@ -432,6 +448,18 @@ async def list_persons(
         "pool_count": pool_count,
     }
     return ok([_list_item(item) for item in items], meta)
+
+
+@router.get(
+    "/persona-tag-presets",
+    response_model=DataResponse[list[str]],
+    summary="常见人物身份/人群小标签预设列表",
+)
+async def list_persona_tag_presets(
+    _: Annotated[CurrentUser, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """返回常用身份/人群小标签（公司老板娘/企业老板/公务员/医生/教师/宝妈等）。"""
+    return ok(list(person_service.PERSONA_TAG_PRESETS))
 
 
 @router.get(
@@ -594,6 +622,7 @@ async def create_person(
         platform_ids=payload.platform_ids,
         note=payload.note,
         subject_type=payload.subject_type,
+        persona_tags=payload.persona_tags,
         circle=payload.circle,
     )
     response.headers["Location"] = f"/api/persons/{summary.person.id}"
@@ -617,6 +646,22 @@ async def update_person(
         person_id,
         payload.model_dump(exclude_unset=True),
     )
+    return ok(_person_out(summary.person, summary.relationship))
+
+
+@router.put(
+    "/{person_id}/persona-tags",
+    response_model=DataResponse[PersonOut],
+    summary="整体更新人物身份/人群小标签",
+    dependencies=[Depends(require_csrf)],
+)
+async def update_persona_tags(
+    person_id: int,
+    payload: PersonaTagsUpdate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """档案页头部一键增删改身份/人群小标签（自动去重、trim、限长）。"""
+    summary = await person_service.set_persona_tags(session, person_id, payload.persona_tags)
     return ok(_person_out(summary.person, summary.relationship))
 
 

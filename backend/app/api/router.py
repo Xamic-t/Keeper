@@ -4,16 +4,20 @@ from fastapi import APIRouter
 
 from app.api import (
     admin,
+    admin_hub,
     assistant,
     auth,
     confirmations,
     conversation,
     events,
     export,
+    extractions,
     facts,
+    feedback,
     health,
     ingest,
     ledger,
+    perception,
     persons,
     preferences,
     products,
@@ -43,16 +47,20 @@ api_router.include_router(conversation.router)
 # 助理只读接口：给 Harness 侧车用，主流程不依赖
 api_router.include_router(assistant.router)
 api_router.include_router(confirmations.router)
+api_router.include_router(extractions.router)
 api_router.include_router(facts.router)
 api_router.include_router(ledger.router)
 api_router.include_router(events.router)
 api_router.include_router(todos.router)
 api_router.include_router(todo_templates.router)
 api_router.include_router(reminders.router)
+api_router.include_router(perception.router)
 api_router.include_router(search.router)
 api_router.include_router(today.router)
 api_router.include_router(settings.router)
 api_router.include_router(sync.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin.overview_router)
+api_router.include_router(admin_hub.router)
+api_router.include_router(feedback.router)
 api_router.include_router(export.router)

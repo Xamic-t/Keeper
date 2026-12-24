@@ -370,3 +370,21 @@ service 再写 `session.begin()` 会抛 `A transaction is already begun`。
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版：6 个 service 函数 + 6 个路由 + 请求响应模型清单 |
 | 2026-10-28 | v1.1 | W2 实现后回填：签名去掉 Pydantic 入参（改 offset/limit 与 dict）、事务写法、关系更新先校验人存在；新增第 7 节 |
+
+
+---
+
+## v1.1.0 增补 · 人物身份/人群小标签（`persona_tags`）
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `normalize_persona_tags` | 清洗人群标签（trim、去空、限长、保序去重、限数量） | `create_person` / `update_person` / `extract.parse_result` |
+| `merge_persona_tags` | 无损合并抽取标签并返回新增项（供整批撤销回滚） | `extract.persist_candidates` |
+| `set_persona_tags` | 整体替换联系人 `persona_tags` | `PUT /api/persons/{person_id}/persona-tags` |
+
+- **WHAT**：维护 `persons.persona_tags` JSONB 数组及预设身份标签 `PERSONA_TAG_PRESETS`（公司老板娘/企业老板/公务员/医生/教师/宝妈/长辈/投资人等）。
+- **WHO**：档案页头部编辑与抽取管线自动合并。
+- **INPUT**：`values: list[str]`（trim 后 1–20 字，≤12 个；抽取侧上限 4 个）。
+- **OUTPUT**：归一化后的 `list[str]`（merge 额外返回 `added: list[str]`）。
+- **HAPPY**：重复/带空白/大小写重复标签自动合并为单条；`GET /api/persons?persona_tag=宝妈` 精确筛选。
+- **EDGE**：空值、纯空格自动丢弃；超长截断至 20 字；超量截断至 12 个；越权更新返回 404。

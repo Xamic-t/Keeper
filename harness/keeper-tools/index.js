@@ -273,6 +273,32 @@ export function apply(ctx) {
 
   ctx.tools.register(
     defineTool({
+      name: 'keeper_general_knowledge',
+      description:
+        '【通用知识库，无需绑定联系人】检索送礼礼仪、茶酒知识（白茶/乌龙/普洱/绿红茶/白酒红酒）、' +
+        '节令往来讲究（中秋/春节/端午）、商务沟通分寸（委婉催款/售后道歉/降温关怀）与送礼避雷常识' +
+        '（控糖/过敏/养猫家庭/孕期）。与私域客户档案工具严格分开：纯常识/礼仪咨询直接调它即可。',
+      parameters: {
+        q: { type: 'string', description: '要咨询的礼仪、茶酒、节令或沟通问题，例如"白茶怎么泡""中秋送长辈注意什么"', required: true },
+        category: {
+          type: 'string',
+          description: '可选分类：etiquette（送礼礼仪）/ tea_wine（茶酒知识）/ festival（节令往来）/ business_comm（商务沟通）/ taboo_care（避雷常识）',
+        },
+        limit: { type: 'integer', description: '返回几条，默认 5，最大 10' },
+      },
+      output: jsonOutput('通用礼仪与常识知识条目'),
+      async execute(args) {
+        return await get('/api/assistant/knowledge', {
+          q: args.q,
+          category: args.category,
+          limit: args.limit,
+        })
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
       name: 'keeper_create_todo',
       description:
         '建一条待办。用户说"提醒我""记一下要做什么""11 月 4 号要准备礼物"时用。' +
@@ -331,8 +357,7 @@ export function apply(ctx) {
       name: 'keeper_add_fact',
       description:
         '记一条关于某人的事实（喜好 / 忌讳 / 家庭 / 处境 / 情绪 / 长期身份）。用户说了新情况时用。' +
-        '这条只会进"待确认"队列，用户点过才算进档案——所以可以直接记，' +
-        '但要如实告诉用户"先记下了，你去确认一下"。' +
+        'v1.1.0 起会直接生效写入该联系人档案（支持随时撤销），所以如实告诉用户"已帮你记下，不对可随时撤销"。' +
         'category 必须是下面 6 类之一，填错后端会返回 ok=false（不会替你改类别）。',
       parameters: {
         person: { type: 'string', description: '关于谁，填昵称', required: true },

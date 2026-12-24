@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     # ---- 应用 ----
     app_name: str = "Keeper"
     app_env: str = "dev"
-    app_version: str = "1.0.8"
+    app_version: str = "1.1.0"
 
     # ---- 数据库 ----
     # 应用运行时使用：普通角色（NOSUPERUSER NOBYPASSRLS），受 RLS 约束。
@@ -86,6 +86,13 @@ class Settings(BaseSettings):
     # 一轮的**整轮**上限（含两次 JSON 重试 + 主备切换 + 纯文本兜底），超了直接给人话 + 空动作。
     # 4096 token 在 deepseek-flash 上实测约 12–18 秒写完，20 秒卡得太紧，给到 45 秒。
     assistant_budget_s: float = Field(default=45.0, gt=0, le=120)
+
+    # ---- v1.1.0 只读排障与评测中台（Judge 可选独立配置，未填回退 DeepSeek）----
+    # 内测阶段默认 False（管理员可只读排障并强制审计）；商业化开启后改为 True（须用户 24h 授权）
+    support_require_user_consent: bool = False
+    eval_judge_api_key: SecretStr | None = None
+    eval_judge_base_url: str | None = None
+    eval_judge_model: str | None = None
 
     # ---- 推送 ----
     wecom_webhook: str | None = None

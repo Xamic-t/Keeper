@@ -560,7 +560,7 @@ onUnmounted(clearTimers)
       </button>
     </div>
 
-    <PageHeader title="确认" :subtitle="headerSubtitle">
+    <PageHeader title="记录核对" :subtitle="headerSubtitle">
       <template v-if="factTotal > 0" #action>
         <KButton
           variant="line"
@@ -572,6 +572,12 @@ onUnmounted(clearTimers)
         </KButton>
       </template>
     </PageHeader>
+
+    <div
+      class="mb-4 rounded-[var(--radius-md)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--text-primary)]"
+    >
+      v1.1.0 起，AI 抽取结果默认直接自动入档，你可在「今日」或档案页通过提示条一键撤销。本页仅保留历史待审与异常项兜底处理。
+    </div>
 
     <div v-if="!rawInputId" class="mb-4 max-w-[260px]">
       <KSegmented

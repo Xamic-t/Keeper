@@ -3,22 +3,17 @@ import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { TaskItem, TodayView } from '@/api/types'
+import type { PerceptionDecisionOut, RawInputOut, TaskItem, TodayView } from '@/api/types'
+import { v110Api } from '@/api/v110'
+import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
+import BadCaseReportModal from '@/components/BadCaseReportModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { useCalendarStore } from '@/stores/calendar'
+import CooldownInquiryCard from '@/components/perception/CooldownInquiryCard.vue'
+import PerceptionTierCard from '@/components/perception/PerceptionTierCard.vue'
+import SilentWatchDrawer from '@/components/perception/SilentWatchDrawer.vue'
 import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
-import {
-  KBadge,
-  KButton,
-  KCheck,
-  KEmpty,
-  KIcon,
-  KSkeleton,
-  SealMark,
-  SectionHeader,
-  useToast,
-} from '@/ui'
+import { KButton, KCheck, KEmpty, KIcon, KSkeleton, useToast } from '@/ui'
 
 const TodoEditDrawer = defineAsyncComponent(() => import('@/components/TodoEditDrawer.vue'))
 const TodoTemplatesSheet = defineAsyncComponent(
@@ -29,9 +24,13 @@ const router = useRouter()
 const toast = useToast()
 const todayBadge = useTodayBadgeStore()
 const todayStore = useTodayStore()
-const calendarStore = useCalendarStore()
 
 const view = ref<TodayView | null>(todayStore.view)
+const perceptionItems = ref<PerceptionDecisionOut[]>([])
+const silentWatchCount = ref(0)
+const perceptionBusyId = ref<number | null>(null)
+const latestAutoBatch = ref<{ logId: number; count: number } | null>(null)
+
 const drawerOpen = ref(false)
 const drawerMounted = ref(false)
 const templatesOpen = ref(false)
@@ -40,13 +39,17 @@ const editingTask = ref<TaskItem | null>(null)
 const loading = ref(todayStore.view === null)
 const error = ref('')
 
-/** 本地记录本次勾掉的项，勾完本地更新视图不抖动 */
+const badCaseOpen = ref(false)
+const badCaseTarget = ref({
+  sourceChannel: 'reminder' as 'reminder' | 'extract',
+  rawInput: '',
+  rawOutput: '',
+})
+
+/** 本地乐观更新：勾掉不整页重拉，防跳动 */
 const doneKeys = ref<Set<string>>(new Set())
-const convertedIds = ref<Set<number>>(new Set())
-const regeneratingId = ref<number | null>(null)
 const inFlightKeys = ref<Set<string>>(new Set())
 const showDone = ref(false)
-const weekLoaded = ref(false)
 const ONBOARDING_DISMISS_KEY = 'keeper-onboarding-dismissed'
 const onboardingDismissed = ref(window.localStorage.getItem(ONBOARDING_DISMISS_KEY) === '1')
 
@@ -59,29 +62,65 @@ function dismissOnboarding() {
   window.localStorage.setItem(ONBOARDING_DISMISS_KEY, '1')
 }
 
-function showError(err: unknown, fallback: string) {
-  error.value = err instanceof Error ? err.message : fallback
-}
-
-function localTodayIso(): string {
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
-function addDaysIso(base: Date, delta: number): string {
-  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 const todayOverline = computed(() => {
   const now = new Date()
   const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-  return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${days[now.getDay()]}`
+  return `${now.getMonth() + 1}月${now.getDate()}日 · ${days[now.getDay()]}`
 })
 
-async function load(opts?: { silent?: boolean }) {
+const t1Items = computed(() =>
+  perceptionItems.value.filter((item) => item.tier === 'T1' && item.action !== 'T3_INQUIRY'),
+)
+const t2Items = computed(() =>
+  perceptionItems.value.filter((item) => item.tier === 'T2' && item.action !== 'T3_INQUIRY'),
+)
+const t3InquiryItems = computed(() =>
+  perceptionItems.value.filter((item) => item.action === 'T3_INQUIRY'),
+)
+const t3CareItems = computed(() =>
+  perceptionItems.value.filter((item) => item.tier === 'T3' && item.action !== 'T3_INQUIRY'),
+)
+
+function keyOf(task: { type: string; source_id: number | null }) {
+  return `${task.type}-${task.source_id}`
+}
+
+const openReminders = computed(() =>
+  (view.value?.tasks ?? []).filter(
+    (t) => t.type === 'reminder' && !doneKeys.value.has(keyOf(t)),
+  ),
+)
+const openTodos = computed(() =>
+  (view.value?.tasks ?? []).filter((t) => t.type === 'todo' && !doneKeys.value.has(keyOf(t))),
+)
+const doneTodos = computed(() =>
+  (view.value?.tasks ?? []).filter((t) => t.type === 'todo' && doneKeys.value.has(keyOf(t))),
+)
+
+const summaryLine = computed(() => {
+  const total =
+    perceptionItems.value.length + openReminders.value.length + openTodos.value.length
+  if (total === 0) return '今天没有迫切要联系或处理的事。'
+  const parts: string[] = []
+  if (perceptionItems.value.length > 0) parts.push(`${perceptionItems.value.length} 条关系感知`)
+  if (openReminders.value.length > 0) parts.push(`${openReminders.value.length} 条日历提醒`)
+  if (openTodos.value.length > 0) parts.push(`${openTodos.value.length} 件待办`)
+  return parts.join(' · ')
+})
+
+function dueInfo(due: string | null): { text: string; urgent: boolean } | null {
+  if (!due) return null
+  const at = new Date(`${due}T00:00:00`)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const diff = Math.round((at.getTime() - today.getTime()) / 86400000)
+  if (diff === 0) return { text: '今天', urgent: true }
+  if (diff === 1) return { text: '明天', urgent: false }
+  if (diff < 0) return { text: `逾期 ${-diff} 天`, urgent: true }
+  return { text: `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`, urgent: false }
+}
+
+async function loadToday(opts?: { silent?: boolean }) {
   const showLoader = !opts?.silent && view.value === null
   if (showLoader) loading.value = true
   try {
@@ -90,112 +129,144 @@ async function load(opts?: { silent?: boolean }) {
     doneKeys.value = new Set()
     todayBadge.syncFromToday(data)
   } catch (err) {
-    showError(err, '今天的数据没取到，刷新试试')
+    error.value = err instanceof Error ? err.message : '今日数据没取到，刷新试试'
   } finally {
     loading.value = false
   }
 }
 
-async function loadWeek() {
-  const now = new Date()
-  const mondayOffset = (now.getDay() + 6) % 7
-  const start = addDaysIso(now, -mondayOffset)
-  const end = addDaysIso(now, 6 - mondayOffset)
+async function loadPerception() {
   try {
-    await calendarStore.load({ from: start, to: end })
-    weekLoaded.value = !calendarStore.error
+    const data = await v110Api.getTodayPerception()
+    perceptionItems.value = data.items ?? []
+    silentWatchCount.value = data.silent_watch_count ?? 0
   } catch {
-    weekLoaded.value = false
+    // 需求感知异常不阻断独立日历与待办主区
   }
 }
 
-function keyOf(task: { type: string; source_id: number | null }) {
-  return `${task.type}-${task.source_id}`
-}
-
-const allReminders = computed(() =>
-  (view.value?.tasks ?? []).filter((t) => t.type === 'reminder'),
-)
-const openReminders = computed(() =>
-  allReminders.value.filter((t) => !doneKeys.value.has(keyOf(t))),
-)
-
-const allTodos = computed(() =>
-  (view.value?.tasks ?? []).filter((t) => t.type === 'todo'),
-)
-const openTodos = computed(() =>
-  allTodos.value.filter((t) => !doneKeys.value.has(keyOf(t))),
-)
-const doneTodos = computed(() =>
-  allTodos.value.filter((t) => doneKeys.value.has(keyOf(t))),
-)
-
-const summaryLine = computed(() => {
-  if (!view.value) return '今天要做的事'
-  const r = openReminders.value.length
-  const t = openTodos.value.length
-  if (r === 0 && t === 0 && view.value.pending_count === 0) {
-    return '今天没有迫切要处理的事。'
-  }
-  const parts: string[] = []
-  if (r > 0) parts.push(`${r} 条提醒`)
-  if (t > 0) parts.push(`${t} 件待办`)
-  if (view.value.pending_count > 0) parts.push(`${view.value.pending_count} 条待确认`)
-  return parts.join('，') + '。'
-})
-
-const weekDays = computed(() => {
-  const now = new Date()
-  const todayStr = localTodayIso()
-  const mondayOffset = (now.getDay() + 6) % 7
-  const labels = ['一', '二', '三', '四', '五', '六', '日']
-  const byDate = new Map<string, { seal: boolean }[]>()
-  for (const ev of calendarStore.items) {
-    const list = byDate.get(ev.day) ?? []
-    list.push({ seal: ev.day === todayStr || ev.type === 'birthday' || ev.type === 'payment_due' })
-    byDate.set(ev.day, list)
-  }
-  for (const td of calendarStore.todos) {
-    if (!td.due_date || td.status === 'done') continue
-    const list = byDate.get(td.due_date) ?? []
-    list.push({ seal: td.due_date === todayStr })
-    byDate.set(td.due_date, list)
-  }
-  return labels.map((wd, idx) => {
-    const iso = addDaysIso(now, idx - mondayOffset)
-    const dayNum = Number(iso.slice(8, 10))
-    return {
-      iso,
-      wd,
-      dayNum,
-      isToday: iso === todayStr,
-      dots: (byDate.get(iso) ?? []).slice(0, 3),
+async function loadLatestAutoBatch() {
+  try {
+    const inputs: RawInputOut[] = await v110Api.listRawInputs(10)
+    const hit = inputs.find(
+      (r) =>
+        r.status === 'done' &&
+        typeof r.extraction_log_id === 'number' &&
+        (r.auto_applied_count ?? 0) > 0,
+    )
+    if (hit && hit.extraction_log_id) {
+      const dismissedKey = `keeper-autoupdate-dismissed-${hit.extraction_log_id}`
+      if (window.localStorage.getItem(dismissedKey) !== '1') {
+        latestAutoBatch.value = {
+          logId: hit.extraction_log_id,
+          count: hit.auto_applied_count ?? 1,
+        }
+      }
     }
-  })
-})
-
-function dueInfo(due: string | null): { text: string; tone: 'seal' | 'ochre' | 'mute' } | null {
-  if (!due) return null
-  const at = new Date(`${due}T00:00:00`)
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const diff = Math.round((at.getTime() - today.getTime()) / 86400000)
-  if (diff === 0) return { text: '今天', tone: 'ochre' }
-  if (diff === 1) return { text: '明天', tone: 'mute' }
-  if (diff === -1) return { text: '逾期 1 天', tone: 'seal' }
-  if (diff < 0) return { text: `逾期 ${-diff} 天`, tone: 'seal' }
-  return { text: `${at.getMonth() + 1}-${String(at.getDate()).padStart(2, '0')}`, tone: 'mute' }
+  } catch {
+    // 非阻断提示条，静默失败
+  }
 }
 
-function remindLabel(task: TaskItem): string {
-  const p = task.remind_policy
-  if (!p || p === 'none') return ''
-  if (p === 'daily') return '每天'
-  if (p === 'weekly') return '每周'
-  const offsets = task.remind_offsets ?? []
-  if (offsets.length === 1 && offsets[0] === 0) return '当天'
-  if (offsets.length > 0) return `提前 ${offsets.join('/')} 天`
-  return '提醒'
+function removePerceptionLocal(personId: number) {
+  perceptionItems.value = perceptionItems.value.filter((item) => item.person_id !== personId)
+}
+
+async function handlePerceptionDone(item: PerceptionDecisionOut) {
+  perceptionBusyId.value = item.person_id
+  try {
+    await v110Api.respondPerception(item.person_id, 'done')
+    removePerceptionLocal(item.person_id)
+    toast.success('已处理')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    perceptionBusyId.value = null
+  }
+}
+
+async function handlePerceptionIgnore(item: PerceptionDecisionOut) {
+  perceptionBusyId.value = item.person_id
+  try {
+    await v110Api.respondPerception(item.person_id, 'ignore')
+    removePerceptionLocal(item.person_id)
+    toast.info('已忽略，近期降低打扰频率')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    perceptionBusyId.value = null
+  }
+}
+
+async function handlePerceptionToTodo(item: PerceptionDecisionOut) {
+  perceptionBusyId.value = item.person_id
+  try {
+    await api.post('/todos', {
+      title: item.headline || `联系${item.nickname}`,
+      person_id: item.person_id,
+      detail: item.script || item.suggestion || undefined,
+    })
+    await v110Api.respondPerception(item.person_id, 'to_todo')
+    removePerceptionLocal(item.person_id)
+    toast.success('已转为待办')
+    void loadToday({ silent: true })
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '转待办失败')
+  } finally {
+    perceptionBusyId.value = null
+  }
+}
+
+async function handleInquiryToTodo(payload: { personId: number; nickname: string; title: string }) {
+  try {
+    await api.post('/todos', {
+      title: payload.title,
+      person_id: payload.personId,
+    })
+    await v110Api.respondPerception(payload.personId, 'to_todo')
+    removePerceptionLocal(payload.personId)
+    toast.success('已转为待办')
+    void loadToday({ silent: true })
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '转待办失败')
+  }
+}
+
+function handleMovedToSilent(personId: number) {
+  removePerceptionLocal(personId)
+  silentWatchCount.value += 1
+}
+
+function handleUnwatched() {
+  silentWatchCount.value = Math.max(0, silentWatchCount.value - 1)
+}
+
+function openBadCaseFromPerception(item: PerceptionDecisionOut) {
+  badCaseTarget.value = {
+    sourceChannel: 'reminder',
+    rawInput: `${item.nickname} · ${(item.reasons ?? []).join('；')}`,
+    rawOutput: `${item.headline} ${item.script}`.trim(),
+  }
+  badCaseOpen.value = true
+}
+
+function openBadCaseFromBanner(payload: { rawInput: string; rawOutput: string }) {
+  badCaseTarget.value = {
+    sourceChannel: 'extract',
+    rawInput: payload.rawInput,
+    rawOutput: payload.rawOutput,
+  }
+  badCaseOpen.value = true
+}
+
+function onAutoBatchDismissed(logId: number) {
+  window.localStorage.setItem(`keeper-autoupdate-dismissed-${logId}`, '1')
+  latestAutoBatch.value = null
+}
+
+function onAutoBatchRevoked() {
+  latestAutoBatch.value = null
+  void loadPerception()
 }
 
 async function toggleDone(task: TaskItem) {
@@ -206,32 +277,26 @@ async function toggleDone(task: TaskItem) {
   const wasDone = doneKeys.value.has(key)
   if (wasDone && task.type !== 'todo') return
 
-  // 乐观更新：零延迟即时生效，接口失败自动回滚并 Toast 提示
   const prevDone = new Set(doneKeys.value)
   const optimistic = new Set(doneKeys.value)
-  if (wasDone) {
-    optimistic.delete(key)
-  } else {
-    optimistic.add(key)
-  }
+  if (wasDone) optimistic.delete(key)
+  else optimistic.add(key)
   doneKeys.value = optimistic
   inFlightKeys.value = new Set(inFlightKeys.value).add(key)
-  error.value = ''
 
   try {
     if (wasDone) {
       await api.patch(`/todos/${task.source_id}`, { status: 'open' })
     } else if (task.type === 'todo') {
       await api.patch(`/todos/${task.source_id}`, { status: 'done' })
-      toast.success('做完了')
+      toast.success('已完成')
     } else {
       await api.post(`/reminders/${task.source_id}/done`)
-      toast.success('做完了')
+      toast.success('已处理')
     }
   } catch (err) {
     doneKeys.value = prevDone
-    const msg = err instanceof Error ? err.message : wasDone ? '改回未完成失败' : '标记完成失败'
-    toast.error(msg)
+    toast.error(err instanceof Error ? err.message : '操作失败')
   } finally {
     const nextFlight = new Set(inFlightKeys.value)
     nextFlight.delete(key)
@@ -257,482 +322,311 @@ function openEdit(task: TaskItem) {
   drawerOpen.value = true
 }
 
-async function onSaved() {
-  await load({ silent: true })
-}
-
-async function toTodo(sourceId: number | null) {
-  if (!sourceId || convertedIds.value.has(sourceId)) return
-  error.value = ''
-  try {
-    await api.post(`/reminders/${sourceId}/to-todo`)
-    convertedIds.value = new Set(convertedIds.value).add(sourceId)
-    toast.success('已转成待办')
-    await load()
-  } catch (err) {
-    showError(err, '转待办失败')
-  }
-}
-
-async function regenerateReminder(sourceId: number | null) {
-  if (!sourceId || regeneratingId.value !== null) return
-  regeneratingId.value = sourceId
-  error.value = ''
-  try {
-    await api.post(`/reminders/${sourceId}/regenerate`, undefined, { timeoutMs: 60_000 })
-    toast.success('已换一句建议')
-    await load()
-  } catch (err) {
-    showError(err, '换一句失败，稍后试试')
-  } finally {
-    regeneratingId.value = null
-  }
-}
-
 onMounted(() => {
-  void load()
-  void loadWeek()
+  void loadToday()
+  void loadPerception()
+  void loadLatestAutoBatch()
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-[1040px]">
-    <PageHeader :overline="todayOverline" title="今日" :subtitle="summaryLine" />
+  <div class="mx-auto max-w-[720px] space-y-5">
+    <PageHeader :overline="todayOverline" title="今日" :subtitle="summaryLine">
+      <template #action>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-[44px] items-center rounded-[var(--radius-sm)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+            data-testid="today-manage-templates"
+            @click="openTemplates"
+          >
+            模板
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-[40px] items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3.5 text-[13.5px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-85"
+            data-testid="today-new-todo"
+            @click="openCreate"
+          >
+            <KIcon name="plus" :size="15" :stroke-width="2.2" />
+            <span>待办</span>
+          </button>
+        </div>
+      </template>
+    </PageHeader>
 
-    <!-- 错误提示放在链外（R4-02） -->
     <div
       v-if="error"
       role="alert"
-      class="mb-4 rounded-[10px] bg-ochre-soft px-3.5 py-2.5 text-[13.5px] text-ochre"
+      class="rounded-[var(--radius-md)] bg-[var(--semantic-warning-soft)] px-4 py-2.5 text-[13.5px] text-[var(--semantic-warning)]"
     >
       {{ error }}
     </div>
 
-    <KSkeleton v-if="loading" variant="today" />
-
+    <!-- 单行轻提示（替代旧重开箱卡） -->
     <div
-      v-else-if="view"
-      class="k-fade-in flex flex-col @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-14"
+      v-if="showOnboarding"
+      class="flex items-center justify-between gap-3 rounded-[var(--radius-md)] bg-[var(--bg-surface)] px-4 py-2.5 text-[13px] shadow-[var(--shadow-card)]"
     >
-      <!-- 主栏 -->
-      <div class="contents @[900px]/app:block">
-        <!-- 新手 3 步开箱引导卡（仅 0 联系人账号展示，入档后自动隐身） -->
-        <section
-          v-if="showOnboarding"
-          data-testid="today-onboarding-card"
-          class="order-0 mb-6 rounded-[12px] border border-line bg-surface p-5"
+      <span class="text-[var(--text-secondary)]">
+        先
+        <button
+          type="button"
+          class="font-medium text-[var(--accent)] hover:underline"
+          @click="router.push({ name: 'persons', query: { import: '1' } })"
         >
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <p class="text-[11.5px] font-semibold tracking-[0.06em] text-seal">开箱指引</p>
-              <h2 class="mt-1 font-serif text-[20px] font-bold leading-snug text-ink">
-                三步上手，把老客装进档案
-              </h2>
-              <p class="mt-1 text-[13px] text-ink-2">
-                已有联系人入档后本指引会自动隐身，绝不打扰日常使用。
-              </p>
-            </div>
-            <button
-              type="button"
-              class="shrink-0 text-[12.5px] text-ink-3 hover:text-ink"
-              @click="dismissOnboarding"
-            >
-              暂不显示
-            </button>
-          </div>
-
-          <ol class="mt-4 divide-y divide-line border-t border-line text-[13.5px]">
-            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div>
-                <span class="font-medium text-ink">① 导入老客表或传 1 张聊天截图</span>
-                <p class="mt-0.5 text-[12.5px] text-ink-3">
-                  支持 Excel / CSV 批量导入查重，或直接上传微信截图让系统抽取。
-                </p>
-              </div>
-              <div class="flex shrink-0 items-center gap-2">
-                <KButton
-                  variant="primary"
-                  size="sm"
-                  data-testid="onboarding-import-persons"
-                  @click="router.push({ name: 'persons', query: { import: '1' } })"
-                >
-                  导入名单
-                </KButton>
-                <KButton
-                  variant="line"
-                  size="sm"
-                  @click="router.push({ name: 'ingest' })"
-                >
-                  传 1 张图
-                </KButton>
-              </div>
-            </li>
-
-            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div>
-                <span class="font-medium text-ink">② 确认页核对并盖章入档</span>
-                <p class="mt-0.5 text-[12.5px] text-ink-3">
-                  {{
-                    view.pending_count > 0
-                      ? `当前已有 ${view.pending_count} 条待确认，点开即可一键入档。`
-                      : 'AI 抽取的所有新人与事实都会先进确认队列，经你点头才算数。'
-                  }}
-                </p>
-              </div>
-              <KButton
-                variant="line"
-                size="sm"
-                @click="router.push({ name: 'confirm' })"
-              >
-                去确认
-              </KButton>
-            </li>
-
-            <li class="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div>
-                <span class="font-medium text-ink">③ 配置企微 / PushPlus 推送</span>
-                <p class="mt-0.5 text-[12.5px] text-ink-3">
-                  {{
-                    view.onboarding?.has_channel
-                      ? '已配置推送通道，生日与结款到期会自动提醒。'
-                      : '配好推送通道后，重要客人生日、结款与回访提醒会自动送达。'
-                  }}
-                </p>
-              </div>
-              <KButton
-                variant="line"
-                size="sm"
-                @click="router.push({ name: 'settings', query: { tab: 'remind' } })"
-              >
-                {{ view.onboarding?.has_channel ? '已配置' : '去配置' }}
-              </KButton>
-            </li>
-          </ol>
-        </section>
-        <!-- 该联系的（提醒） -->
-        <section v-if="openReminders.length" class="order-1 mt-6 @[900px]/app:mt-0">
-          <SectionHeader title="该联系的" :count="openReminders.length" />
-          <TransitionGroup name="k-list" tag="div" class="divide-y divide-line">
-            <article v-for="task in openReminders" :key="keyOf(task)" class="py-[18px]">
-              <div
-                class="flex items-center gap-2 text-[12px] font-semibold tracking-[0.05em]"
-                :class="
-                  dueInfo(task.due)?.tone === 'seal' || dueInfo(task.due)?.text === '今天'
-                    ? 'text-seal'
-                    : 'text-ink-3'
-                "
-              >
-                <span class="h-3 w-[3px] rounded-sm bg-current" />
-                <span>提醒</span>
-                <span v-if="dueInfo(task.due)" class="num">
-                  · {{ dueInfo(task.due)?.text === '今天' ? '今天到期' : dueInfo(task.due)?.text }}
-                </span>
-              </div>
-
-              <h3 class="mt-2 font-serif text-[18.5px] font-bold leading-[1.45] text-ink">
-                {{ task.title }}
-              </h3>
-              <p v-if="task.subtitle" class="mt-1.5 text-[14.5px] leading-[1.75] text-ink-2">
-                {{ task.subtitle }}
-              </p>
-
-              <div class="mt-3 flex flex-wrap items-center gap-2">
-                <KButton
-                  variant="line"
-                  size="sm"
-                  :disabled="Boolean(task.source_id && convertedIds.has(task.source_id))"
-                  @click="toTodo(task.source_id)"
-                >
-                  {{ task.source_id && convertedIds.has(task.source_id) ? '已转待办' : '转待办' }}
-                </KButton>
-                <RouterLink
-                  v-if="task.person_id"
-                  :to="{ name: 'person', params: { id: task.person_id } }"
-                  class="inline-flex h-8 items-center rounded-[8px] px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-line hover:text-ink"
-                >
-                  看档案
-                </RouterLink>
-                <KButton
-                  variant="text"
-                  size="sm"
-                  :loading="regeneratingId === task.source_id"
-                  :disabled="inFlightKeys.has(keyOf(task)) || regeneratingId !== null"
-                  @click="regenerateReminder(task.source_id)"
-                >
-                  换一句
-                </KButton>
-                <KButton
-                  variant="text"
-                  size="sm"
-                  :disabled="inFlightKeys.has(keyOf(task))"
-                  @click="toggleDone(task)"
-                >
-                  已处理
-                </KButton>
-                <KBadge
-                  v-if="task.unsent"
-                  tone="ochre"
-                  class="ml-auto"
-                  :title="task.unsent_reason ?? '没有推送出去'"
-                >
-                  未推送
-                </KBadge>
-              </div>
-            </article>
-          </TransitionGroup>
-        </section>
-
-        <!-- 待办 -->
-        <section
-          class="order-2 mt-7"
-          :class="openReminders.length ? '@[900px]/app:mt-8' : '@[900px]/app:mt-0'"
-        >
-          <SectionHeader title="待办" :count="openTodos.length">
-            <template #action>
-              <div class="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="today-manage-templates"
-                  class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-3 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
-                  @click="openTemplates"
-                >
-                  <span>固定待办</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="today-new-todo"
-                  class="relative inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[13px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"
-                  @click="openCreate"
-                >
-                  <KIcon name="plus" :size="14" />
-                  <span>新建</span>
-                </button>
-              </div>
-            </template>
-          </SectionHeader>
-
-          <TransitionGroup v-if="openTodos.length" name="k-list" tag="div" class="divide-y divide-line">
-            <div
-              v-for="task in openTodos"
-              :key="keyOf(task)"
-              class="flex items-start gap-3.5 py-[15px]"
-            >
-              <KCheck
-                :model-value="false"
-                :disabled="inFlightKeys.has(keyOf(task))"
-                :aria-label="`完成：${task.title}`"
-                @update:model-value="toggleDone(task)"
-              />
-              <div
-                class="min-w-0 flex-1 cursor-pointer"
-                :data-testid="`today-todo-${task.source_id}`"
-                @click="openEdit(task)"
-              >
-                <div class="text-[15.5px] leading-[1.5] text-ink">{{ task.title }}</div>
-                <div v-if="task.detail" class="mt-0.5 truncate text-[13px] text-ink-3">
-                  {{ task.detail }}
-                </div>
-                <div class="num mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3">
-                  <RouterLink
-                    v-if="task.person_id"
-                    :to="{ name: 'person', params: { id: task.person_id } }"
-                    class="text-ink-2 hover:text-ink hover:underline"
-                    @click.stop
-                  >
-                    {{ task.subtitle || '看档案' }}
-                  </RouterLink>
-                  <span
-                    v-else-if="task.subtitle && task.subtitle !== task.detail"
-                    class="text-ink-2"
-                  >
-                    {{ task.subtitle }}
-                  </span>
-                  <span
-                    v-if="dueInfo(task.due)"
-                    :class="
-                      dueInfo(task.due)?.tone === 'seal'
-                        ? 'font-semibold text-seal'
-                        : dueInfo(task.due)?.tone === 'ochre'
-                          ? 'font-semibold text-ochre'
-                          : ''
-                    "
-                  >
-                    {{ dueInfo(task.due)?.text }}
-                  </span>
-                  <span v-if="remindLabel(task)" class="inline-flex items-center gap-1">
-                    <KIcon name="bell" :size="12" />
-                    <span>{{ remindLabel(task) }}</span>
-                  </span>
-                </div>
-              </div>
-            </div>
-          </TransitionGroup>
-
-          <KEmpty
-            v-else
-            :title="doneTodos.length ? '今天的待办都做完了。' : '今天没有待办'"
-            :description="doneTodos.length ? '' : '点右上角「新建」，或去投喂几张截图'"
-          />
-
-          <div v-if="doneTodos.length" class="border-t border-line">
-            <button
-              type="button"
-              class="flex items-center gap-1 py-3 text-[13px] text-ink-3 hover:text-ink-2"
-              @click="showDone = !showDone"
-            >
-              <KIcon :name="showDone ? 'down' : 'chev'" :size="14" />
-              <span class="num">已完成 {{ doneTodos.length }}</span>
-            </button>
-            <div v-if="showDone" class="divide-y divide-line">
-              <div
-                v-for="task in doneTodos"
-                :key="keyOf(task)"
-                class="flex items-start gap-3.5 py-3 opacity-65"
-              >
-                <KCheck
-                  :model-value="true"
-                  :disabled="inFlightKeys.has(keyOf(task))"
-                  :aria-label="`取消完成：${task.title}`"
-                  @update:model-value="toggleDone(task)"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="text-[15px] text-ink-3 line-through decoration-line-2">
-                    {{ task.title }}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <p v-if="view.tasks_more > 0" class="mt-3 text-[12.5px] text-ink-3">
-            还有 {{ view.tasks_more }} 条没收进来，可去「日历」查看。
-          </p>
-        </section>
-      </div>
-
-      <!-- 侧栏（桌面右侧固定 / 手机按序混排） -->
-      <aside class="contents @[900px]/app:sticky @[900px]/app:top-6 @[900px]/app:block @[900px]/app:space-y-8">
-        <!-- 待确认印章条（常驻入口，0 条时也保留温和灰态入口，防三步主链断档） -->
-        <section class="order-0">
-          <RouterLink
-            v-if="view.pending_count > 0"
-            :to="{ name: 'confirm' }"
-            data-testid="today-confirm-entry"
-            class="flex w-full items-center gap-3.5 rounded-[14px] bg-seal-soft px-4 py-3.5 transition-transform active:scale-[0.99]"
-          >
-            <SealMark :text="String(view.pending_count)" size="md" />
-            <div class="min-w-0 flex-1">
-              <div class="text-[15px] font-semibold text-ink">条新记录等你确认</div>
-              <div class="truncate text-[12.5px] text-ink-2">
-                {{ view.pending_preview?.content ?? 'AI 抽出来的事实与往来' }}
-              </div>
-            </div>
-            <KIcon name="chev" :size="18" class="shrink-0 text-seal" />
-          </RouterLink>
-          <RouterLink
-            v-else
-            :to="{ name: 'confirm' }"
-            data-testid="today-confirm-entry"
-            class="flex w-full items-center justify-between gap-3 rounded-[12px] border border-line bg-surface/70 px-4 py-3 transition-colors hover:border-line-2 hover:bg-surface"
-          >
-            <div class="min-w-0">
-              <div class="text-[13.5px] font-medium text-ink-2">待确认队列 · 0</div>
-              <div class="mt-0.5 text-[12px] text-ink-3">投喂后提取的新信息会先到这里等你盖章</div>
-            </div>
-            <KIcon name="chev" :size="16" class="shrink-0 text-ink-3" />
-          </RouterLink>
-        </section>
-
-        <!-- 本周条 -->
-        <section v-if="weekLoaded" class="order-3 mt-7 @[900px]/app:mt-0">
-          <SectionHeader title="本周">
-            <template #action>
-              <RouterLink
-                :to="{ name: 'calendar' }"
-                class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
-              >
-                <span>看日历</span>
-                <KIcon name="chev" :size="13" />
-              </RouterLink>
-            </template>
-          </SectionHeader>
-          <div class="grid grid-cols-7 pt-3 pb-1 text-center">
-            <button
-              v-for="day in weekDays"
-              :key="day.iso"
-              type="button"
-              class="flex flex-col items-center gap-1 rounded-[10px] py-1.5 transition-colors hover:bg-line"
-              @click="router.push({ name: 'calendar', query: { date: day.iso } })"
-            >
-              <span class="text-[11px] text-ink-3">{{ day.wd }}</span>
-              <span
-                class="num grid h-8 w-8 place-items-center rounded-full text-[15px] font-medium"
-                :class="day.isToday ? 'bg-seal font-semibold text-white' : 'text-ink'"
-              >
-                {{ day.dayNum }}
-              </span>
-              <span class="flex h-1.5 items-center gap-[3px]">
-                <i
-                  v-for="(dot, di) in day.dots"
-                  :key="di"
-                  class="block h-1 w-1 rounded-full"
-                  :class="dot.seal ? 'bg-seal' : 'bg-ink-3'"
-                />
-              </span>
-            </button>
-          </div>
-        </section>
-
-        <!-- 最近记下的 -->
-        <section class="order-4 mt-7 @[900px]/app:mt-0">
-          <SectionHeader title="最近记下的">
-            <template #action>
-              <RouterLink
-                :to="{ name: 'persons' }"
-                class="inline-flex items-center gap-0.5 text-[13px] text-ink-2 hover:text-ink"
-              >
-                <span>全部</span>
-                <KIcon name="chev" :size="13" />
-              </RouterLink>
-            </template>
-          </SectionHeader>
-          <div v-if="view.recent.length" class="max-h-[320px] divide-y divide-line overflow-y-auto">
-            <RouterLink
-              v-for="(item, index) in view.recent"
-              :key="index"
-              :to="{ name: 'person', params: { id: item.person_id } }"
-              class="flex items-baseline gap-3 py-3 transition-colors hover:bg-line/40"
-            >
-              <span class="min-w-[44px] shrink-0 font-serif text-[14.5px] font-bold text-ink">
-                {{ item.nickname }}
-              </span>
-              <span class="min-w-0 flex-1 truncate text-[14px] text-ink-2">
-                {{ item.content }}
-              </span>
-            </RouterLink>
-          </div>
-          <KEmpty v-else title="还没有记录" description="投喂后这里会显示你记住的事" />
-        </section>
-      </aside>
+          导入老客表
+        </button>
+        或去投喂一张聊天截图，AI 会自动帮你建档。
+      </span>
+      <button
+        type="button"
+        class="shrink-0 text-[12px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+        @click="dismissOnboarding"
+      >
+        知道了
+      </button>
     </div>
 
-    <div v-else class="py-8 text-[14px] text-ink-3">今天的数据没取到。</div>
+    <!-- 轻量自动更新撤销条（替代旧 pending 印章审批卡） -->
+    <AutoUpdateBanner
+      v-if="latestAutoBatch"
+      :log-id="latestAutoBatch.logId"
+      :count="latestAutoBatch.count"
+      @revoked="onAutoBatchRevoked"
+      @dismissed="onAutoBatchDismissed"
+      @report="openBadCaseFromBanner"
+    />
 
-    <p v-if="view?.degraded" class="mt-6 text-[12.5px] text-ochre">
-      部分数据没能取全，稍后刷新看看。
-    </p>
+    <KSkeleton v-if="loading" variant="today" />
+
+    <div v-else class="k-fade-in space-y-6">
+      <!-- 1. 需求感知分档流：T1 > T2 > T3（降温确认卡） -->
+      <section v-if="t1Items.length" class="space-y-2.5" data-testid="today-tier-t1">
+        <div class="type-caption px-1 text-[var(--semantic-urgent)]">优先关心 · T1</div>
+        <PerceptionTierCard
+          v-for="item in t1Items"
+          :key="`p-${item.person_id}`"
+          :item="item"
+          :busy="perceptionBusyId === item.person_id"
+          @done="handlePerceptionDone"
+          @to-todo="handlePerceptionToTodo"
+          @ignore="handlePerceptionIgnore"
+          @report="openBadCaseFromPerception"
+        />
+      </section>
+
+      <section v-if="t2Items.length" class="space-y-2.5" data-testid="today-tier-t2">
+        <div class="type-caption px-1 text-[var(--text-tertiary)]">适合聊聊 · T2</div>
+        <PerceptionTierCard
+          v-for="item in t2Items"
+          :key="`p-${item.person_id}`"
+          :item="item"
+          :busy="perceptionBusyId === item.person_id"
+          @done="handlePerceptionDone"
+          @to-todo="handlePerceptionToTodo"
+          @ignore="handlePerceptionIgnore"
+          @report="openBadCaseFromPerception"
+        />
+      </section>
+
+      <section
+        v-if="t3InquiryItems.length || t3CareItems.length"
+        class="space-y-2.5"
+        data-testid="today-tier-t3"
+      >
+        <div class="type-caption px-1 text-[var(--text-tertiary)]">温和留意 · T3</div>
+        <CooldownInquiryCard
+          v-for="item in t3InquiryItems"
+          :key="`inq-${item.person_id}`"
+          :item="item"
+          @moved-to-silent="handleMovedToSilent"
+          @resolved="removePerceptionLocal"
+          @to-todo="handleInquiryToTodo"
+        />
+        <PerceptionTierCard
+          v-for="item in t3CareItems"
+          :key="`p-${item.person_id}`"
+          :item="item"
+          :busy="perceptionBusyId === item.person_id"
+          @done="handlePerceptionDone"
+          @to-todo="handlePerceptionToTodo"
+          @ignore="handlePerceptionIgnore"
+          @report="openBadCaseFromPerception"
+        />
+      </section>
+
+      <!-- 2. 独立通道：固定日历提醒（不受静默观察拦截） -->
+      <section v-if="openReminders.length" class="space-y-2">
+        <div class="flex items-center justify-between px-1">
+          <span class="type-caption text-[var(--text-tertiary)]">日历提醒</span>
+          <RouterLink
+            :to="{ name: 'calendar' }"
+            class="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-[var(--accent)]"
+          >
+            <span>查看日历</span>
+            <KIcon name="chev" :size="13" />
+          </RouterLink>
+        </div>
+
+        <div class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]">
+          <div
+            v-for="task in openReminders"
+            :key="keyOf(task)"
+            class="flex items-start justify-between gap-3 px-4 py-3.5"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="type-headline text-[var(--text-primary)]">{{ task.title }}</span>
+                <span
+                  v-if="dueInfo(task.due)"
+                  class="num rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  :class="
+                    dueInfo(task.due)?.urgent
+                      ? 'bg-[var(--semantic-urgent-soft)] text-[var(--semantic-urgent)]'
+                      : 'bg-[var(--bg-grouped)] text-[var(--text-tertiary)]'
+                  "
+                >
+                  {{ dueInfo(task.due)?.text }}
+                </span>
+              </div>
+              <p v-if="task.subtitle" class="type-subhead mt-0.5 text-[var(--text-secondary)]">
+                {{ task.subtitle }}
+              </p>
+            </div>
+            <KButton
+              variant="line"
+              size="sm"
+              class="shrink-0"
+              :disabled="inFlightKeys.has(keyOf(task))"
+              @click="toggleDone(task)"
+            >
+              已处理
+            </KButton>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 今日待办 -->
+      <section class="space-y-2">
+        <div class="flex items-center justify-between px-1">
+          <span class="type-caption text-[var(--text-tertiary)]">
+            今日待办
+            <span v-if="openTodos.length" class="num ml-1">{{ openTodos.length }}</span>
+          </span>
+          <RouterLink
+            v-if="!openReminders.length"
+            :to="{ name: 'calendar' }"
+            class="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-[var(--accent)]"
+          >
+            <span>查看日历</span>
+            <KIcon name="chev" :size="13" />
+          </RouterLink>
+        </div>
+
+        <div
+          v-if="openTodos.length"
+          class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
+        >
+          <div
+            v-for="task in openTodos"
+            :key="keyOf(task)"
+            class="flex items-start gap-3 px-4 py-3.5"
+          >
+            <KCheck
+              :model-value="false"
+              :disabled="inFlightKeys.has(keyOf(task))"
+              :aria-label="`完成：${task.title}`"
+              @update:model-value="toggleDone(task)"
+            />
+            <div
+              class="min-w-0 flex-1 cursor-pointer"
+              :data-testid="`today-todo-${task.source_id}`"
+              @click="openEdit(task)"
+            >
+              <div class="text-[15px] leading-snug text-[var(--text-primary)]">
+                {{ task.title }}
+              </div>
+              <div
+                v-if="task.subtitle || dueInfo(task.due)"
+                class="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-[var(--text-tertiary)]"
+              >
+                <span v-if="task.subtitle">{{ task.subtitle }}</span>
+                <span
+                  v-if="dueInfo(task.due)"
+                  :class="dueInfo(task.due)?.urgent ? 'font-medium text-[var(--semantic-urgent)]' : ''"
+                >
+                  {{ dueInfo(task.due)?.text }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="perceptionItems.length === 0 && openReminders.length === 0"
+          class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] py-8 shadow-[var(--shadow-card)]"
+        >
+          <KEmpty
+            title="今天清清爽爽"
+            description="没有待处理的感知提醒或待办，安心准备下播或去和客户聊聊天。"
+          />
+        </div>
+
+        <div v-if="doneTodos.length" class="pt-1">
+          <button
+            type="button"
+            class="flex items-center gap-1 px-1 py-1.5 text-[12.5px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+            @click="showDone = !showDone"
+          >
+            <KIcon :name="showDone ? 'down' : 'chev'" :size="13" />
+            <span class="num">已完成 {{ doneTodos.length }}</span>
+          </button>
+          <div
+            v-if="showDone"
+            class="mt-1 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] opacity-70 shadow-[var(--shadow-card)]"
+          >
+            <div
+              v-for="task in doneTodos"
+              :key="keyOf(task)"
+              class="flex items-center gap-3 px-4 py-3"
+            >
+              <KCheck
+                :model-value="true"
+                :disabled="inFlightKeys.has(keyOf(task))"
+                :aria-label="`取消完成：${task.title}`"
+                @update:model-value="toggleDone(task)"
+              />
+              <span class="text-[14.5px] text-[var(--text-tertiary)] line-through">
+                {{ task.title }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 静默观察折叠抽屉 -->
+      <SilentWatchDrawer :count="silentWatchCount" @unwatched="handleUnwatched" />
+    </div>
 
     <TodoEditDrawer
       v-if="drawerMounted"
       v-model:show="drawerOpen"
       :task="editingTask"
-      @saved="onSaved"
+      @saved="loadToday({ silent: true })"
     />
 
     <TodoTemplatesSheet
       v-if="templatesMounted"
       v-model:open="templatesOpen"
-      @changed="load({ silent: true })"
+      @changed="loadToday({ silent: true })"
+    />
+
+    <BadCaseReportModal
+      v-model:open="badCaseOpen"
+      :source-channel="badCaseTarget.sourceChannel"
+      :raw-input="badCaseTarget.rawInput"
+      :raw-output="badCaseTarget.rawOutput"
     />
   </div>
 </template>

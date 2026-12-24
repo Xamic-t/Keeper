@@ -64,6 +64,10 @@ class AgentRun(SQLModel, table=True):
     prompt_tokens: int | None = Field(default=None)
     completion_tokens: int | None = Field(default=None)
     total_tokens: int | None = Field(default=None)
+    cache_read_tokens: int | None = Field(default=None)
+    llm_steps: int | None = Field(default=None)
+    first_step_ms: int | None = Field(default=None)
+    stop_reason: str | None = Field(default=None, max_length=32)
     status: str = Field(max_length=16, nullable=False)
     error: str | None = Field(default=None, sa_column=Column(Text))
     started_at: datetime = Field(

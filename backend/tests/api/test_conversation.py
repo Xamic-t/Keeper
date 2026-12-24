@@ -211,10 +211,10 @@ async def test_create_event_with_person(
 async def test_add_fact_only_creates_pending(
     client: httpx.AsyncClient, single_user: Account, fake_model: dict
 ) -> None:
-    """AI 不许直接写档案：记事实只能落 pending，等用户在确认页点过。"""
+    """v1.1.0 模块 1：记事实直写 confirmed 立即生效，保留 captured_by='chat' 与撤销能力。"""
     await _person(single_user)
     fake_model["payload"] = {
-        "reply": "记下了，等你确认。",
+        "reply": "记下了，已直接入档。",
         "actions": [
             {
                 "type": "add_fact",
@@ -232,7 +232,9 @@ async def test_add_fact_only_creates_pending(
 
     async with rls_session(single_user.id) as session:
         fact = (await session.execute(select(Fact))).scalars().one()
-    assert fact.status == "pending"
+    assert fact.status == "confirmed"
+    assert fact.last_confirmed_at is not None
+    assert fact.captured_by == "chat"
     assert fact.content == "女儿今年高考"
     assert fact.source_type == "manual"
 

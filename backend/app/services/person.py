@@ -41,7 +41,78 @@ PERSON_EDITABLE = (
     "note",
     "subject_type",
     "profile",
+    "persona_tags",
 )
+# v1.1.0 模块 2：常见人物身份/人群小标签预设（档案页一键选用，也允许自定义）
+PERSONA_TAG_PRESETS: tuple[str, ...] = (
+    "公司老板娘",
+    "企业老板",
+    "企业高管",
+    "公务员",
+    "医生",
+    "教师",
+    "宝妈",
+    "全职太太",
+    "长辈",
+    "投资人",
+    "律师",
+    "金融从业",
+    "创业者",
+    "个体店主",
+    "自由职业",
+    "主播同行",
+    "技术专家",
+    "设计师",
+)
+MAX_PERSONA_TAGS = 12
+MAX_PERSONA_TAG_LENGTH = 20
+
+
+def normalize_persona_tags(
+    values: list[str] | tuple[str, ...] | None,
+    *,
+    max_tags: int = MAX_PERSONA_TAGS,
+    max_length: int = MAX_PERSONA_TAG_LENGTH,
+) -> list[str]:
+    """清洗人物身份/人群小标签：trim、去空、限长、保序去重、限数量。"""
+    if not values:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        tag = str(raw or "").strip()
+        if not tag:
+            continue
+        tag = tag[:max_length].strip()
+        key = tag.lower()
+        if tag and key not in seen:
+            seen.add(key)
+            cleaned.append(tag)
+        if len(cleaned) >= max_tags:
+            break
+    return cleaned
+
+
+def merge_persona_tags(
+    existing: list[str] | None,
+    incoming: list[str] | None,
+    *,
+    max_tags: int = MAX_PERSONA_TAGS,
+) -> tuple[list[str], list[str]]:
+    """无损合并抽取到的人群标签，返回 (合并后完整列表, 本次新增的标签列表)。"""
+    base = normalize_persona_tags(existing, max_tags=max_tags)
+    existing_keys = {item.lower() for item in base}
+    added: list[str] = []
+    for raw in normalize_persona_tags(incoming, max_tags=max_tags):
+        if len(base) >= max_tags:
+            break
+        key = raw.lower()
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        base.append(raw)
+        added.append(raw)
+    return base, added
 RELATIONSHIP_EDITABLE = (
     "roles",
     "stage",
@@ -193,8 +264,9 @@ async def list_persons(
     limit: int,
     keyword: str | None = None,
     circle: str | None = None,
+    persona_tag: str | None = None,
 ) -> tuple[list[PersonSummary], int]:
-    """分页查人，关键词默认跨两层全局搜索；无关键词时按 circle 筛选。"""
+    """分页查人，关键词默认跨两层全局搜索；无关键词时按 circle / persona_tag 筛选。"""
     rows_stmt = select(Person, Relationship).join(Relationship, Relationship.person_id == Person.id)
     count_stmt = (
         select(func.count())
@@ -211,12 +283,18 @@ async def list_persons(
         condition = or_(
             Person.nickname.ilike(pattern, escape="\\"),
             cast(Person.aliases, String).ilike(pattern, escape="\\"),
+            cast(Person.persona_tags, String).ilike(pattern, escape="\\"),
         )
         rows_stmt = rows_stmt.where(condition)
         count_stmt = count_stmt.where(condition)
     elif circle in CIRCLES:
         rows_stmt = rows_stmt.where(Relationship.circle == circle)
         count_stmt = count_stmt.where(Relationship.circle == circle)
+
+    cleaned_persona_tag = (persona_tag or "").strip()
+    if cleaned_persona_tag:
+        rows_stmt = rows_stmt.where(Person.persona_tags.contains([cleaned_persona_tag]))
+        count_stmt = count_stmt.where(Person.persona_tags.contains([cleaned_persona_tag]))
 
     rows_stmt = (
         rows_stmt.order_by(Person.updated_at.desc(), Person.id.desc()).offset(offset).limit(limit)
@@ -312,15 +390,15 @@ async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDeta
             select(
                 select(func.count())
                 .select_from(Fact)
-                .where(Fact.person_id == person_id)
+                .where(Fact.person_id == person_id, Fact.status == "confirmed")
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Ledger)
-                .where(Ledger.person_id == person_id)
+                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Event)
-                .where(Event.person_id == person_id)
+                .where(Event.person_id == person_id, Event.status == "confirmed")
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Todo)
@@ -357,6 +435,7 @@ async def create_person(
     detected_name_confidence: float | None = None,
     subject_type: str = "personal",
     profile: dict[str, Any] | None = None,
+    persona_tags: list[str] | None = None,
     circle: str = "core",
 ) -> PersonSummary:
     """建人 + 建关系。两个 insert 在同一事务里，第二个失败要回滚第一个。
@@ -377,6 +456,7 @@ async def create_person(
         detected_name_confidence=detected_name_confidence,
         subject_type=subject_type,
         profile=profile or {},
+        persona_tags=normalize_persona_tags(persona_tags),
     )
     session.add(person)
     await session.flush()  # 拿到自增 id，关系记录要用
@@ -416,6 +496,8 @@ async def update_person(
 
     if "nickname" in values:
         values["nickname"] = str(values["nickname"]).strip()
+    if "persona_tags" in values:
+        values["persona_tags"] = normalize_persona_tags(values["persona_tags"])
 
     # RETURNING 拿回数据库生成的 updated_at，避免提交后再查（提交后 RLS 变量已失效）
     stmt = update(Person).where(Person.id == person_id).values(**values).returning(Person)
@@ -426,6 +508,15 @@ async def update_person(
     await session.commit()
 
     return PersonSummary(person=updated, relationship=relationship, tags=tags)
+
+
+async def set_persona_tags(
+    session: AsyncSession,
+    person_id: int,
+    persona_tags: list[str],
+) -> PersonSummary:
+    """整体更新联系人的身份/人群小标签（去重、trim、限长、限数量）。"""
+    return await update_person(session, person_id, {"persona_tags": persona_tags})
 
 
 async def update_relationship(

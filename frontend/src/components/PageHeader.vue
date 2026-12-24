@@ -23,18 +23,16 @@ const emit = defineEmits<{ (event: 'action'): void }>()
 </script>
 
 <template>
-  <header class="pt-2.5 pb-5 @[900px]/app:pt-[52px] @[900px]/app:pb-[30px]">
+  <header class="pt-3 pb-5 @[900px]/app:pt-10 @[900px]/app:pb-6">
     <div class="flex items-end justify-between gap-4">
       <div class="min-w-0">
-        <div v-if="overline" class="num text-[12px] tracking-[0.08em] text-ink-3">
+        <div v-if="overline" class="type-caption num text-[var(--text-tertiary)]">
           {{ overline }}
         </div>
-        <h1
-          class="mt-1 font-serif text-[32px] font-bold leading-[1.15] tracking-[0.01em] text-ink @[900px]/app:text-[38px]"
-        >
+        <h1 class="type-large-title mt-0.5 text-[var(--text-primary)]">
           {{ title }}
         </h1>
-        <p v-if="subtitle" class="mt-2 text-[14px] text-ink-2">
+        <p v-if="subtitle" class="type-subhead mt-1 text-[var(--text-secondary)]">
           {{ subtitle }}
         </p>
       </div>

@@ -56,7 +56,7 @@ async def test_assistant_temperature_and_add_fact_layer_with_rls(
     )
     assert cross.status_code == 404
 
-    # add_fact 透传 layer="attitude"（只落 pending，带 captured_at）
+    # add_fact 透传 layer="attitude"（v1.1.0 直写 confirmed，仍带 captured_at 与 last_confirmed_at）
     turn_budget.register(alice.id, "batch-c-run")
     try:
         act = await client.post(
@@ -79,9 +79,10 @@ async def test_assistant_temperature_and_add_fact_layer_with_rls(
 
     async with rls_session(alice.id) as session:
         fact = (await session.execute(select(Fact).where(Fact.id == fact_id))).scalar_one()
-        assert fact.status == "pending"
+        assert fact.status == "confirmed"
         assert fact.layer == "attitude"
         assert fact.captured_at is not None
+        assert fact.last_confirmed_at is not None
 
 
 async def test_harness_pool_lru_evicts_oldest_idle_runtime(

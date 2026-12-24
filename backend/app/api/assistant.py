@@ -32,6 +32,7 @@ from app.services import assistant as assistant_service
 from app.services import assistant_token
 from app.services import auth as auth_service
 from app.services import embedding as embedding_service
+from app.services import general_knowledge as knowledge_service
 from app.services import ledger as ledger_service
 from app.services import person as person_service
 from app.services import preference_inference as pref_service
@@ -102,6 +103,7 @@ class PersonBrief(BaseModel):
     circle: str = "core"
     stage: str
     tags: list[str] = []
+    persona_tags: list[str] = []
     last_interaction_at: str | None = None
 
 
@@ -129,6 +131,7 @@ class PersonDetailOut(BaseModel):
     birthday: str | None = None
     taboo: list[str] = []
     tags: list[str] = []
+    persona_tags: list[str] = []
     note: str | None = None
     total_in: str = "0"
     total_out: str = "0"
@@ -193,6 +196,19 @@ async def assistant_today(session: Session) -> dict[str, Any]:
     )
 
 
+def _person_brief(item: Any) -> PersonBrief:
+    last = item.relationship.last_interaction_at
+    return PersonBrief(
+        id=item.person.id or 0,
+        nickname=item.person.nickname,
+        circle=item.relationship.circle,
+        stage=item.relationship.stage,
+        tags=item.tags,
+        persona_tags=list(item.person.persona_tags or []),
+        last_interaction_at=last.isoformat() if last else None,
+    )
+
+
 @router.get("/persons", response_model=DataResponse[PersonListOut], summary="找人")
 async def assistant_persons(
     session: Session,
@@ -206,24 +222,7 @@ async def assistant_persons(
     items, total = await person_service.list_persons(
         session, offset=0, limit=limit, keyword=keyword, circle=effective_circle
     )
-    return ok(
-        PersonListOut(
-            total=total,
-            items=[
-                PersonBrief(
-                    id=item.person.id or 0,
-                    nickname=item.person.nickname,
-                    circle=item.relationship.circle,
-                    stage=item.relationship.stage,
-                    tags=item.tags,
-                    last_interaction_at=item.relationship.last_interaction_at.isoformat()
-                    if item.relationship.last_interaction_at
-                    else None,
-                )
-                for item in items
-            ],
-        )
-    )
+    return ok(PersonListOut(total=total, items=[_person_brief(item) for item in items]))
 
 
 def _person_detail_out(detail: PersonDetailData, dates: list[dict[str, Any]]) -> PersonDetailOut:
@@ -249,6 +248,7 @@ def _person_detail_out(detail: PersonDetailData, dates: list[dict[str, Any]]) ->
         birthday=birthday,
         taboo=[str(item) for item in (relationship.taboo or [])],
         tags=detail.tags,
+        persona_tags=list(detail.person.persona_tags or []),
         note=detail.person.note,
         total_in=str(relationship.total_in),
         total_out=str(relationship.total_out),
@@ -613,6 +613,25 @@ async def assistant_person_temperature(session: Session, person_id: int) -> dict
             factors=dict(data.get("factors") or {}),
         )
     )
+
+
+@router.get(
+    "/knowledge",
+    response_model=DataResponse[dict],
+    summary="检索通用礼仪、茶酒、节令与沟通知识库（无需绑定联系人）",
+)
+async def assistant_general_knowledge(
+    session: Session,
+    q: Annotated[str, Query(max_length=200)] = "",
+    category: Annotated[
+        Literal["etiquette", "tea_wine", "festival", "business_comm", "taboo_care"] | None,
+        Query(),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=10)] = 5,
+) -> dict[str, Any]:
+    """公共通用知识检索（离线确定性，与私域客户档案物理隔离）。"""
+    _ = session
+    return ok(knowledge_service.search_knowledge(q, category=category, limit=limit))
 
 
 # ── 写操作（2026-11-04：Harness 这条路上模型也要能建东西）──────

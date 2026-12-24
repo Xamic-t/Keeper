@@ -34,7 +34,8 @@ def test_v5_prompt_untouched_and_v6_active() -> None:
     assert (prompts_dir / "v5_extract.md").exists()
     assert (prompts_dir / "v6_extract.md").exists()
     assert (prompts_dir / "v7_extract.md").exists()
-    assert extract_service.PROMPT_VERSION == "v7"
+    assert (prompts_dir / "v8_extract.md").exists()
+    assert extract_service.PROMPT_VERSION == "v8"
 
 
 def test_ten_bakery_noise_messages_intercepted_and_mixed_messages_pass() -> None:
@@ -275,14 +276,16 @@ async def test_tier2_ledger_threshold_and_semantic_fact_dedup(
     async with rls_session(single_user.id) as session:
         new_facts = (
             await session.execute(
-                select(Fact).where(Fact.source_id == raw_id, Fact.status == "pending")
+                select(Fact).where(Fact.source_id == raw_id, Fact.status == "confirmed")
             )
         ).scalars().all()
         assert [f.content for f in new_facts] == ["家里养橘猫近期生病住院"]
+        assert new_facts[0].captured_by == "ai_auto"
+        assert new_facts[0].extraction_log_id is not None
 
         new_ledgers = (
             await session.execute(
-                select(Ledger).where(Ledger.source_id == raw_id, Ledger.status == "pending")
+                select(Ledger).where(Ledger.source_id == raw_id, Ledger.status == "confirmed")
             )
         ).scalars().all()
         amounts = sorted(Decimal(item.amount) for item in new_ledgers)

@@ -15,8 +15,12 @@ import type {
 } from '@/api/types'
 import type { LightboxImage } from '@/components/ImageLightbox.vue'
 import PersonsListPane from '@/components/PersonsListPane.vue'
+import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
+import BadCaseReportModal from '@/components/BadCaseReportModal.vue'
+import PersonaTagPills from '@/components/person/PersonaTagPills.vue'
 import PersonRecommendSection from '@/components/person/PersonRecommendSection.vue'
 import PersonTemperatureCard from '@/components/person/PersonTemperatureCard.vue'
+import { v110Api } from '@/api/v110'
 import { useProductsStore } from '@/stores/products'
 import {
   KButton,
@@ -129,6 +133,58 @@ const ledgerSheetMounted = ref(false)
 const manualFactOpen = ref(false)
 const showTagAdder = ref(false)
 const editingFactId = ref<number | null>(null)
+const badCaseOpen = ref(false)
+const badCaseTarget = ref({ rawInput: '', rawOutput: '', sourceChannel: 'extract' as 'extract' | 'recommend' })
+const dismissedLogIds = ref<Set<number>>(new Set())
+
+const latestFactBatch = computed(() => {
+  const counts = new Map<number, number>()
+  for (const f of facts.value) {
+    if (f.extraction_log_id && f.status !== 'revoked' && !dismissedLogIds.value.has(f.extraction_log_id)) {
+      counts.set(f.extraction_log_id, (counts.get(f.extraction_log_id) ?? 0) + 1)
+    }
+  }
+  const latest = [...counts.entries()].sort((a, b) => b[0] - a[0])[0]
+  return latest ? { logId: latest[0], count: latest[1] } : null
+})
+
+const personaTagsModel = computed({
+  get: () => detail.value?.persona_tags ?? [],
+  set: (val: string[]) => {
+    if (detail.value) detail.value.persona_tags = val
+  },
+})
+
+async function revokeFactItem(fact: FactOut) {
+  saving.value = true
+  try {
+    await v110Api.revokeFact(fact.id)
+    facts.value = facts.value.filter((f) => f.id !== fact.id)
+    toast.success('已撤销该条事实')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '撤销失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+function reportFactBadCase(fact: FactOut) {
+  badCaseTarget.value = {
+    sourceChannel: 'extract',
+    rawInput: fact.evidence || fact.raw_text || fact.content,
+    rawOutput: fact.content,
+  }
+  badCaseOpen.value = true
+}
+
+function onAutoBatchRevoked(logId: number) {
+  facts.value = facts.value.filter((f) => f.extraction_log_id !== logId)
+  dismissedLogIds.value = new Set(dismissedLogIds.value).add(logId)
+}
+
+function onAutoBatchDismissed(logId: number) {
+  dismissedLogIds.value = new Set(dismissedLogIds.value).add(logId)
+}
 
 const newTag = reactive({ label: '', category: 'custom' as PersonTagOut['category'] })
 const factForm = reactive({ content: '', weight: 1 })
@@ -638,9 +694,16 @@ async function saveFact(id: number) {
       content: factForm.content.trim(),
       weight: factForm.weight,
     })
+    const idx = facts.value.findIndex((f) => f.id === id)
+    if (idx >= 0) {
+      facts.value[idx] = {
+        ...facts.value[idx],
+        content: factForm.content.trim(),
+        weight: factForm.weight,
+      }
+    }
     editingFactId.value = null
     toast.success('事实已更新')
-    await refreshFactsAndTimeline()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没保存成功')
   } finally {
@@ -860,28 +923,48 @@ watch(personId, (next, prev) => {
         <div class="contents @[900px]/app:block">
           <!-- 头部 + 标签 -->
           <header class="order-1 pt-2 pb-[18px] @[900px]/app:pt-4 @[900px]/app:pb-[22px]">
-            <h1 class="font-serif text-[36px] font-bold leading-[1.15] text-ink">
+            <h1 class="type-title-1 text-[var(--text-primary)]">
               {{ detail.nickname }}
             </h1>
-            <p v-if="detail.aliases.length" class="mt-1 text-[13px] text-ink-3">
+            <p v-if="detail.aliases.length" class="mt-1 text-[13px] text-[var(--text-tertiary)]">
               又称：{{ detail.aliases.join(' · ') }}
             </p>
-            <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13.5px] text-ink-2">
+            <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13.5px] text-[var(--text-secondary)]">
               <span>{{ subjectLabel }}</span>
               <template v-if="rolesText">
-                <span class="h-[3px] w-[3px] rounded-full bg-ink-3" />
+                <span class="h-[3px] w-[3px] rounded-full bg-[var(--text-tertiary)]" />
                 <span>{{ rolesText }}</span>
               </template>
-              <span class="h-[3px] w-[3px] rounded-full bg-ink-3" />
+              <span class="h-[3px] w-[3px] rounded-full bg-[var(--text-tertiary)]" />
               <span>
-                {{ stageLabel }}<span v-if="stageIsManual" class="ml-1 text-[12px] text-ink-3">· 手动</span>
+                {{ stageLabel }}<span v-if="stageIsManual" class="ml-1 text-[12px] text-[var(--text-tertiary)]">· 手动</span>
               </span>
-              <span class="h-[3px] w-[3px] rounded-full bg-ink-3" />
+              <span class="h-[3px] w-[3px] rounded-full bg-[var(--text-tertiary)]" />
               <span>{{ isPool ? '泛客池' : '核心圈' }}</span>
               <template v-if="lastContactText">
-                <span class="h-[3px] w-[3px] rounded-full bg-ink-3" />
+                <span class="h-[3px] w-[3px] rounded-full bg-[var(--text-tertiary)]" />
                 <span class="num">最近联系 {{ lastContactText }}</span>
               </template>
+            </div>
+
+            <!-- v1.1.0 身份/人群小标签（一键增删改，预设 + 自定义） -->
+            <div class="mt-3">
+              <PersonaTagPills
+                v-model="personaTagsModel"
+                :person-id="personId"
+              />
+            </div>
+
+            <!-- 轻量自动更新撤销条（本档案存在自动抽取批次时出现） -->
+            <div v-if="latestFactBatch" class="mt-3.5">
+              <AutoUpdateBanner
+                :log-id="latestFactBatch.logId"
+                :count="latestFactBatch.count"
+                compact
+                @revoked="onAutoBatchRevoked"
+                @dismissed="onAutoBatchDismissed"
+                @report="(p) => { badCaseTarget = { sourceChannel: 'extract', ...p }; badCaseOpen = true }"
+              />
             </div>
 
             <!-- 人设标签 -->
@@ -1002,7 +1085,7 @@ watch(personId, (next, prev) => {
             </p>
           </section>
 
-          <!-- 可推荐产品 / 礼赠灵感（高内聚子组件） -->
+          <!-- 可推荐产品 / 礼赠灵感（双依据推荐） -->
           <PersonRecommendSection
             v-if="showRecommendationSection"
             :inferred-prefs="inferredPrefs"
@@ -1012,6 +1095,7 @@ watch(personId, (next, prev) => {
             :has-product-catalog="hasProductCatalog"
             :preference-fact-count="preferenceFactCount"
             :fact-by-id="factById"
+            :persona-tags="detail.persona_tags"
             @refresh="refreshRecommendations"
             @dismiss="dismissRecommendation"
             @locate-fact="locateEvidenceFact"
@@ -1124,9 +1208,18 @@ watch(personId, (next, prev) => {
                         >
                           <div class="flex items-start justify-between gap-2">
                             <div class="text-[15px] leading-[1.6] text-ink">{{ fact.content }}</div>
-                            <div class="flex shrink-0 items-center gap-1" @click.stop>
+                            <div class="flex shrink-0 items-center gap-0.5" @click.stop>
                               <KButton variant="text" size="sm" @click="startEditFact(fact)">
                                 改
+                              </KButton>
+                              <KButton
+                                v-if="fact.extraction_log_id"
+                                variant="text"
+                                size="sm"
+                                :disabled="saving"
+                                @click="revokeFactItem(fact)"
+                              >
+                                撤销
                               </KButton>
                               <KButton
                                 variant="text"
@@ -1136,6 +1229,15 @@ watch(personId, (next, prev) => {
                               >
                                 删
                               </KButton>
+                              <button
+                                type="button"
+                                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-tertiary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+                                title="报错"
+                                aria-label="报错"
+                                @click="reportFactBadCase(fact)"
+                              >
+                                <KIcon name="thumbsDown" :size="13" />
+                              </button>
                             </div>
                           </div>
                           <div class="num mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px] text-ink-3">
@@ -1431,6 +1533,13 @@ watch(personId, (next, prev) => {
       v-model:show="factLightboxOpen"
       v-model:index="factLightboxIndex"
       :images="factLightboxImages"
+    />
+
+    <BadCaseReportModal
+      v-model:open="badCaseOpen"
+      :source-channel="badCaseTarget.sourceChannel"
+      :raw-input="badCaseTarget.rawInput"
+      :raw-output="badCaseTarget.rawOutput"
     />
   </div>
 </template>

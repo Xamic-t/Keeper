@@ -31,13 +31,18 @@ class Event(SQLModel, table=True):
             name="ck_event_type",
         ),
         CheckConstraint(
-            "status IN ('pending', 'confirmed', 'rejected')",
-            name="ck_event_status",
+            "status IN ('pending', 'confirmed', 'rejected', 'revoked')",
+            name="ck_events_status",
         ),
         Index("ix_event_user_date", "user_id", "occurs_on"),
         Index("ix_event_user_type", "user_id", "type"),
         Index("ix_event_person", "person_id"),
         Index("ix_event_user_status", "user_id", "status"),
+        Index(
+            "ix_events_extraction_log_id",
+            "extraction_log_id",
+            postgresql_where=text("extraction_log_id IS NOT NULL"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -58,6 +63,10 @@ class Event(SQLModel, table=True):
         max_length=20,
         nullable=False,
         sa_column_kwargs={"server_default": "confirmed"},
+    )
+    # v1.1.0（迁移 0033）：关联抽取批次，支持一键整批撤销
+    extraction_log_id: int | None = Field(
+        default=None, foreign_key="extraction_logs.id", ondelete="SET NULL"
     )
     confirmed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     is_done: bool = Field(

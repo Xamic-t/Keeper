@@ -1,0 +1,188 @@
+/* ============================================================================
+ * Keeper v1.1.0 · Apple HIG Design Tokens（单一事实源）
+ * 主题属性：:root（默认跟随系统） / :root[data-theme="light"] / :root[data-theme="dark"]
+ * 规则：业务组件严禁硬编码 hex / rgb，一律引用以下 CSS 变量。
+ * ============================================================================ */
+
+:root {
+  /* ---- 1. 表面与画布层级（Surface & Canvas）---- */
+  --bg-canvas: #F5F5F7;           /* Apple 系统浅灰画布 */
+  --bg-surface: #FFFFFF;          /* 纯白内容表面 / 一级卡片 */
+  --bg-grouped: #EFEFF4;          /* 二级分组背景 / 凹面容器 / 分段控件底槽 */
+  --bg-elevated: #FFFFFF;         /* Sheet / Popover / 抽屉浮层 */
+  --bg-chrome: rgba(245, 245, 247, 0.78); /* 磨砂导航栏 / 底部 Tab（配合 blur） */
+  --bg-scrim: rgba(0, 0, 0, 0.28);        /* Sheet 遮罩 */
+
+  /* ---- 2. Hairline 细边框与分隔线（Borders & Separators）---- */
+  --border-hairline: rgba(60, 60, 67, 0.12); /* 常规分隔线（视网膜屏可配合 0.5px） */
+  --border-subtle: rgba(60, 60, 67, 0.08);   /* 极弱内分割 */
+  --border-strong: rgba(60, 60, 67, 0.22);   /* 聚焦 / 表单描边 */
+
+  /* ---- 3. 文字四级层级（Text Hierarchy · 对比度已按 WCAG AA 校准）---- */
+  --text-primary: #1D1D1F;                   /* 主文本 / 标题（对比度 > 15:1） */
+  --text-secondary: rgba(29, 29, 31, 0.68);  /* 副文本 / 正文说明（对比度 > 6.5:1） */
+  --text-tertiary: rgba(29, 29, 31, 0.50);   /* 辅助注 / 时间戳（非核心正文） */
+  --text-quaternary: rgba(29, 29, 31, 0.28); /* 占位符 / 禁用态 / 分割符 */
+  --text-on-accent: #FFFFFF;                 /* 强调色填充按钮上的文字 */
+
+  /* ---- 4. 单一主强调色 + 克制语义色（Color Restraint）---- */
+  --accent: #007AFF;                         /* Apple Blue（唯一主交互强调色） */
+  --accent-hover: #0066D6;
+  --accent-soft: rgba(0, 122, 255, 0.10);
+
+  --semantic-urgent: #B3322A;                /* Keeper 印章红：仅 T1 情绪急件 / 禁忌 / 回归失败 / 今日到期 */
+  --semantic-urgent-soft: rgba(179, 50, 42, 0.09);
+
+  --semantic-success: #248A3D;               /* 成功 / Improved / 采纳通过 */
+  --semantic-success-soft: rgba(52, 199, 89, 0.12);
+
+  --semantic-warning: #B25E09;               /* 警告 / T3 降温待确认 / 软预警 */
+  --semantic-warning-soft: rgba(255, 149, 0, 0.12);
+
+  --semantic-neutral-fill: rgba(120, 120, 128, 0.12); /* 中性胶囊 / Pill 背景 */
+
+  /* ---- 5. 圆角规范（Apple Continuous-feel Radius）---- */
+  --radius-xs: 6px;    /* 小徽章 / 快捷键 kbd */
+  --radius-sm: 10px;   /* 输入框 / 小按钮 / Pill 弹窗项 */
+  --radius-md: 12px;   /* 常规按钮 / 内嵌分组行 / Banner */
+  --radius-lg: 16px;   /* 标准内容卡片 / 指标条 */
+  --radius-xl: 20px;   /* Sheet / 弹窗抽屉 */
+  --radius-pill: 9999px; /* 胶囊标签 / 悬浮主按钮 */
+
+  /* ---- 6. 克制阴影规范（Depth without Noise）---- */
+  --shadow-none: none;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px var(--border-hairline);
+  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-sheet: 0 12px 40px rgba(0, 0, 0, 0.14), 0 0 0 0.5px var(--border-hairline);
+
+  /* ---- 7. 间距 4/8px 网格（Spacing Scale）---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --touch-target: 44px; /* Apple HIG 最小触控热区 */
+
+  /* ---- 8. 系统字体栈（Typography Stack）---- */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+    'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display',
+    'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* ---- 9. 动效曲线 ---- */
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-keeper: var(--ease-spring);
+  --blur-chrome: saturate(180%) blur(20px);
+
+  /* ---- 10. 兼容旧 v6 Tailwind 类别名（过渡期防断色，全量迁移后可清理）---- */
+  --color-bg: var(--bg-canvas);
+  --color-bg-2: var(--bg-grouped);
+  --color-surface: var(--bg-surface);
+  --color-ink: var(--text-primary);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-tertiary);
+  --color-line: var(--border-hairline);
+  --color-line-2: var(--border-strong);
+  --color-seal: var(--semantic-urgent);
+  --color-seal-soft: var(--semantic-urgent-soft);
+  --color-moss: var(--semantic-success);
+  --color-ochre: var(--semantic-warning);
+  --color-ochre-soft: var(--semantic-warning-soft);
+  --color-seg-bg: var(--bg-grouped);
+  --color-tag-bg: var(--semantic-neutral-fill);
+  --color-bubble-u: var(--bg-grouped);
+  --shadow-keeper: var(--shadow-sheet);
+  --scrim-keeper: var(--bg-scrim);
+
+  color-scheme: light;
+}
+
+/* ---- 深色主题显式覆盖（OLED 纯黑画布 + #1C1C1E 卡片）---- */
+:root[data-theme='dark'] {
+  --bg-canvas: #000000;
+  --bg-surface: #1C1C1E;
+  --bg-grouped: #2C2C2E;
+  --bg-elevated: #2C2C2E;
+  --bg-chrome: rgba(28, 28, 30, 0.78);
+  --bg-scrim: rgba(0, 0, 0, 0.62);
+
+  --border-hairline: rgba(255, 255, 255, 0.12);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.24);
+
+  --text-primary: #F5F5F7;
+  --text-secondary: rgba(235, 235, 245, 0.68);
+  --text-tertiary: rgba(235, 235, 245, 0.48);
+  --text-quaternary: rgba(235, 235, 245, 0.26);
+  --text-on-accent: #FFFFFF;
+
+  --accent: #0A84FF;
+  --accent-hover: #409CFF;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+
+  --semantic-urgent: #FF453A;
+  --semantic-urgent-soft: rgba(255, 69, 58, 0.16);
+
+  --semantic-success: #30D158;
+  --semantic-success-soft: rgba(48, 209, 88, 0.16);
+
+  --semantic-warning: #FF9F0A;
+  --semantic-warning-soft: rgba(255, 159, 10, 0.16);
+
+  --semantic-neutral-fill: rgba(120, 120, 128, 0.24);
+
+  --shadow-card: 0 0 0 0.5px var(--border-hairline);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 0.5px var(--border-hairline);
+  --shadow-sheet: 0 16px 48px rgba(0, 0, 0, 0.64), 0 0 0 0.5px var(--border-strong);
+
+  color-scheme: dark;
+}
+
+/* ---- 跟随系统默认（用户未显式指定 light 时生效）---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg-canvas: #000000;
+    --bg-surface: #1C1C1E;
+    --bg-grouped: #2C2C2E;
+    --bg-elevated: #2C2C2E;
+    --bg-chrome: rgba(28, 28, 30, 0.78);
+    --bg-scrim: rgba(0, 0, 0, 0.62);
+
+    --border-hairline: rgba(255, 255, 255, 0.12);
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.24);
+
+    --text-primary: #F5F5F7;
+    --text-secondary: rgba(235, 235, 245, 0.68);
+    --text-tertiary: rgba(235, 235, 245, 0.48);
+    --text-quaternary: rgba(235, 235, 245, 0.26);
+    --text-on-accent: #FFFFFF;
+
+    --accent: #0A84FF;
+    --accent-hover: #409CFF;
+    --accent-soft: rgba(10, 132, 255, 0.18);
+
+    --semantic-urgent: #FF453A;
+    --semantic-urgent-soft: rgba(255, 69, 58, 0.16);
+
+    --semantic-success: #30D158;
+    --semantic-success-soft: rgba(48, 209, 88, 0.16);
+
+    --semantic-warning: #FF9F0A;
+    --semantic-warning-soft: rgba(255, 159, 10, 0.16);
+
+    --semantic-neutral-fill: rgba(120, 120, 128, 0.24);
+
+    --shadow-card: 0 0 0 0.5px var(--border-hairline);
+    --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 0.5px var(--border-hairline);
+    --shadow-sheet: 0 16px 48px rgba(0, 0, 0, 0.64), 0 0 0 0.5px var(--border-strong);
+
+    color-scheme: dark;
+  }
+}

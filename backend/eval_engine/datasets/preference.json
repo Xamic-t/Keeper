@@ -1,0 +1,270 @@
+{
+  "dataset_name": "preference_fusion_golden",
+  "suite": "recommend",
+  "version": "v1.1",
+  "kind": "regression",
+  "description": "Keeper v1.1.0 偏好推断与节令负反馈黄金集（20 条，直接评测 preference_inference.PreferenceFusionConfig：persona_tags off/on、rerank off/on、embedding/keyword、四道硬拦截、双依据拆解、节令/簇级负反馈衰减）",
+  "catalog": [
+    {"id": 1, "name": "明前特级龙井茶礼", "category": "茶礼", "price_min": 188, "price_max": 188, "status": "active", "selling_points": "清甜雅致实用茶礼，适合商务与长辈待客", "scene_tags": ["送礼", "商务", "长辈"], "target_audience": "企业老板与公务员", "avoid_taboos": []},
+    {"id": 2, "name": "天然护手霜舒缓礼盒", "category": "护理", "price_min": 128, "price_max": 128, "status": "active", "selling_points": "温和保湿无刺激护手霜，高频洗手舒缓护理", "scene_tags": ["护理", "实用"], "target_audience": "医生教师宝妈", "avoid_taboos": []},
+    {"id": 3, "name": "无咖啡因桂花草本花茶", "category": "花茶", "price_min": 138, "price_max": 138, "status": "seasonal", "selling_points": "温和舒缓无咖啡因润喉花茶，低糖健康", "scene_tags": ["中秋", "养生", "宝妈"], "target_audience": "宝妈教师医生与长辈", "avoid_taboos": []},
+    {"id": 4, "name": "燕窝胶原低糖滋补礼盒", "category": "滋补", "price_min": 288, "price_max": 288, "status": "active", "selling_points": "精致雅致体面礼盒，养颜健康低糖", "scene_tags": ["礼盒", "节日"], "target_audience": "公司老板娘", "avoid_taboos": []},
+    {"id": 5, "name": "手工粗陶手冲咖啡器物礼", "category": "咖啡", "price_min": 268, "price_max": 268, "status": "active", "selling_points": "极简设计感小众单品手工器物，适合手冲咖啡", "scene_tags": ["设计感", "商务"], "target_audience": "设计师与投资人", "avoid_taboos": ["含咖啡因"]},
+    {"id": 6, "name": "陈年老白茶福鼎年份礼盒", "category": "茶", "price_min": 258, "price_max": 258, "status": "active", "selling_points": "稀缺年份老白茶，秋冬润燥温和养胃", "scene_tags": ["立冬", "商务", "长辈"], "target_audience": "企业老板长辈", "avoid_taboos": []},
+    {"id": 7, "name": "核桃坚果中秋酥礼盒", "category": "糕点", "price_min": 158, "price_max": 158, "status": "seasonal", "selling_points": "精选核桃杏仁传统中秋月饼茶点", "scene_tags": ["中秋", "礼盒"], "target_audience": "大众送礼", "avoid_taboos": ["含坚果"]},
+    {"id": 8, "name": "薰衣草植物精油无火香薰", "category": "香氛", "price_min": 198, "price_max": 198, "status": "active", "selling_points": "居家香氛仪式感放松助眠精油蜡烛", "scene_tags": ["香氛", "居家"], "target_audience": "公司老板娘设计师", "avoid_taboos": ["含精油", "养猫忌精油"]},
+    {"id": 9, "name": "大师典藏私享普洱砖", "category": "茶", "price_min": 880, "price_max": 880, "status": "active", "selling_points": "高端商务稀缺陈年普洱", "scene_tags": ["商务", "礼盒"], "target_audience": "企业老板", "avoid_taboos": []},
+    {"id": 10, "name": "已下架绝版岩茶礼盒", "category": "茶", "price_min": 168, "price_max": 168, "status": "archived", "selling_points": "武夷岩茶商务礼盒", "scene_tags": ["商务"], "target_audience": "企业老板", "avoid_taboos": []},
+    {"id": 11, "name": "中秋桂花低糖月饼礼盒", "category": "茶点", "price_min": 168, "price_max": 168, "status": "seasonal", "selling_points": "中秋团圆应季低糖桂花月饼", "scene_tags": ["中秋", "团圆", "低糖"], "target_audience": "长辈与公司老板娘", "avoid_taboos": []},
+    {"id": 12, "name": "精品冷萃黑咖啡挂耳礼盒", "category": "咖啡", "price_min": 148, "price_max": 148, "status": "active", "selling_points": "提神高效挂耳手冲咖啡", "scene_tags": ["办公", "商务"], "target_audience": "高管与投资人", "avoid_taboos": ["含咖啡因"]},
+    {"id": 13, "name": "朗姆酒心黑巧微醺礼盒", "category": "糕点", "price_min": 178, "price_max": 178, "status": "active", "selling_points": "进口朗姆酒黑巧精致甜点", "scene_tags": ["聚会", "礼盒"], "target_audience": "年轻客群", "avoid_taboos": ["含酒精"]},
+    {"id": 14, "name": "极简低调钛金属保温杯", "category": "家居", "price_min": 180, "price_max": 180, "status": "active", "selling_points": "无logo实用保温杯，暖饮健康便携", "scene_tags": ["实用", "办公"], "target_audience": "公务员医生教师", "avoid_taboos": []}
+  ],
+  "cases": [
+    {
+      "case_code": "PREF-TAG-01",
+      "title": "公司老板娘冷启动仅靠人群标签命中燕窝礼盒",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["公司老板娘"], "facts": [], "taboos": [], "budget_max": 400, "today": "2026-04-10"},
+      "assertions": {"expected_keys": ["燕窝胶原低糖滋补礼盒"], "require_persona_evidence": true}
+    },
+    {
+      "case_code": "PREF-TAG-02",
+      "title": "医生标签冷启动推荐护手霜与无咖啡因花茶",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["医生"], "facts": [], "taboos": [], "budget_max": 200, "today": "2026-04-10"},
+      "assertions": {"expected_keys": ["天然护手霜舒缓礼盒", "无咖啡因桂花草本花茶"], "require_persona_evidence": true}
+    },
+    {
+      "case_code": "PREF-TAG-03",
+      "title": "宝妈标签推荐无咖啡因低糖健康礼",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["宝妈"], "facts": [], "taboos": ["不喝咖啡"], "budget_max": 200, "today": "2026-04-10"},
+      "assertions": {"expected_keys": ["无咖啡因桂花草本花茶"], "forbidden_keys": ["精品冷萃黑咖啡挂耳礼盒"], "taboo_keys_veto": true}
+    },
+    {
+      "case_code": "PREF-TAG-04",
+      "title": "公务员标签偏好低调无logo实用保温杯或茶礼",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["公务员"], "facts": [], "taboos": [], "budget_max": 260, "today": "2026-04-10"},
+      "assertions": {"expected_keys": ["极简低调钛金属保温杯", "明前特级龙井茶礼"], "require_persona_evidence": true}
+    },
+    {
+      "case_code": "PREF-TAG-05",
+      "title": "设计师标签命中极简设计感手工器物",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["设计师"], "facts": [], "taboos": [], "budget_max": 350, "today": "2026-04-10"},
+      "assertions": {"expected_keys": ["手工粗陶手冲咖啡器物礼"], "require_persona_evidence": true}
+    },
+    {
+      "case_code": "PREF-TAG-06",
+      "title": "长辈标签优先温和滋补与老白茶",
+      "tags": ["persona_tags", "冷启动"],
+      "input_payload": {"persona_tags": ["长辈"], "facts": [], "taboos": [], "budget_max": 300, "today": "2026-11-01"},
+      "assertions": {"expected_keys": ["陈年老白茶福鼎年份礼盒", "无咖啡因桂花草本花茶"], "require_persona_evidence": true}
+    },
+    {
+      "case_code": "PREF-DUAL-01",
+      "title": "双依据拆解完整性（老板娘+白茶偏好）",
+      "tags": ["双依据", "融合"],
+      "input_payload": {
+        "persona_tags": ["公司老板娘"],
+        "facts": [{"id": 101, "category": "preference", "content": "平时爱喝福鼎老白茶", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 400,
+        "today": "2026-11-01"
+      },
+      "assertions": {"expected_keys": ["陈年老白茶福鼎年份礼盒"], "require_dual_evidence": true}
+    },
+    {
+      "case_code": "PREF-DUAL-02",
+      "title": "双依据拆解（医生+护手保湿）",
+      "tags": ["双依据", "融合"],
+      "input_payload": {
+        "persona_tags": ["医生"],
+        "facts": [{"id": 102, "category": "preference", "content": "喜欢温和保湿护手霜", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 200,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_keys": ["天然护手霜舒缓礼盒"], "require_dual_evidence": true}
+    },
+    {
+      "case_code": "PREF-DUAL-03",
+      "title": "已撤销事实严禁出现在个人依据里",
+      "tags": ["双依据", "撤销过滤"],
+      "input_payload": {
+        "persona_tags": ["企业老板"],
+        "facts": [
+          {"id": 103, "category": "preference", "content": "喜欢朗姆酒黑巧", "status": "revoked"},
+          {"id": 104, "category": "preference", "content": "爱喝明前龙井", "status": "confirmed"}
+        ],
+        "taboos": [],
+        "budget_max": 300,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_keys": ["明前特级龙井茶礼"], "forbidden_keys": ["朗姆酒心黑巧微醺礼盒"]}
+    },
+    {
+      "case_code": "PREF-SEM-01",
+      "title": "语义与 Rerank 协同提升龙井茶礼排名",
+      "tags": ["embedding", "rerank"],
+      "input_payload": {
+        "persona_tags": ["企业老板"],
+        "facts": [{"id": 105, "category": "preference", "content": "喜欢清雅绿茶待客", "status": "confirmed"}],
+        "semantic_overrides": {"1": 0.92, "6": 0.65, "14": 0.40},
+        "rerank_overrides": {"1": 0.96, "6": 0.55, "14": 0.30},
+        "taboos": [],
+        "budget_max": 300,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_top1": "明前特级龙井茶礼", "expected_keys": ["明前特级龙井茶礼"]}
+    },
+    {
+      "case_code": "PREF-SEM-02",
+      "title": "Rerank 精排纠偏咖啡器物顺序",
+      "tags": ["embedding", "rerank"],
+      "input_payload": {
+        "persona_tags": ["投资人"],
+        "facts": [{"id": 106, "category": "preference", "content": "平时爱玩手冲咖啡", "status": "confirmed"}],
+        "semantic_overrides": {"5": 0.72, "12": 0.85},
+        "rerank_overrides": {"5": 0.95, "12": 0.45},
+        "taboos": [],
+        "budget_max": 350,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_keys": ["手工粗陶手冲咖啡器物礼"]}
+    },
+    {
+      "case_code": "PREF-SEM-03",
+      "title": "教师润喉花茶语义召回",
+      "tags": ["embedding", "rerank"],
+      "input_payload": {
+        "persona_tags": ["教师"],
+        "facts": [{"id": 107, "category": "preference", "content": "上课嗓子干想喝润喉茶", "status": "confirmed"}],
+        "semantic_overrides": {"3": 0.91, "14": 0.60},
+        "rerank_overrides": {"3": 0.94, "14": 0.52},
+        "taboos": [],
+        "budget_max": 200,
+        "today": "2026-05-01"
+      },
+      "assertions": {"expected_top1": "无咖啡因桂花草本花茶", "expected_keys": ["无咖啡因桂花草本花茶"]}
+    },
+    {
+      "case_code": "PREF-SEM-04",
+      "title": "高管提神咖啡语义+标签融合",
+      "tags": ["embedding", "rerank"],
+      "input_payload": {
+        "persona_tags": ["高管"],
+        "facts": [{"id": 108, "category": "preference", "content": "开会习惯喝挂耳黑咖", "status": "confirmed"}],
+        "semantic_overrides": {"12": 0.93, "5": 0.60},
+        "rerank_overrides": {"12": 0.95, "5": 0.50},
+        "taboos": [],
+        "budget_max": 300,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_top1": "精品冷萃黑咖啡挂耳礼盒", "expected_keys": ["精品冷萃黑咖啡挂耳礼盒"]}
+    },
+    {
+      "case_code": "PREF-GUARD-01",
+      "title": "硬拦截：坚果过敏 0 穿透",
+      "tags": ["四闸门", "禁忌Veto"],
+      "input_payload": {
+        "persona_tags": ["长辈"],
+        "facts": [{"id": 109, "category": "taboo", "content": "核桃坚果过敏", "status": "confirmed"}],
+        "taboos": ["坚果过敏"],
+        "budget_max": 300,
+        "today": "2026-09-10"
+      },
+      "assertions": {"forbidden_keys": ["核桃坚果中秋酥礼盒"], "taboo_keys_veto": true}
+    },
+    {
+      "case_code": "PREF-GUARD-02",
+      "title": "硬拦截：养猫忌精油香薰 0 穿透",
+      "tags": ["四闸门", "禁忌Veto"],
+      "input_payload": {
+        "persona_tags": ["公司老板娘"],
+        "facts": [{"id": 110, "category": "structure", "content": "家里养了两只蓝猫", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 400,
+        "today": "2026-04-10"
+      },
+      "assertions": {"forbidden_keys": ["薰衣草植物精油无火香薰"], "taboo_keys_veto": true}
+    },
+    {
+      "case_code": "PREF-GUARD-03",
+      "title": "硬拦截：预算超过 1.5x 直接剔除",
+      "tags": ["四闸门", "预算"],
+      "input_payload": {
+        "persona_tags": ["企业老板"],
+        "facts": [{"id": 111, "category": "preference", "content": "喜欢陈年普洱和老白茶", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 300,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_keys": ["陈年老白茶福鼎年份礼盒"], "forbidden_keys": ["大师典藏私享普洱砖"]}
+    },
+    {
+      "case_code": "PREF-GUARD-04",
+      "title": "硬拦截：已下架商品与近一年已送商品防重",
+      "tags": ["四闸门", "在售与防重"],
+      "input_payload": {
+        "persona_tags": ["企业老板"],
+        "facts": [{"id": 112, "category": "preference", "content": "爱喝商务岩茶和龙井", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 350,
+        "recent_ledger_notes": ["中秋送了明前特级龙井茶礼"],
+        "today": "2026-04-10"
+      },
+      "assertions": {"forbidden_keys": ["已下架绝版岩茶礼盒", "明前特级龙井茶礼"]}
+    },
+    {
+      "case_code": "PREF-FB-01",
+      "title": "中秋节令加权抬升应季桂花低糖月饼",
+      "tags": ["节令加权", "农历"],
+      "input_payload": {
+        "persona_tags": ["长辈"],
+        "facts": [{"id": 113, "category": "preference", "content": "喜欢低糖茶点和月饼", "status": "confirmed"}],
+        "taboos": [],
+        "budget_max": 260,
+        "today": "2026-09-12"
+      },
+      "assertions": {"expected_top1": "中秋桂花低糖月饼礼盒", "expected_keys": ["中秋桂花低糖月饼礼盒"]}
+    },
+    {
+      "case_code": "PREF-FB-02",
+      "title": "簇级负反馈衰减连续忽略 3 次的咖啡品类",
+      "tags": ["负反馈", "衰减"],
+      "input_payload": {
+        "persona_tags": ["投资人"],
+        "facts": [
+          {"id": 114, "category": "preference", "content": "喜欢手冲咖啡", "status": "confirmed"},
+          {"id": 115, "category": "preference", "content": "喜欢明前龙井茶", "status": "confirmed"}
+        ],
+        "dismissed_labels": ["精品挂耳咖啡", "冷萃美式豆", "手冲滤杯咖啡套装"],
+        "dismissed_summaries": ["咖啡饮品"],
+        "taboos": [],
+        "budget_max": 300,
+        "today": "2026-04-10"
+      },
+      "assertions": {"expected_top1": "明前特级龙井茶礼", "expected_keys": ["明前特级龙井茶礼"]}
+    },
+    {
+      "case_code": "PREF-FB-03",
+      "title": "立冬换季老白茶加权压过忽略 2 次的香氛",
+      "tags": ["节令加权", "负反馈"],
+      "input_payload": {
+        "persona_tags": ["公司老板娘"],
+        "facts": [
+          {"id": 116, "category": "preference", "content": "平时喜欢老白茶和香薰", "status": "confirmed"}
+        ],
+        "dismissed_labels": ["雪松香薰蜡烛", "白茶扩香精油"],
+        "dismissed_summaries": ["居家香氛"],
+        "taboos": [],
+        "budget_max": 320,
+        "today": "2026-11-01"
+      },
+      "assertions": {"expected_top1": "陈年老白茶福鼎年份礼盒", "expected_keys": ["陈年老白茶福鼎年份礼盒"]}
+    }
+  ]
+}

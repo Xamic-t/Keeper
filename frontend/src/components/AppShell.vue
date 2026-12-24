@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
+import { useThemeStore } from '@/stores/theme'
 import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
 import { KButton, KIcon, KSheet, type IconName } from '@/ui'
@@ -14,6 +15,7 @@ const SearchSheet = defineAsyncComponent(() => import('@/components/SearchSheet.
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const theme = useThemeStore()
 const todayStore = useTodayStore()
 const todayBadge = useTodayBadgeStore()
 
@@ -44,7 +46,7 @@ const todayShort = computed(() => {
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
-  return `${m}·${day} ${weekdays[d.getDay()]}`
+  return `${m}/${day} ${weekdays[d.getDay()]}`
 })
 
 const displayName = computed(() => auth.user?.display_name || auth.user?.username || '用户')
@@ -64,6 +66,11 @@ function openIngest() {
 function openSearch() {
   searchMounted.value = true
   searchOpen.value = true
+}
+
+function toggleThemeQuick() {
+  const next = theme.resolvedTheme === 'dark' ? 'light' : 'dark'
+  theme.setMode(next)
 }
 
 async function signOut() {
@@ -117,74 +124,47 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="@container/app relative flex h-dvh w-full overflow-hidden bg-bg text-ink">
-    <!-- 桌面：左侧栏 248px -->
+  <div class="@container/app relative flex h-dvh w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <!-- 桌面：极简 Apple HIG 左侧栏 240px（无 pending 红标） -->
     <aside
-      class="hidden w-[248px] shrink-0 flex-col border-r border-line bg-bg-2 px-3.5 pt-[22px] pb-4 @[900px]/app:flex"
+      class="hidden w-[240px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 pt-5 pb-4 @[900px]/app:flex"
     >
-      <div class="flex items-baseline justify-between px-2.5 pb-[18px]">
+      <div class="flex items-center justify-between px-2.5 pb-4">
         <RouterLink
           :to="{ name: 'assistant' }"
-          class="font-serif text-[21px] font-bold tracking-[0.02em] text-ink"
+          class="type-title-3 tracking-[-0.02em] text-[var(--text-primary)]"
         >
           Keeper
         </RouterLink>
-        <span class="num text-[12px] text-ink-3">{{ todayShort }}</span>
+        <span class="num text-[12px] text-[var(--text-tertiary)]">{{ todayShort }}</span>
       </div>
 
-      <div class="mb-[18px] space-y-2">
+      <div class="mb-5 space-y-2">
         <KButton
           variant="primary"
-          class="w-full !justify-between"
+          class="w-full !justify-between !rounded-[var(--radius-md)]"
           @click="openIngest"
         >
           <span class="flex items-center gap-2">
-            <KIcon name="plus" :size="16" :stroke-width="2" />
+            <KIcon name="plus" :size="16" :stroke-width="2.2" />
             <span>投喂</span>
           </span>
-          <kbd class="rounded-[4px] border border-current/40 px-1.5 font-mono text-[11px] opacity-65">
+          <kbd class="rounded-[5px] bg-white/20 px-1.5 font-mono text-[11px] font-medium">
             N
           </kbd>
         </KButton>
         <button
           type="button"
           data-testid="global-search-trigger"
-          class="flex h-[36px] w-full items-center justify-between rounded-[9px] border border-line bg-surface px-3 text-[13px] text-ink-3 transition-colors hover:border-line-2 hover:text-ink"
+          class="flex h-[36px] w-full items-center justify-between rounded-[var(--radius-sm)] bg-[var(--bg-grouped)] px-3 text-[13px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
           @click="openSearch"
         >
           <span class="flex items-center gap-2">
-            <KIcon name="search" :size="15" />
-            <span>全局检索…</span>
+            <KIcon name="search" :size="14" />
+            <span>检索…</span>
           </span>
-          <kbd class="rounded-[4px] border border-line px-1 font-mono text-[10.5px]">⌘K</kbd>
+          <kbd class="rounded-[4px] border border-[var(--border-hairline)] px-1 font-mono text-[10.5px]">⌘K</kbd>
         </button>
-        <RouterLink
-          :to="{ name: 'confirm' }"
-          data-testid="sidebar-confirm-link"
-          class="flex h-[36px] w-full items-center justify-between rounded-[9px] border px-3 text-[13px] transition-colors"
-          :class="
-            route.name === 'confirm'
-              ? 'border-line-2 bg-surface font-semibold text-ink'
-              : todayBadge.pendingCount > 0
-                ? 'border-seal/30 bg-seal-soft/70 font-medium text-ink hover:bg-seal-soft'
-                : 'border-line bg-surface/60 text-ink-3 hover:border-line-2 hover:text-ink'
-          "
-        >
-          <span class="flex items-center gap-2">
-            <KIcon name="check" :size="15" />
-            <span>待确认</span>
-          </span>
-          <span
-            class="num rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none"
-            :class="
-              todayBadge.pendingCount > 0
-                ? 'bg-seal text-white'
-                : 'bg-bg-2 text-ink-3'
-            "
-          >
-            {{ todayBadge.pendingCount }}
-          </span>
-        </RouterLink>
       </div>
 
       <nav aria-label="主导航" class="flex flex-col gap-0.5">
@@ -193,54 +173,63 @@ onUnmounted(() => {
           :key="item.name"
           :to="{ name: item.name }"
           :aria-current="activeNav === item.name ? 'page' : undefined"
-          class="relative flex h-[38px] items-center gap-3 rounded-[8px] px-2.5 text-[14.5px] transition-colors"
+          class="relative flex h-[38px] items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 text-[14.5px] transition-colors"
           :class="
             activeNav === item.name
-              ? 'bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--color-line)]'
-              : 'text-ink-2 hover:bg-line hover:text-ink'
+              ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]'
           "
         >
-          <KIcon :name="item.icon as IconName" :size="19" :stroke-width="activeNav === item.name ? 1.9 : 1.6" />
+          <KIcon :name="item.icon as IconName" :size="18" :stroke-width="activeNav === item.name ? 2 : 1.6" />
           <span>{{ item.label }}</span>
-          <span
-            v-if="item.name === 'today' && todayBadge.hasDueToday"
-            class="ml-auto h-1.5 w-1.5 rounded-full bg-seal"
-            title="今天有到期"
-          />
         </RouterLink>
       </nav>
 
-      <div class="mt-auto border-t border-line pt-3">
-        <div class="flex items-center gap-2.5 px-2.5 py-1.5">
-          <span
-            class="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-ink text-[13px] font-semibold text-bg"
-          >
-            {{ avatarLetter }}
-          </span>
-          <div class="min-w-0">
-            <div class="truncate text-[13.5px] font-semibold leading-tight text-ink">
-              {{ displayName }}
+      <div class="mt-auto border-t border-[var(--border-hairline)] pt-3">
+        <div class="flex items-center justify-between px-2 py-1.5">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span
+              class="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-[var(--bg-grouped)] text-[12.5px] font-semibold text-[var(--text-primary)]"
+            >
+              {{ avatarLetter }}
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[13.5px] font-semibold leading-tight text-[var(--text-primary)]">
+                {{ displayName }}
+              </div>
+              <div class="text-[11.5px] text-[var(--text-tertiary)]">{{ roleText }}</div>
             </div>
-            <div class="text-[11.5px] text-ink-3">{{ roleText }}</div>
           </div>
+
+          <button
+            type="button"
+            class="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+            :title="theme.resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'"
+            :aria-label="theme.resolvedTheme === 'dark' ? '切换浅色外观' : '切换深色外观'"
+            data-testid="sidebar-theme-toggle"
+            @click="toggleThemeQuick"
+          >
+            <KIcon :name="theme.resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="16" />
+          </button>
         </div>
+
         <div class="mt-1 flex flex-wrap gap-0.5 px-1">
           <RouterLink
             :to="{ name: 'settings' }"
-            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
           >
             设置
           </RouterLink>
           <RouterLink
             v-if="isOwner"
             :to="{ name: 'admin' }"
-            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
           >
             管理后台
           </RouterLink>
           <button
             type="button"
-            class="rounded-[6px] px-2 py-1 text-[12.5px] text-ink-3 transition-colors hover:bg-line hover:text-ink"
+            class="rounded-[6px] px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
             @click="signOut"
           >
             退出
@@ -251,38 +240,38 @@ onUnmounted(() => {
 
     <!-- 主内容区 -->
     <div class="relative flex min-w-0 flex-1 flex-col">
-      <!-- 手机精简顶栏（仅非对话/非详情页，提供设置入口） -->
+      <!-- 手机磨砂精简顶栏 -->
       <header
         v-if="!hideMobileTopBar"
-        class="flex h-12 shrink-0 items-center justify-between px-5 @[900px]/app:hidden"
+        class="hig-chrome flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 @[900px]/app:hidden"
       >
-        <RouterLink :to="{ name: 'assistant' }" class="font-serif text-[19px] font-bold text-ink">
+        <RouterLink :to="{ name: 'assistant' }" class="type-title-3 text-[var(--text-primary)]">
           Keeper
         </RouterLink>
-        <div class="flex items-center gap-1">
+        <div class="flex items-center">
           <button
             type="button"
             aria-label="全局检索"
             title="全局检索"
-            class="relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-1.5 before:content-[''] @[900px]/app:before:hidden"
+            class="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             @click="openSearch"
           >
-            <KIcon name="search" :size="18" />
+            <KIcon name="search" :size="19" />
           </button>
           <RouterLink
             v-if="isOwner"
             :to="{ name: 'admin' }"
-            class="rounded-[8px] px-2 py-1 text-[12.5px] text-ink-3 hover:bg-line hover:text-ink"
+            class="inline-flex h-[44px] items-center px-2 text-[13px] font-medium text-[var(--accent)]"
           >
-            管理后台
+            后台
           </RouterLink>
           <RouterLink
             :to="{ name: 'settings' }"
             aria-label="设置"
             title="设置"
-            class="relative inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] text-ink-2 transition-colors hover:bg-line hover:text-ink before:absolute before:-inset-1.5 before:content-[''] @[900px]/app:before:hidden"
+            class="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            <KIcon name="gear" :size="18" />
+            <KIcon name="gear" :size="19" />
           </RouterLink>
         </div>
       </header>
@@ -292,56 +281,54 @@ onUnmounted(() => {
         :class="
           isFullHeightPage
             ? 'flex flex-col overflow-hidden'
-            : 'overflow-y-auto px-5 pb-[148px] @[900px]/app:px-14 @[900px]/app:pb-20'
+            : 'overflow-y-auto px-4 pb-[136px] @[900px]/app:px-10 @[900px]/app:pb-16'
         "
       >
         <slot />
       </main>
     </div>
 
-    <!-- 手机右下悬浮「＋ 投喂」药丸按钮（在 / 与 /confirm 隐藏） -->
+    <!-- 手机右下悬浮「＋ 投喂」药丸按钮 -->
     <button
       v-if="!hideFab"
       type="button"
       aria-label="投喂"
-      class="fixed right-[18px] bottom-[calc(76px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-2 rounded-full bg-ink pr-5 pl-4 text-[15px] font-semibold text-bg shadow-[0_8px_24px_rgb(0_0_0/0.20),0_1px_3px_rgb(0_0_0/0.12)] transition-transform active:scale-95 @[900px]/app:hidden"
+      class="fixed right-4 bottom-[calc(74px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-1.5 rounded-full bg-[var(--accent)] pr-5 pl-4 text-[15px] font-semibold text-white shadow-[var(--shadow-popover)] transition-transform active:scale-95 @[900px]/app:hidden"
       @click="openIngest"
     >
-      <KIcon name="plus" :size="19" :stroke-width="2.2" />
+      <KIcon name="plus" :size="19" :stroke-width="2.4" />
       <span>投喂</span>
     </button>
 
-    <!-- 快捷投喂面板（按需懒载，与 /ingest 共享 IngestPanel） -->
     <KSheet v-model:open="ingestOpen" title="投喂" center>
       <IngestPanel v-if="ingestMounted" @navigate-confirm="ingestOpen = false" />
     </KSheet>
 
-    <!-- 全局分层检索面板（⌘K / Ctrl+K，按需懒载） -->
     <SearchSheet v-if="searchMounted" v-model:open="searchOpen" />
 
-    <!-- 手机底部 5 tab 导航 -->
+    <!-- 手机底部 5 tab 磨砂导航（无 pending 红标） -->
     <nav
       aria-label="主导航"
-      class="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-bg/85 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-xl @[900px]/app:hidden"
+      class="hig-chrome fixed inset-x-0 bottom-0 z-20 flex border-t border-[var(--border-hairline)] px-1 pt-1 pb-[max(0.45rem,env(safe-area-inset-bottom))] @[900px]/app:hidden"
     >
       <RouterLink
         v-for="item in navItems"
         :key="item.name"
         :to="{ name: item.name }"
         :aria-current="activeNav === item.name ? 'page' : undefined"
-        class="relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors"
-        :class="activeNav === item.name ? 'text-ink' : 'text-ink-3'"
+        class="relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors"
+        :class="
+          activeNav === item.name
+            ? 'text-[var(--accent)]'
+            : 'text-[var(--text-tertiary)]'
+        "
       >
         <KIcon
           :name="item.icon as IconName"
           :size="22"
-          :stroke-width="activeNav === item.name ? 2 : 1.6"
+          :stroke-width="activeNav === item.name ? 2.1 : 1.6"
         />
         <span>{{ item.label }}</span>
-        <span
-          v-if="item.name === 'today' && todayBadge.hasDueToday"
-          class="absolute top-1 left-[calc(50%+9px)] h-1.5 w-1.5 rounded-full bg-seal ring-2 ring-bg"
-        />
       </RouterLink>
     </nav>
   </div>

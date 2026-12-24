@@ -9,7 +9,7 @@ from typing import Any
 from app.core.errors import AppError, ErrorCode
 
 # Excel/LibreOffice/Google Sheets 触发公式求值的前缀字符
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 # XLSX（本质为 ZIP）解压安全上限，防 ZIP 炸弹耗尽内存
 MAX_XLSX_ENTRIES = 200
@@ -18,11 +18,11 @@ MAX_XLSX_COMPRESSION_RATIO = 100.0
 
 
 def neutralize_formula_cell(value: Any) -> str:
-    """对导出到 CSV/XLSX 的单元格做公式注入中和（前缀单引号）。"""
+    """对导出到 CSV/XLSX 的单元格做公式注入中和（前缀单引号，含前导空白后公式符）。"""
     if value is None:
         return ""
     text = str(value)
-    if text and text[0] in _FORMULA_PREFIXES:
+    if text and (text[0] in _FORMULA_PREFIXES or text.lstrip()[0:1] in _FORMULA_PREFIXES):
         return "'" + text
     return text
 

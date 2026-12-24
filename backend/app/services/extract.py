@@ -40,7 +40,7 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v7"
+PROMPT_VERSION = "v8"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 # category → 半衰期（天）。None = 永久不衰减
@@ -55,6 +55,7 @@ HALF_LIFE: dict[str, int | None] = {
 
 FACT_CATEGORIES = set(HALF_LIFE)
 FACT_LAYERS = {"meta", "behavior", "attitude"}
+SCENE_ROLES = {"emotional_care", "busy_hold", "advice_seek", "social_opening", "none"}
 EVENT_TYPES = {"birthday", "payment_due", "custom"}
 LEDGER_KINDS = {"tip", "order", "gift", "payment", "refund"}
 
@@ -81,6 +82,9 @@ class FactDraft:
     layer: str | None = None
     # v7：仅 structure/preference 可选短词标签提示（≤8 字）
     tag_hint: str | None = None
+    # v8（迁移 0033）：需求感知场景子角色 + 客观忙事预计结束日
+    scene_role: str | None = None
+    ends_at: date | None = None
 
 
 @dataclass(slots=True)
@@ -119,13 +123,19 @@ class ExtractionResult:
     # D-11：模型从截图里读到的「对方是谁」，候选里没命中时用来建新人
     detected_name: str | None = None
     detected_name_confidence: float | None = None
-    # v5（docs/50 D1）：投喂时先判哥姐/客户，默认客户；只用于**新建 pending 人**
+    # v5（docs/50 D1）：投喂时先判哥姐/客户，默认客户；只用于**新建人**
     detected_role: str = "customer"
+    # v8（模块 2）：从原文明确证据提取的人物身份/人群小标签
+    persona_tags: list[str] = field(default_factory=list)
     is_chat: bool = True
     segments: list[SegmentDraft] = field(default_factory=list)
     facts: list[FactDraft] = field(default_factory=list)
     events: list[EventDraft] = field(default_factory=list)
     ledgers: list[LedgerDraft] = field(default_factory=list)
+    # v1.1.0（模块 1 极简直写 + 一键撤销回执）
+    extraction_log_id: int | None = None
+    auto_applied_count: int = 0
+    applied_summary: dict[str, Any] = field(default_factory=dict)
 
 
 def build_prompt(
@@ -225,12 +235,22 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
     detected_name = raw.get("detected_name")
     detected_name = str(detected_name).strip()[:50] if detected_name else None
     role = str(raw.get("detected_role") or "").strip().lower()
+    raw_persona_tags = raw.get("persona_tags")
+    persona_tags = (
+        person_service.normalize_persona_tags(
+            [str(item) for item in raw_persona_tags if isinstance(item, str | int | float)],
+            max_tags=4,
+        )
+        if isinstance(raw_persona_tags, list)
+        else []
+    )
     result = ExtractionResult(
         person_id=person_id,
         detected_name=detected_name,
         detected_name_confidence=_as_float(raw.get("detected_name_confidence")) or None,
         # 非法值一律落 customer：模型给别的词不等于换了个角色口径
         detected_role="ge_jie" if role == "ge_jie" else "customer",
+        persona_tags=persona_tags,
         is_chat=bool(raw.get("is_chat", True)),
     )
 
@@ -268,6 +288,9 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
             cleaned_hint = raw_hint.strip()
             if 1 <= len(cleaned_hint) <= 12:
                 tag_hint = cleaned_hint[:12]
+        raw_scene_role = str(item.get("scene_role") or "").strip() or None
+        scene_role = raw_scene_role if raw_scene_role in SCENE_ROLES else None
+        ends_at = _as_date(item.get("ends_at"))
         result.facts.append(
             FactDraft(
                 content=content,
@@ -277,6 +300,8 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
                 half_life_days=half_life,
                 layer=layer,
                 tag_hint=tag_hint,
+                scene_role=scene_role,
+                ends_at=ends_at,
             )
         )
 
@@ -388,15 +413,16 @@ async def _clear_previous(session: AsyncSession, raw_input_id: int) -> None:
 
 
 async def _resolve_or_create_person(
-    session: AsyncSession, user_id: int, result: ExtractionResult
+    session: AsyncSession,
+    user_id: int,
+    result: ExtractionResult,
+    *,
+    auto_confirm: bool = True,
 ) -> int | None:
-    """候选里没命中时，按 `detected_name` 找人；找不到就建一个 **pending** 人（D-11）。
+    """候选里没命中时，按 `detected_name` 找人；找不到就建人。
 
-    - 命中（昵称 / 别名相同）：直接挂过去 —— 这就是「熟人自动合并」。
-    - 没命中：`create_person(status="pending")`，等用户在确认队列里点头。
-      **pending 的人不进人列表、不打开始档案、不参与助理找人**，所以即使模型认错，
-      也不会污染正式档案。
-    - 模型没给名字：返回 None，维持原来的「归属待定」行为。
+    v1.1.0 模块 1：默认 `auto_confirm=True` 直写为 `confirmed`（仍默认落泛客池 `pool`
+    避免冲刷核心圈）；传 `auto_confirm=False` 时保留旧 `pending` 行为以兼容回滚。
     """
     name = (result.detected_name or "").strip()
     if not name:
@@ -407,8 +433,6 @@ async def _resolve_or_create_person(
         logger.info("extract merged to existing person person_id=%s", found)
         return found
 
-    # 同一批截图里同一个人会被反复读到。pending 的人还没被确认，但**同名就是同一个人**
-    # 的概率远高于"两个同名的新人"，直接复用，避免一次投喂建出两个「小赵」。
     pending_id = (
         await session.execute(
             select(Person.id)
@@ -424,18 +448,19 @@ async def _resolve_or_create_person(
         logger.info("extract merged to pending person person_id=%s", pending_id)
         return pending_id
 
+    initial_status = "confirmed" if auto_confirm else "pending"
     summary = await person_service.create_person(
         session,
         user_id,
         nickname=name,
         roles=[result.detected_role],
-        status="pending",
+        status=initial_status,
         detected_name_confidence=result.detected_name_confidence,
-        # Batch M1（docs/67 §3.4）：自动识别的陌生新人默认建议落入泛客池，确认页可一键改选核心圈
+        persona_tags=result.persona_tags,
         circle="pool",
     )
     person_id = summary.person.id
-    logger.info("extract created pending person person_id=%s", person_id)
+    logger.info("extract created %s person person_id=%s", initial_status, person_id)
     return person_id
 
 
@@ -449,13 +474,21 @@ async def persist_candidates(
     source_type: str = "screenshot",
     small_ledger_threshold: Decimal = denoise.DEFAULT_SMALL_LEDGER_THRESHOLD,
     skip_denoise: bool = False,
+    auto_confirm: bool = True,
+    extraction_log_id: int | None = None,
 ) -> int | None:
-    """把抽取结果写成待确认记录。返回**最终归属的人**（可能由 detected_name 新建）。
+    """把抽取结果落库。v1.1.0 默认 `auto_confirm=True` 直写为 `confirmed` 并立即生效。
 
-    事实/事件必须挂人，归属不明就先不落；调用方要用返回值回填 raw_input.person_id，
-    不能再用 `result.person_id`（那是模型的原始判断，可能是 None，会覆盖掉这里的结果）。
+    所有自动落库的 facts / events / ledger 均绑定 `extraction_log_id`，
+    新增的 `persona_tags` 与明细 ID 记入 `result.applied_summary` 供一键撤销使用。
     """
     await _clear_previous(session, raw_input_id)
+    now = datetime.now(UTC)
+    target_status = "confirmed" if auto_confirm else "pending"
+    created_facts: list[Fact] = []
+    created_events: list[Event] = []
+    created_ledgers: list[Ledger] = []
+    added_persona_tags: list[str] = []
 
     for index, segment in enumerate(result.segments):
         session.add(
@@ -472,14 +505,11 @@ async def persist_candidates(
         )
 
     if person_id is None:
-        # D-11：模型读出了名字就试着挂人或建 pending 人；没读出名字才维持「归属待定」
-        person_id = await _resolve_or_create_person(session, user_id, result)
+        person_id = await _resolve_or_create_person(
+            session, user_id, result, auto_confirm=auto_confirm
+        )
         if person_id is None:
-            # 归属待定：只留对话原文，等用户在确认队列里指定人
             return None
-        # 归属回填：事实已经挂到这个人身上了，raw_input 也必须写同一个 person_id，
-        # 否则「归属待定」列表里还会出现这张图，用户会以为没识别出来
-        # （2026-12-09 用 11 张真实截图验收时抓到：9096 的 facts 有人、raw_input 却是 NULL）
         await session.execute(
             update(RawInput).where(RawInput.id == raw_input_id).values(person_id=person_id)
         )
@@ -487,8 +517,16 @@ async def persist_candidates(
     person = await session.get(Person, person_id)
     is_company = person is not None and person.subject_type == "company"
 
-    # D-34 B + Batch M2 + v1.2：落库按规范化文本 + 向量余弦(>=0.88) 同义防重压制，
-    # 同时对比同人同类别已有 confirmed 事实，标出潜在状态更新 conflicts_with_fact_id。
+    # 模块 2：无损合并抽取到的人物身份/人群小标签，并记录新增项供批次撤销回滚
+    if person is not None and result.persona_tags:
+        merged_tags, added_persona_tags = person_service.merge_persona_tags(
+            person.persona_tags, result.persona_tags
+        )
+        if added_persona_tags:
+            person.persona_tags = merged_tags
+            session.add(person)
+
+    # D-34 B + Batch M2 + v1.2：落库按规范化文本 + 向量余弦(>=0.88) 同义防重压制
     existing_fact_rows = (
         await session.execute(
             select(Fact.id, Fact.status, Fact.category, Fact.content).where(
@@ -511,34 +549,36 @@ async def persist_candidates(
         normalized_content = fact.content.strip()
         if not normalized_content or is_dup:
             continue
-        # v7 硬约束：企业档案不产出 attitude 层事实
         resolved_layer = "behavior" if (is_company and fact.layer == "attitude") else fact.layer
         conflict_id = denoise.find_conflicting_fact(
             normalized_content, fact.category, existing_confirmed
         )
-        session.add(
-            Fact(
-                user_id=user_id,
-                person_id=person_id,
-                content=normalized_content,
-                category=fact.category,
-                half_life_days=fact.half_life_days,
-                weight=1.0,
-                confidence=fact.confidence,
-                source_type=source_type,
-                source_id=raw_input_id,
-                evidence=fact.evidence,
-                status="pending",
-                # D-28：三层数据；态度层必须能回答「谁在什么时候采到的」
-                layer=resolved_layer,
-                captured_by="ai_pending",
-                captured_at=datetime.now(UTC) if resolved_layer == "attitude" else None,
-                tag_hint=fact.tag_hint,
-                conflicts_with_fact_id=conflict_id,
-            )
+        fact_row = Fact(
+            user_id=user_id,
+            person_id=person_id,
+            content=normalized_content,
+            category=fact.category,
+            half_life_days=fact.half_life_days,
+            weight=1.0,
+            confidence=fact.confidence,
+            source_type=source_type,
+            source_id=raw_input_id,
+            evidence=fact.evidence,
+            status=target_status,
+            layer=resolved_layer,
+            captured_by="ai_auto" if auto_confirm else "ai_pending",
+            captured_at=now if resolved_layer == "attitude" else None,
+            tag_hint=fact.tag_hint,
+            scene_role=fact.scene_role,
+            ends_at=fact.ends_at,
+            conflicts_with_fact_id=conflict_id,
+            extraction_log_id=extraction_log_id,
+            last_confirmed_at=now if auto_confirm else None,
         )
+        session.add(fact_row)
+        created_facts.append(fact_row)
 
-    # v1.2 事件防重：同人 + 同类型 + 同日期（pending/confirmed）不重复写入
+    # 事件防重：同人 + 同类型 + 同日期（pending/confirmed）不重复写入
     existing_event_keys = {
         (row[0], row[1])
         for row in (
@@ -555,28 +595,24 @@ async def persist_candidates(
         if ev_key in existing_event_keys:
             continue
         existing_event_keys.add(ev_key)
-        session.add(
-            Event(
-                user_id=user_id,
-                person_id=person_id,
-                type=event.type,
-                title=event.title,
-                occurs_on=event.occurs_on,
-                # 生日是每年都要过的，不是只过今年。
-                # 不写 rrule 的话，今年这条过期之后，明年日历和提醒同时消失，
-                # 而用户以为系统记住了。
-                rrule=default_rrule(event.type),
-                lunar=event.lunar,
-                source_type=source_type,
-                source_id=raw_input_id,
-                # D-16（P0 红线）：抽取只写 pending。reminder 扫所有 is_done=false 的
-                # 事件，抽错一个生日 = 给用户发一条假提醒。人确认后才参与提醒与日历。
-                status="pending",
-            )
+        ev_row = Event(
+            user_id=user_id,
+            person_id=person_id,
+            type=event.type,
+            title=event.title,
+            occurs_on=event.occurs_on,
+            rrule=default_rrule(event.type),
+            lunar=event.lunar,
+            source_type=source_type,
+            source_id=raw_input_id,
+            status=target_status,
+            extraction_log_id=extraction_log_id,
+            confirmed_at=now if auto_confirm else None,
         )
+        session.add(ev_row)
+        created_events.append(ev_row)
 
-    # 往来同样只写 pending（D-16），按 Batch M2 过滤小额碎账，
-    # 并按 (direction, amount, occurred_at) 防重
+    # 往来同样按 Batch M2 过滤小额碎账，并按 (direction, amount, occurred_at) 防重
     existing_ledger_keys = {
         (row[0], Decimal(row[1]).quantize(Decimal("0.01")), row[2])
         for row in (
@@ -601,25 +637,64 @@ async def persist_candidates(
         if led_key in existing_ledger_keys:
             continue
         existing_ledger_keys.add(led_key)
-        session.add(
-            Ledger(
-                user_id=user_id,
-                person_id=person_id,
-                direction=ledger.direction,
-                kind=ledger.kind,
-                amount=ledger.amount,
-                occurred_at=ledger.occurred_at,
-                note=ledger.note,
-                source_type=source_type,
-                source_id=raw_input_id,
-                status="pending",
-            )
+        led_row = Ledger(
+            user_id=user_id,
+            person_id=person_id,
+            direction=ledger.direction,
+            kind=ledger.kind,
+            amount=ledger.amount,
+            occurred_at=ledger.occurred_at,
+            note=ledger.note,
+            source_type=source_type,
+            source_id=raw_input_id,
+            status=target_status,
+            extraction_log_id=extraction_log_id,
+            confirmed_at=now if auto_confirm else None,
         )
+        session.add(led_row)
+        created_ledgers.append(led_row)
 
-    # 有事被确认后综述会过期，这里先标记，等 W7 懒生成
-    if person is not None and (result.facts or result.events):
+    await session.flush()
+
+    if auto_confirm:
+        # 延迟导入避免循环依赖
+        from app.services import confirm as confirm_service
+        from app.services import ledger as ledger_service
+
+        for fact_row in created_facts:
+            await confirm_service.derive_tags(session, fact_row, user_id)
+        if created_ledgers:
+            await ledger_service.recalc_totals(session, person_id)
+            for led_row in created_ledgers:
+                await ledger_service.sync_due_event(session, led_row)
+
+    if person is not None and (created_facts or created_events or added_persona_tags):
         person.summary_stale = True
         session.add(person)
+
+    applied_fact_ids = [int(f.id) for f in created_facts if f.id is not None]
+    applied_event_ids = [int(e.id) for e in created_events if e.id is not None]
+    applied_ledger_ids = [int(item.id) for item in created_ledgers if item.id is not None]
+    total_applied = (
+        len(applied_fact_ids)
+        + len(applied_event_ids)
+        + len(applied_ledger_ids)
+        + len(added_persona_tags)
+    )
+    result.extraction_log_id = extraction_log_id
+    result.auto_applied_count = total_applied
+    result.applied_summary = {
+        "person_id": person_id,
+        "fact_ids": applied_fact_ids,
+        "event_ids": applied_event_ids,
+        "ledger_ids": applied_ledger_ids,
+        "added_persona_tags": added_persona_tags,
+        "facts_count": len(applied_fact_ids),
+        "events_count": len(applied_event_ids),
+        "ledgers_count": len(applied_ledger_ids),
+        "persona_tags_count": len(added_persona_tags),
+        "auto_confirmed": auto_confirm,
+    }
 
     # 推进最近联系时间：优先取聊天片段中最晚的 said_at，兜底取材料入库时间，只前进不倒退
     said_times = [
@@ -761,6 +836,19 @@ async def extract_from_raw_input(
             if forced_person_id is not None:
                 result.person_id = forced_person_id
 
+            # v1.1.0 模块 1：先建 ExtractionLog 拿 id，再直写记录以支撑整批撤销
+            ext_log = ExtractionLog(
+                user_id=user_id,
+                raw_input_id=raw_input_id,
+                model_name=reply.model,
+                prompt_version=PROMPT_VERSION,
+                raw_output={"content": reply.raw[:4000]},
+                confidence_avg=_avg_confidence(result),
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+            session.add(ext_log)
+            await session.flush()
+
             source_type = "text" if raw_input.kind in {"text", "audio"} else "screenshot"
             resolved_person_id = await persist_candidates(
                 session,
@@ -771,78 +859,63 @@ async def extract_from_raw_input(
                 source_type=source_type,
                 small_ledger_threshold=threshold,
                 skip_denoise=skip_denoise,
+                auto_confirm=True,
+                extraction_log_id=ext_log.id,
             )
 
             await session.flush()
-            pending_items_created = 0
-            for model in (Fact, Event, Ledger):
-                pending_items_created += int(
-                    (
-                        await session.execute(
-                            select(func.count())
-                            .select_from(model)
-                            .where(
-                                model.source_type == source_type,
-                                model.source_id == raw_input_id,
-                                model.status == "pending",
-                            )
-                        )
-                    ).scalar_one()
-                )
-
-            # 用 persist 的返回值（可能是由 detected_name 新建的 pending 人），
-            # 不能用 result.person_id —— 那是模型原始判断，会把归属覆盖回 NULL
+            applied_count = int(result.auto_applied_count or 0)
             result.person_id = resolved_person_id
+            result.extraction_log_id = ext_log.id
             raw_input.person_id = resolved_person_id
             raw_input.status = "done"
-            raw_input.denoise_status = (
-                "extracted" if pending_items_created > 0 else "extracted_empty"
-            )
+            raw_input.denoise_status = "extracted" if applied_count > 0 else "extracted_empty"
             raw_input.error_msg = None
             raw_input.processed_at = datetime.now(UTC)
             session.add(raw_input)
 
-            session.add(
-                ExtractionLog(
-                    user_id=user_id,
-                    raw_input_id=raw_input_id,
-                    model_name=reply.model,
-                    prompt_version=PROMPT_VERSION,
-                    raw_output={"content": reply.raw[:4000]},
-                    parsed_output={
-                        "person_id": result.person_id,
-                        "facts": len(result.facts),
-                        "events": len(result.events),
-                        "ledgers": len(result.ledgers),
-                        "segments": len(result.segments),
-                    },
-                    confidence_avg=_avg_confidence(result),
-                    latency_ms=int((time.perf_counter() - started) * 1000),
-                )
-            )
+            ext_log.parsed_output = {
+                "person_id": result.person_id,
+                "facts": len(result.facts),
+                "events": len(result.events),
+                "ledgers": len(result.ledgers),
+                "segments": len(result.segments),
+                "auto_applied_count": applied_count,
+                **result.applied_summary,
+            }
+            ext_log.latency_ms = int((time.perf_counter() - started) * 1000)
+            session.add(ext_log)
             await session.commit()
             logger.info(
-                "extract done raw_input_id=%s facts=%s provider=%s",
+                "extract done raw_input_id=%s log_id=%s applied=%s provider=%s",
                 raw_input_id,
-                len(result.facts),
+                ext_log.id,
+                applied_count,
                 reply.provider,
             )
 
             # B-02：用户关掉「保留原图」时，识别完删图前先落 ocr_text 兜底；
-            # 若 person_id IS NULL（归属待定），暂缓删原图，等用户指派人重抽后再删，
-            # 防止归属待定指派时 image=None 且无原文导致重抽丢光。
             await _drop_image_if_disabled(session, raw_input, user_id, result.segments)
 
-            # 把这次投喂的原文（raw_text / ocr_text / 对话片段）进检索索引：
-            # 失败不影响投喂结果（RAG 是增强，不是主流程）。
+            # 把这次投喂的原文及直写 confirmed 的事实进检索索引
             try:
                 await rag.index_raw_input(session, raw_input, result.segments)
+                applied_fact_ids = list(result.applied_summary.get("fact_ids") or [])
+                if applied_fact_ids:
+                    await rag.schedule_index_facts_batch(user_id, applied_fact_ids)
             except Exception as exc:  # noqa: BLE001 - 索引失败不许拖垮投喂
                 logger.warning(
                     "index raw_input failed raw_input_id=%s error=%s",
                     raw_input_id,
                     type(exc).__name__,
                 )
+            if resolved_person_id is not None and applied_count > 0:
+                from app.services import preference_inference as pref_service
+                from app.services import profile as profile_service
+
+                await profile_service.schedule_summary_refresh(user_id, resolved_person_id)
+                if any(f.category == "preference" for f in result.facts):
+                    await pref_service.schedule_preference_refresh(user_id, resolved_person_id)
         except AppError as exc:
             await session.rollback()
             await _mark_failed(session, raw_input_id, user_id, exc.code.value, started)

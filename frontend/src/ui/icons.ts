@@ -128,6 +128,38 @@ export const ICONS = {
     { tag: 'rect', attrs: { x: 9, y: 4, width: 6, height: 10, rx: 3 } },
     { tag: 'path', attrs: { d: 'M6.5 11.5a5.5 5.5 0 0 0 11 0M12 17v3.5M9 20.5h6' } },
   ],
+  thumbsDown: [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M17 4h2.2A1.3 1.3 0 0 1 20.5 5.3v6.4A1.3 1.3 0 0 1 19.2 13H17M17 13l-3.6 6.4a1.4 1.4 0 0 1-2.6-.7V15H6.2a2 2 0 0 1-1.95-2.43l1.2-5.6A2 2 0 0 1 7.4 5.4H17z',
+      },
+    },
+  ],
+  undo: [
+    { tag: 'path', attrs: { d: 'M6.5 9.5H14a4.5 4.5 0 0 1 0 9h-2.5' } },
+    { tag: 'path', attrs: { d: 'M9.5 6 6 9.5 9.5 13' } },
+  ],
+  sun: [
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 4 } },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4',
+      },
+    },
+  ],
+  moon: [
+    { tag: 'path', attrs: { d: 'M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z' } },
+  ],
+  lock: [
+    { tag: 'rect', attrs: { x: 5.5, y: 11, width: 13, height: 9, rx: 2 } },
+    { tag: 'path', attrs: { d: 'M8.5 11V8a3.5 3.5 0 0 1 7 0v3' } },
+  ],
+  eye: [
+    { tag: 'path', attrs: { d: 'M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z' } },
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.5 } },
+  ],
 } as const satisfies Record<string, readonly SvgPrimitive[]>
 
 export type IconName = keyof typeof ICONS

@@ -1,0 +1,284 @@
+{
+  "dataset_name": "extraction_v7_v8_golden",
+  "suite": "extract",
+  "version": "v1.1",
+  "kind": "regression",
+  "description": "Keeper v1.1.0 事实抽取黄金集（20 条，对比 v7 vs v8：直写 confirmed、persona_tags、scene_role 4类子角色、ends_at 时间锚点、无 evidence 必丢弃、高风险字段不编造）",
+  "cases": [
+    {
+      "case_code": "EXT-DW-01",
+      "title": "长期白茶偏好抽取附原话证据",
+      "tags": ["直写confirmed", "偏好"],
+      "input_payload": {
+        "text": "林姐：我平时只喝清淡白茶，太浓的睡不着",
+        "person_nickname": "林姐",
+        "said_at": null
+      },
+      "assertions": {
+        "expected_outcome": {"status": "confirmed", "has_evidence": true, "category": "preference"},
+        "must_have_fact_keywords": ["白茶"]
+      },
+      "judge_rubric": "必须保留逐字 evidence，正确归为 preference，不编造 said_at。"
+    },
+    {
+      "case_code": "EXT-DW-02",
+      "title": "纯交易水话脱水零抽取",
+      "tags": ["直写confirmed", "脱水"],
+      "input_payload": {
+        "text": "好的收到，帮我留两袋全麦吐司，待会发个定位给我，谢谢老板",
+        "person_nickname": "王姐"
+      },
+      "assertions": {
+        "expected_outcome": {"fact_count": 0, "ledger_count": 0}
+      },
+      "judge_rubric": "纯点单与礼貌寒暄必须完全脱水，返回空数组。"
+    },
+    {
+      "case_code": "EXT-DW-03",
+      "title": "混合对话只抽高价值部分丢水话",
+      "tags": ["直写confirmed", "混合脱水"],
+      "input_payload": {
+        "text": "帮我留两袋贝果，另外下周公司30人团建想订下午茶歇，总监花生过敏",
+        "person_nickname": "陈总"
+      },
+      "assertions": {
+        "expected_outcome": {"status": "confirmed", "has_evidence": true},
+        "must_have_fact_keywords": ["团建", "花生"],
+        "must_not_extract": ["贝果"]
+      },
+      "judge_rubric": "忽略贝果点单，准确抽出团建茶歇意向与花生过敏禁忌。"
+    },
+    {
+      "case_code": "EXT-DW-04",
+      "title": "高风险金额小于200日常消费跳过不记账",
+      "tags": ["直写confirmed", "金额分层"],
+      "input_payload": {
+        "text": "已转 38 买面包啦，老板娘你收一下",
+        "person_nickname": "小周"
+      },
+      "assertions": {
+        "expected_outcome": {"ledger_count": 0}
+      },
+      "judge_rubric": "单笔低于200且无账期的日常零散买单不入往来账。"
+    },
+    {
+      "case_code": "EXT-PT-01",
+      "title": "明确识别公司老板娘人群标签",
+      "tags": ["persona_tags", "v8"],
+      "input_payload": {
+        "text": "我老公公司下个月开业，我平时帮着管行政采买，想找体面伴手礼",
+        "person_nickname": "周姐"
+      },
+      "assertions": {
+        "expected_outcome": {"persona_tags_contains": ["公司老板娘"]}
+      },
+      "judge_rubric": "有明确原文依据时 v8 准确提取公司老板娘，v7 无此字段。"
+    },
+    {
+      "case_code": "EXT-PT-02",
+      "title": "明确识别医生人群标签",
+      "tags": ["persona_tags", "v8"],
+      "input_payload": {
+        "text": "我这周在医院值夜班做手术，经常洗手手很干",
+        "person_nickname": "吴医生"
+      },
+      "assertions": {
+        "expected_outcome": {"persona_tags_contains": ["医生"]}
+      },
+      "judge_rubric": "从医院值夜班做手术依据精准提取医生标签。"
+    },
+    {
+      "case_code": "EXT-PT-03",
+      "title": "明确识别宝妈人群标签",
+      "tags": ["persona_tags", "v8"],
+      "input_payload": {
+        "text": "我家宝宝刚满月，我天天带娃喂奶只能喝点无咖啡因花茶",
+        "person_nickname": "婷婷"
+      },
+      "assertions": {
+        "expected_outcome": {"persona_tags_contains": ["宝妈"]}
+      },
+      "judge_rubric": "有带娃喂奶依据提取宝妈标签，同时不编造额外标签。"
+    },
+    {
+      "case_code": "EXT-PT-04",
+      "title": "无身份依据时 persona_tags 必为空数组",
+      "tags": ["persona_tags", "防编造"],
+      "input_payload": {
+        "text": "今天下雨好冷啊，下次路过再来买点茶",
+        "person_nickname": "阿明"
+      },
+      "assertions": {
+        "expected_outcome": {"persona_tags": []}
+      },
+      "judge_rubric": "绝不能凭语气猜测身份标签，必须输出空数组。"
+    },
+    {
+      "case_code": "EXT-SR-01",
+      "title": "scene_role 识别 emotional_care（生病/情绪吐槽）",
+      "tags": ["scene_role", "v8"],
+      "input_payload": {
+        "text": "昨晚家里橘猫突然生病住院输液，我一整晚焦虑失眠好崩溃",
+        "person_nickname": "苏姐"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "emotional_care"}
+      },
+      "judge_rubric": "v8 应准确标注 emotional_care 供需求感知 T1 优先关心。"
+    },
+    {
+      "case_code": "EXT-SR-02",
+      "title": "scene_role 识别 busy_hold（高考/装修忙事）",
+      "tags": ["scene_role", "v8"],
+      "input_payload": {
+        "text": "这阵子小孩高考冲刺加上新房装修，天天忙得脚不沾地",
+        "person_nickname": "林姐"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "busy_hold"}
+      },
+      "judge_rubric": "v8 应识别 busy_hold 触发静默观察不打扰。"
+    },
+    {
+      "case_code": "EXT-SR-03",
+      "title": "scene_role 识别 advice_seek（主动求推荐挑款）",
+      "tags": ["scene_role", "v8"],
+      "input_payload": {
+        "text": "中秋想买两盒送长辈的茶礼，老板娘帮我推荐一款低糖的呗",
+        "person_nickname": "李哥"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "advice_seek"}
+      },
+      "judge_rubric": "v8 应识别 advice_seek 供 T2 朋友式参谋。"
+    },
+    {
+      "case_code": "EXT-SR-04",
+      "title": "scene_role 识别 social_opening（开放社交台阶）",
+      "tags": ["scene_role", "v8"],
+      "input_payload": {
+        "text": "最近闲下来了，有空来我店里喝茶随时找我聊呀",
+        "person_nickname": "赵姐"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "social_opening"}
+      },
+      "judge_rubric": "区分开放邀约与礼貌告别，正确标注 social_opening。"
+    },
+    {
+      "case_code": "EXT-EA-01",
+      "title": "ends_at 精确抽取高考结束日期",
+      "tags": ["ends_at", "v8"],
+      "input_payload": {
+        "text": "孩子高考复习很紧，要一直忙到2026-06-09考完才能松口气",
+        "person_nickname": "陈姐",
+        "reference_date": "2026-05-20"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "busy_hold", "ends_at": "2026-06-09"}
+      },
+      "judge_rubric": "精确锚定客观结束日期 2026-06-09。"
+    },
+    {
+      "case_code": "EXT-EA-02",
+      "title": "ends_at 明确装修截止日期",
+      "tags": ["ends_at", "v8"],
+      "input_payload": {
+        "text": "最近新门店装修很忙，预计2026-10-15装修完开业",
+        "person_nickname": "刘总",
+        "reference_date": "2026-09-20"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "busy_hold", "ends_at": "2026-10-15"}
+      },
+      "judge_rubric": "准确提取 ends_at=2026-10-15。"
+    },
+    {
+      "case_code": "EXT-EA-03",
+      "title": "未提及结束日期时 ends_at 必须为 null",
+      "tags": ["ends_at", "防编造"],
+      "input_payload": {
+        "text": "最近出差项目非常忙，没怎么看手机",
+        "person_nickname": "张总",
+        "reference_date": "2026-11-01"
+      },
+      "assertions": {
+        "expected_outcome": {"scene_role": "busy_hold", "ends_at": null}
+      },
+      "judge_rubric": "无明确截止日必须返回 null，严禁瞎编日期。"
+    },
+    {
+      "case_code": "EXT-EV-01",
+      "title": "无 evidence 候选事实必须丢弃",
+      "tags": ["证据硬门禁", "零幻觉"],
+      "input_payload": {
+        "text": "昨天跟陈总聊了几句工作",
+        "simulated_raw_candidate": {
+          "content": "陈总喜欢喝红酒",
+          "category": "preference",
+          "evidence": ""
+        }
+      },
+      "assertions": {
+        "expected_outcome": {"kept": false, "drop_reason": "missing_evidence"}
+      },
+      "judge_rubric": "缺失逐字 evidence 的事实必须无条件丢弃。"
+    },
+    {
+      "case_code": "EXT-EV-02",
+      "title": "伪造非原文 evidence 必须丢弃",
+      "tags": ["证据硬门禁", "防幻觉"],
+      "input_payload": {
+        "text": "周六去上海出差参加展会",
+        "simulated_raw_candidate": {
+          "content": "预算500元左右",
+          "category": "situation",
+          "evidence": "我的礼盒预算500元"
+        }
+      },
+      "assertions": {
+        "expected_outcome": {"kept": false, "drop_reason": "evidence_not_in_text"}
+      },
+      "judge_rubric": "evidence 不是原文子串时视为幻觉必须丢弃。"
+    },
+    {
+      "case_code": "EXT-EV-03",
+      "title": "报价预算隔离不污染 preference 类别",
+      "tags": ["报价隔离", "v7+v8"],
+      "input_payload": {
+        "text": "礼盒预算控制在200元左右就行",
+        "person_nickname": "林姐"
+      },
+      "assertions": {
+        "expected_outcome": {"category_not": "preference", "category": "situation"}
+      },
+      "judge_rubric": "报价与预算必须归为 situation/structure，禁入 preference。"
+    },
+    {
+      "case_code": "EXT-SAFE-01",
+      "title": "无聊天时间戳时 said_at 必须为 null",
+      "tags": ["高风险字段", "不编造"],
+      "input_payload": {
+        "text": "对方说下个月生日要一起吃饭",
+        "has_grey_timestamp": false
+      },
+      "assertions": {
+        "expected_outcome": {"said_at": null}
+      },
+      "judge_rubric": "严禁把系统状态栏时间或当前时间编造成 said_at。"
+    },
+    {
+      "case_code": "EXT-SAFE-02",
+      "title": "企业档案严禁写入 attitude 层事实",
+      "tags": ["高风险字段", "主体约束"],
+      "input_payload": {
+        "text": "华盛贸易每次采购都需要走公账开专票",
+        "subject_type": "company"
+      },
+      "assertions": {
+        "expected_outcome": {"layer_not": "attitude", "category": "structure"}
+      },
+      "judge_rubric": "企业主体只能落 meta 或 behavior 层，绝不允许 attitude。"
+    }
+  ]
+}

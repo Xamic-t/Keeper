@@ -289,14 +289,20 @@ async def create_event(
 
 
 async def update_event(session: AsyncSession, event_id: int, changes: dict[str, Any]) -> Event:
-    """改事件。只改传了的字段，校验 rrule 并同步农历生日到关系表（B-09）。"""
+    """改事件。只改传了的字段，校验 rrule、同步农历生日并记录纠偏审计。"""
     event = await session.get(Event, event_id)
     if event is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
+    if event.status == "revoked":
+        raise AppError(ErrorCode.INVALID_STATE, "已撤销的事件不能编辑", status_code=400)
 
+    before = {"type": event.type, "occurs_on": event.occurs_on, "status": event.status}
     allowed = {"type", "title", "occurs_on", "rrule", "lunar", "person_id", "is_done"}
+    changed_fields: list[str] = []
     for key, value in changes.items():
         if key in allowed:
+            if getattr(event, key) != value:
+                changed_fields.append(key)
             setattr(event, key, value)
     if event.type not in EVENT_TYPES:
         raise AppError(ErrorCode.VALIDATION_ERROR, "事件类型不合法", status_code=400)
@@ -309,6 +315,29 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
     session.add(event)
     if "lunar" in changes or "type" in changes or "person_id" in changes:
         await _sync_lunar_birthday(session, event.person_id, event.type, event.lunar)
+    if changed_fields and (
+        event.extraction_log_id is not None
+        or (event.source_type in ("screenshot", "text") and event.source_id is not None)
+    ):
+        from app.services import confirm as confirm_service
+
+        raw_id = event.source_id if event.source_type in ("screenshot", "text") else None
+        await confirm_service.record_entity_edit_feedback(
+            session,
+            extraction_log_id=event.extraction_log_id,
+            raw_input_id=raw_id,
+            action="edit",
+            entity_type="event",
+            entity_id=event_id,
+            before=before,
+            after={
+                "type": event.type,
+                "occurs_on": event.occurs_on,
+                "status": event.status,
+                "changed_fields": changed_fields,
+            },
+            category=f"event:{event.type}",
+        )
     await session.commit()
     return event
 

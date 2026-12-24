@@ -63,6 +63,14 @@
 | `send` | 按通道发送，失败降级 | `jobs/daily.run` |
 | `to_todo` | 提醒转待办 | `POST /api/reminders/{id}/to-todo` |
 | `regenerate` | 换一个建议 | `POST /api/reminders/{id}/regenerate` |
+| `perception.classify_fact_rule` | 需求感知 R2 确定性 4 类场景分类（含词表兜底） | `perception.evaluate_person_perception` |
+| `perception.evaluate_person_perception` | 需求感知 R1–R8 纯规则决策（含冷启动直通/S1穿透/冷却降频） | `perception.evaluate_person`、`perception.list_today_perception` |
+| `perception.build_push_batches` | §12 外推打包：T1 逐条 + T2/T3 超 2 条合并晨报摘要 | `reminder.build_perception_push_plan`、`perception.list_today_perception` |
+| `perception.validate_output_text` | 越界黑名单词后置校验器（命中触发安全降级模板） | `reminder.generate_content`、`perception.respond` |
+| `perception.list_today_perception` | 查询今日全量感知条目与静默观察计数 | `GET /api/perception/today` |
+| `perception.list_silent_watch` | 查询静默观察队列 | `GET /api/perception/silent-watch` |
+| `perception.respond` | 处理主动确认卡反馈（busy→静默 / not_busy→温和 T3 关心） | `POST /api/perception/{person_id}/respond` |
+| `perception.recompute_all` | 重评核心圈活跃/到期静默观察状态 | `POST /api/perception/recompute` |
 
 ---
 
@@ -180,3 +188,4 @@
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
 | 2026-12-11 | v1.1 | `generate_content` 升级 `v2_reminder.md` 双轨注入（区块 A 偏好/话题 vs 区块 B 行为习惯/禁忌全量） |
+| 2026-12-24 | v1.2 | v1.1.0：升级 `v4_reminder.md` + 黑名单词后置校验器；新增 `services/perception.py` 完整落地 R1–R8、日历硬隔离与 §12 外推策略 |

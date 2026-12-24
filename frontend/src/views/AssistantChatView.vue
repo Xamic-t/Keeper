@@ -21,6 +21,8 @@ import {
 } from '@/lib/assistantDisplay'
 import { renderMarkdown, type PersonRef } from '@/lib/markdown'
 import { useOfflineDraft } from '@/lib/offlineDraft'
+import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
+import BadCaseReportModal from '@/components/BadCaseReportModal.vue'
 import { KButton, KChip, KIcon, KIconButton, KSpinner, useToast } from '@/ui'
 
 type Step = TimelineStep
@@ -63,6 +65,58 @@ async function loadPersons() {
 }
 
 const openSteps = ref<Record<string, boolean>>({})
+const badCaseOpen = ref(false)
+const badCaseTarget = ref({
+  rawInput: '',
+  rawOutput: '',
+  sourceChannel: 'assistant' as 'assistant' | 'extract',
+  toolTrace: undefined as Record<string, unknown>[] | undefined,
+})
+
+function extractionLogIdsOf(bubble: Bubble): { logId: number; count: number }[] {
+  const seen = new Map<number, number>()
+  for (const act of bubble.actions) {
+    const rawLogId = Number(
+      (act.meta as Record<string, unknown> | null | undefined)?.extraction_log_id ?? 0,
+    )
+    if (act.ok && Number.isFinite(rawLogId) && rawLogId > 0) {
+      seen.set(rawLogId, (seen.get(rawLogId) ?? 0) + 1)
+    }
+  }
+  return [...seen.entries()].map(([logId, count]) => ({ logId, count }))
+}
+
+function openAssistantBadCase(bubble: Bubble) {
+  const idx = messages.value.findIndex((m) => m.key === bubble.key)
+  const prevUser =
+    idx > 0
+      ? [...messages.value.slice(0, idx)].reverse().find((m) => m.role === 'user')
+      : undefined
+  badCaseTarget.value = {
+    sourceChannel: 'assistant',
+    rawInput: prevUser?.content || '（用户上一轮提问）',
+    rawOutput: bubble.content || '',
+    toolTrace: bubble.steps.length
+      ? bubble.steps.map((s) => ({
+          tool: s.tool,
+          ok: s.ok,
+          business_ok: s.businessOk,
+          ms: s.ms,
+        }))
+      : undefined,
+  }
+  badCaseOpen.value = true
+}
+
+async function copyBubbleReply(bubble: Bubble) {
+  if (!bubble.content) return
+  try {
+    await navigator.clipboard.writeText(bubble.content)
+    toast.success('已复制回答')
+  } catch {
+    toast.info('复制失败，请手动选中复制')
+  }
+}
 
 function openGlobalSearch() {
   window.dispatchEvent(new CustomEvent('keeper:open-search'))
@@ -970,6 +1024,45 @@ onMounted(() => {
                   </div>
                 </div>
               </div>
+              <!-- 自动更新微缩撤销条（本轮有自动写入批次时展示） -->
+              <div
+                v-for="batch in extractionLogIdsOf(bubble)"
+                :key="batch.logId"
+                class="mt-2.5"
+              >
+                <AutoUpdateBanner
+                  :log-id="batch.logId"
+                  :count="batch.count"
+                  compact
+                  @report="(p) => { badCaseTarget = { sourceChannel: 'extract', rawInput: p.rawInput, rawOutput: p.rawOutput, toolTrace: undefined }; badCaseOpen = true }"
+                />
+              </div>
+
+              <!-- 气泡底部克制操作栏：复制 + 👎 脱敏上报 -->
+              <div
+                v-if="!bubble.streaming && bubble.content"
+                class="mt-2 flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-[8px] px-2 text-[12px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+                  @click="copyBubbleReply(bubble)"
+                >
+                  <KIcon name="copy" :size="13" />
+                  <span>复制</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-[8px] px-2 text-[12px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+                  title="反馈这条回答有误"
+                  aria-label="反馈这条回答有误"
+                  data-testid="assistant-bad-case-btn"
+                  @click="openAssistantBadCase(bubble)"
+                >
+                  <KIcon name="thumbsDown" :size="13" />
+                  <span>有误</span>
+                </button>
+              </div>
             </div>
           </template>
 
@@ -1068,5 +1161,13 @@ onMounted(() => {
         </p>
       </div>
     </div>
+
+    <BadCaseReportModal
+      v-model:open="badCaseOpen"
+      :source-channel="badCaseTarget.sourceChannel"
+      :raw-input="badCaseTarget.rawInput"
+      :raw-output="badCaseTarget.rawOutput"
+      :tool-trace="badCaseTarget.toolTrace"
+    />
   </div>
 </template>

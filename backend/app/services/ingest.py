@@ -23,6 +23,7 @@ from app.models.event import Event
 from app.models.fact import Fact
 from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
+from app.models.log import ExtractionLog
 from app.models.person import Person
 from app.models.vector import VectorChunk
 from app.services import extract, storage
@@ -365,7 +366,7 @@ async def today_ingest_summary(session: AsyncSession) -> dict[str, int]:
                         .where(
                             model.source_type.in_(("screenshot", "text")),
                             model.source_id.in_(raw_ids),
-                            model.status == "pending",
+                            model.status.in_(("pending", "confirmed")),
                         )
                     )
                 ).scalar_one()
@@ -403,6 +404,44 @@ async def get_raw_input(session: AsyncSession, raw_input_id: int) -> RawInput:
     if raw_input is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条材料", status_code=404)
     return raw_input
+
+
+async def latest_extraction_meta_map(
+    session: AsyncSession, raw_input_ids: list[int]
+) -> dict[int, dict[str, object]]:
+    """批量查最新一条 extraction_log 的自动落库回执（供前端轻量提示条与一键撤销）。"""
+    ids = [rid for rid in raw_input_ids if rid]
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(ExtractionLog)
+            .where(ExtractionLog.raw_input_id.in_(ids))
+            .order_by(ExtractionLog.raw_input_id, ExtractionLog.id.desc())
+        )
+    ).scalars().all()
+    meta_map: dict[int, dict[str, object]] = {}
+    for row in rows:
+        rid = row.raw_input_id
+        if rid is None or rid in meta_map:
+            continue
+        parsed = row.parsed_output if isinstance(row.parsed_output, dict) else {}
+        applied_count = int(parsed.get("auto_applied_count") or 0)
+        summary = {
+            "person_id": parsed.get("person_id"),
+            "facts_count": int(parsed.get("facts_count") or 0),
+            "events_count": int(parsed.get("events_count") or 0),
+            "ledgers_count": int(parsed.get("ledgers_count") or 0),
+            "persona_tags_count": int(parsed.get("persona_tags_count") or 0),
+            "added_persona_tags": list(parsed.get("added_persona_tags") or []),
+            "revoked": row.user_action == "revoke",
+        }
+        meta_map[rid] = {
+            "extraction_log_id": row.id,
+            "auto_applied_count": applied_count,
+            "applied_summary": summary,
+        }
+    return meta_map
 
 
 async def assign_person(

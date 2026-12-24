@@ -257,14 +257,28 @@ async def update_ledger(
     ledger_id: int,
     changes: dict[str, Any],
 ) -> Ledger:
-    """改一笔往来。改完重算累计、同步事件。"""
+    """改一笔往来。改完重算累计、同步事件并记录纠偏审计。"""
     ledger = await session.get(Ledger, ledger_id)
     if ledger is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这笔往来", status_code=404)
+    if ledger.status == "revoked":
+        raise AppError(ErrorCode.INVALID_STATE, "已撤销的往来不能编辑", status_code=400)
 
+    before = {
+        "direction": ledger.direction,
+        "kind": ledger.kind,
+        "amount": ledger.amount,
+        "occurred_at": ledger.occurred_at,
+        "due_date": ledger.due_date,
+        "settled_at": ledger.settled_at,
+        "status": ledger.status,
+    }
     allowed = {"direction", "kind", "amount", "occurred_at", "due_date", "settled_at", "note"}
+    changed_fields: list[str] = []
     for key, value in changes.items():
         if key in allowed:
+            if getattr(ledger, key) != value:
+                changed_fields.append(key)
             setattr(ledger, key, value)
     if ledger.kind not in LEDGER_KINDS:
         raise AppError(ErrorCode.VALIDATION_ERROR, "往来类型不合法", status_code=400)
@@ -274,6 +288,33 @@ async def update_ledger(
     session.add(ledger)
     await recalc_totals(session, ledger.person_id)
     await sync_due_event(session, ledger)
+    if changed_fields and (
+        ledger.extraction_log_id is not None
+        or (ledger.source_type in ("screenshot", "text") and ledger.source_id is not None)
+    ):
+        from app.services import confirm as confirm_service
+
+        raw_id = ledger.source_id if ledger.source_type in ("screenshot", "text") else None
+        await confirm_service.record_entity_edit_feedback(
+            session,
+            extraction_log_id=ledger.extraction_log_id,
+            raw_input_id=raw_id,
+            action="edit",
+            entity_type="ledger",
+            entity_id=ledger_id,
+            before=before,
+            after={
+                "direction": ledger.direction,
+                "kind": ledger.kind,
+                "amount": ledger.amount,
+                "occurred_at": ledger.occurred_at,
+                "due_date": ledger.due_date,
+                "settled_at": ledger.settled_at,
+                "status": ledger.status,
+                "changed_fields": changed_fields,
+            },
+            category=f"ledger:{ledger.kind}",
+        )
     await session.commit()
     return ledger
 

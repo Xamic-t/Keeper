@@ -132,6 +132,7 @@ async def test_pending_person_is_not_matched(single_user: Account) -> None:
 
 
 async def test_resolve_or_create_makes_pending_person(single_user: Account) -> None:
+    """v1.1.0 默认直写 confirmed（仍落 pool）；显式 auto_confirm=False 建 pending。"""
     result = extract_service.ExtractionResult(detected_name="小赵", detected_name_confidence=0.5)
 
     async with rls_session(single_user.id) as session:
@@ -141,9 +142,22 @@ async def test_resolve_or_create_makes_pending_person(single_user: Account) -> N
     async with rls_session(single_user.id) as session:
         person = await session.get(Person, person_id)
     assert person is not None
-    assert person.status == "pending"
+    assert person.status == "confirmed"
     assert person.nickname == "小赵"
     assert person.detected_name_confidence == pytest.approx(0.5)
+
+    legacy_result = extract_service.ExtractionResult(
+        detected_name="小钱", detected_name_confidence=0.4
+    )
+    async with rls_session(single_user.id) as session:
+        legacy_id = await extract_service._resolve_or_create_person(
+            session, single_user.id, legacy_result, auto_confirm=False
+        )
+    assert legacy_id is not None
+    async with rls_session(single_user.id) as session:
+        legacy_person = await session.get(Person, legacy_id)
+    assert legacy_person is not None
+    assert legacy_person.status == "pending"
 
 
 async def test_resolve_or_create_reuses_existing_person(single_user: Account) -> None:

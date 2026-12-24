@@ -393,7 +393,7 @@ async def ingest_sync_messages(
                     .where(
                         model.source_type == "text",
                         model.source_id == raw_input.id,
-                        model.status == "pending",
+                        model.status.in_(("pending", "confirmed")),
                     )
                 )
             ).scalar_one()

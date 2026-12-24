@@ -44,6 +44,10 @@ class TurnTracker:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    llm_steps: int | None = None
+    first_step_ms: int | None = None
+    stop_reason: str | None = None
     status: str = "ok"
     error: str | None = None
 
@@ -71,10 +75,20 @@ class TurnTracker:
                 entry["result_chars"] = int(event["result_chars"])
             self.tool_calls.append(entry)
         elif kind == "telemetry":
-            for attr in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            for attr in (
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "cache_read_tokens",
+                "llm_steps",
+                "first_step_ms",
+            ):
                 val = event.get(attr)
                 if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
                     setattr(self, attr, val)
+            raw_stop = event.get("stop_reason")
+            if isinstance(raw_stop, str) and raw_stop.strip():
+                self.stop_reason = raw_stop.strip()[:32]
         elif kind == "final":
             self.assistant_text = str(event.get("text") or "")
             if event.get("degraded"):
@@ -111,6 +125,10 @@ class TurnTracker:
                         prompt_tokens=self.prompt_tokens,
                         completion_tokens=self.completion_tokens,
                         total_tokens=self.total_tokens,
+                        cache_read_tokens=self.cache_read_tokens,
+                        llm_steps=self.llm_steps,
+                        first_step_ms=self.first_step_ms,
+                        stop_reason=self.stop_reason,
                         status=self.status,
                         error=self.error,
                         finished_at=datetime.now(UTC),

@@ -19,6 +19,12 @@ class Person(SQLModel, table=True):
         Index("ix_persons_user_nickname", "user_id", "nickname"),
         Index("ix_persons_aliases_gin", "aliases", postgresql_using="gin"),
         Index("ix_persons_platform_ids_gin", "platform_ids", postgresql_using="gin"),
+        Index(
+            "ix_persons_persona_tags_gin",
+            "persona_tags",
+            postgresql_using="gin",
+            postgresql_ops={"persona_tags": "jsonb_path_ops"},
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -57,6 +63,11 @@ class Person(SQLModel, table=True):
     profile: dict[str, Any] = Field(
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
+    # v1.1.0（迁移 0033）：人群/身份小标签（如「公司老板娘」「企业老板」「宝妈」）
+    persona_tags: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     )
     # 画像综述（W7 起懒生成，≤150 字）。stale=True 表示"事实变了，该重写"
     summary: str | None = Field(default=None, sa_column=Column(Text))

@@ -6,6 +6,14 @@
 from app.models.agent_run import AgentRun
 from app.models.audit import AdminAuditLog
 from app.models.chat import ChatMessage
+from app.models.data_hub import SupportAccessGrant, TelemetryDailyRollup
+from app.models.eval_platform import (
+    EvalBadCaseReport,
+    EvalCase,
+    EvalCaseResult,
+    EvalDataset,
+    EvalRun,
+)
 from app.models.event import Event, Reminder
 from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
@@ -14,6 +22,7 @@ from app.models.job import BackgroundJob
 from app.models.ledger import Ledger
 from app.models.log import ExtractionLog
 from app.models.notification import NotificationChannel
+from app.models.perception import PerceptionState
 from app.models.person import Person
 from app.models.person_tag import PersonTag
 from app.models.preference import CatalogChunk, InferredPreference
@@ -38,6 +47,11 @@ __all__ = [
     "CatalogChunk",
     "ChatMessage",
     "ChatSegment",
+    "EvalBadCaseReport",
+    "EvalCase",
+    "EvalCaseResult",
+    "EvalDataset",
+    "EvalRun",
     "Event",
     "ExtractionLog",
     "Fact",
@@ -45,6 +59,7 @@ __all__ = [
     "InviteCode",
     "Ledger",
     "NotificationChannel",
+    "PerceptionState",
     "Person",
     "PersonTag",
     "Product",
@@ -52,7 +67,9 @@ __all__ = [
     "RateLimitBucket",
     "RawInput",
     "Relationship",
+    "SupportAccessGrant",
     "SyncDevice",
+    "TelemetryDailyRollup",
     "TemperatureSnapshot",
     "Reminder",
     "Tag",

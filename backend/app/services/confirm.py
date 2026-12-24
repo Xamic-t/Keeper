@@ -158,6 +158,164 @@ async def derive_tags(session: AsyncSession, fact: Fact, user_id: int) -> int:
     return 1
 
 
+_ALLOWED_SNAPSHOT_KEYS = frozenset(
+    {
+        "status",
+        "category",
+        "layer",
+        "scene_role",
+        "ends_at",
+        "weight",
+        "type",
+        "occurs_on",
+        "direction",
+        "kind",
+        "amount",
+        "occurred_at",
+        "due_date",
+        "settled_at",
+        "changed_fields",
+        "tag_count",
+        "facts_count",
+        "events_count",
+        "ledgers_count",
+        "persona_tags_removed",
+    }
+)
+
+
+def sanitize_edit_snapshot(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    """脱敏回写快照：仅保留结构化枚举/计数/变更字段名，绝不落原文、证据或人名。"""
+    if not data:
+        return None
+    sanitized: dict[str, Any] = {}
+    for key, val in data.items():
+        if key not in _ALLOWED_SNAPSHOT_KEYS:
+            continue
+        if isinstance(val, date | datetime):
+            sanitized[key] = val.isoformat()
+        elif isinstance(val, Decimal):
+            sanitized[key] = str(val)
+        else:
+            sanitized[key] = val
+    return sanitized or None
+
+
+def append_user_edit_event(
+    log_row: ExtractionLog,
+    action: str,
+    *,
+    entity_type: str,
+    entity_id: int | None,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+    category: str | None = None,
+    count_delta: int = 1,
+) -> dict[str, Any]:
+    """向 `extraction_logs.user_edits` 追加脱敏撤销/编辑审计事件（v1.1.0 模块 1）。"""
+    log_row.user_action = action
+    prev = dict(log_row.user_edits) if isinstance(log_row.user_edits, dict) else {}
+
+    delta = max(1, count_delta)
+    counts = dict(prev.get("counts") or {})
+    counts[action] = int(counts.get(action, 0)) + delta
+    prev["counts"] = counts
+
+    if category:
+        by_cat = dict(prev.get("by_category") or {})
+        cat_bucket = dict(by_cat.get(category) or {})
+        cat_bucket[action] = int(cat_bucket.get(action, 0)) + delta
+        by_cat[category] = cat_bucket
+        prev["by_category"] = by_cat
+
+    before_clean = sanitize_edit_snapshot(before)
+    after_clean = sanitize_edit_snapshot(after)
+    if before_clean and after_clean and before_clean.get("category") != after_clean.get("category"):
+        if before_clean.get("category") and after_clean.get("category"):
+            cat_diffs = list(prev.get("category_diffs") or [])
+            cat_diffs.append({"from": before_clean["category"], "to": after_clean["category"]})
+            prev["category_diffs"] = cat_diffs[-30:]
+    if before_clean and after_clean and before_clean.get("layer") != after_clean.get("layer"):
+        if "layer" in before_clean or "layer" in after_clean:
+            layer_diffs = list(prev.get("layer_diffs") or [])
+            layer_diffs.append({"from": before_clean.get("layer"), "to": after_clean.get("layer")})
+            prev["layer_diffs"] = layer_diffs[-30:]
+
+    event_item: dict[str, Any] = {
+        "action": action,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "before": before_clean,
+        "after": after_clean,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+    events_list = list(prev.get("events") or [])
+    events_list.append(event_item)
+    prev["events"] = events_list[-50:]
+
+    if entity_type == "batch" and action == "revoke":
+        batches = list(prev.get("revoked_batches") or [])
+        batches.append({"timestamp": event_item["timestamp"], "summary": after_clean})
+        prev["revoked_batches"] = batches[-10:]
+
+    log_row.user_edits = prev
+    return prev
+
+
+async def _find_extraction_log(
+    session: AsyncSession,
+    *,
+    extraction_log_id: int | None = None,
+    raw_input_id: int | None = None,
+) -> ExtractionLog | None:
+    if extraction_log_id is not None:
+        log_row = await session.get(ExtractionLog, extraction_log_id)
+        if log_row is not None:
+            return log_row
+    if raw_input_id is not None:
+        return (
+            await session.execute(
+                select(ExtractionLog)
+                .where(ExtractionLog.raw_input_id == raw_input_id)
+                .order_by(ExtractionLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return None
+
+
+async def record_entity_edit_feedback(
+    session: AsyncSession,
+    *,
+    extraction_log_id: int | None,
+    raw_input_id: int | None,
+    action: str,
+    entity_type: str,
+    entity_id: int | None,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+    category: str | None = None,
+    count_delta: int = 1,
+) -> None:
+    """按 extraction_log_id（优先）或 raw_input_id 回写脱敏纠偏/撤销记录。"""
+    log_row = await _find_extraction_log(
+        session, extraction_log_id=extraction_log_id, raw_input_id=raw_input_id
+    )
+    if log_row is None:
+        return
+    append_user_edit_event(
+        log_row,
+        action,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        before=before,
+        after=after,
+        category=category,
+        count_delta=count_delta,
+    )
+    session.add(log_row)
+
+
 async def record_extraction_feedback(
     session: AsyncSession,
     raw_input_id: int | None,
@@ -1117,3 +1275,374 @@ async def list_confirmations(
 
     groups.sort(key=_group_key)
     return groups
+
+
+# ── v1.1.0 模块 1：单条软撤销 / 批次明细查询 / 一键整批撤销 ──────────────
+
+
+async def revoke_fact(session: AsyncSession, fact_id: int, user_id: int) -> ConfirmResult:
+    """软撤销一条事实（confirmed/pending → revoked），清理检索切片、重算标签并写审计。"""
+    fact = await session.get(Fact, fact_id)
+    if fact is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
+    if fact.status == "revoked":
+        return ConfirmResult(
+            fact_id=fact_id, status="revoked", cascaded={"already_revoked": True}
+        )
+    if fact.status == "rejected":
+        raise AppError(ErrorCode.INVALID_STATE, "已驳回的事实不能撤销", status_code=400)
+
+    before = {
+        "status": fact.status,
+        "category": fact.category,
+        "layer": fact.layer,
+        "scene_role": fact.scene_role,
+        "ends_at": fact.ends_at,
+    }
+    fact.status = "revoked"
+    session.add(fact)
+    await session.execute(
+        delete(VectorChunk).where(
+            VectorChunk.source_type == "fact",
+            VectorChunk.source_id == fact_id,
+        )
+    )
+    await session.flush()
+    await profile_service.rebuild_tags(session, person_id=fact.person_id, user_id=user_id)
+    person = await session.get(Person, fact.person_id)
+    if person is not None:
+        person.summary_stale = True
+        session.add(person)
+
+    raw_id = fact.source_id if fact.source_type in ("screenshot", "text") else None
+    await record_entity_edit_feedback(
+        session,
+        extraction_log_id=fact.extraction_log_id,
+        raw_input_id=raw_id,
+        action="revoke",
+        entity_type="fact",
+        entity_id=fact_id,
+        before=before,
+        after={"status": "revoked", "category": fact.category, "layer": fact.layer},
+        category=fact.category,
+    )
+    await session.commit()
+    profile_service.mark_summary_dirty(user_id, fact.person_id)
+    return ConfirmResult(fact_id=fact_id, status="revoked", cascaded={"kind": "fact"})
+
+
+async def revoke_event(session: AsyncSession, event_id: int) -> ConfirmResult:
+    """软撤销一条事件（confirmed/pending → revoked），并写审计。"""
+    event = await session.get(Event, event_id)
+    if event is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
+    if event.status == "revoked":
+        return ConfirmResult(
+            fact_id=event_id, status="revoked", cascaded={"already_revoked": True}
+        )
+    if event.status == "rejected":
+        raise AppError(ErrorCode.INVALID_STATE, "已驳回的事件不能撤销", status_code=400)
+
+    before = {"status": event.status, "type": event.type, "occurs_on": event.occurs_on}
+    event.status = "revoked"
+    session.add(event)
+    if event.person_id is not None:
+        person = await session.get(Person, event.person_id)
+        if person is not None:
+            person.summary_stale = True
+            session.add(person)
+
+    raw_id = event.source_id if event.source_type in ("screenshot", "text") else None
+    await record_entity_edit_feedback(
+        session,
+        extraction_log_id=event.extraction_log_id,
+        raw_input_id=raw_id,
+        action="revoke",
+        entity_type="event",
+        entity_id=event_id,
+        before=before,
+        after={"status": "revoked", "type": event.type, "occurs_on": event.occurs_on},
+        category=f"event:{event.type}",
+    )
+    await session.commit()
+    return ConfirmResult(fact_id=event_id, status="revoked", cascaded={"kind": "event"})
+
+
+async def revoke_ledger(session: AsyncSession, ledger_id: int) -> ConfirmResult:
+    """软撤销一笔往来（confirmed/pending → revoked），重算累计、同步结款事件并写审计。"""
+    entry = await session.get(Ledger, ledger_id)
+    if entry is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这笔往来", status_code=404)
+    if entry.status == "revoked":
+        return ConfirmResult(
+            fact_id=ledger_id, status="revoked", cascaded={"already_revoked": True}
+        )
+    if entry.status == "rejected":
+        raise AppError(ErrorCode.INVALID_STATE, "已驳回的往来不能撤销", status_code=400)
+
+    before = {
+        "status": entry.status,
+        "direction": entry.direction,
+        "kind": entry.kind,
+        "amount": entry.amount,
+        "occurred_at": entry.occurred_at,
+    }
+    entry.status = "revoked"
+    session.add(entry)
+    await session.flush()
+    await ledger_service.recalc_totals(session, entry.person_id)
+    await ledger_service.sync_due_event(session, entry)
+    person = await session.get(Person, entry.person_id)
+    if person is not None:
+        person.summary_stale = True
+        session.add(person)
+
+    raw_id = entry.source_id if entry.source_type in ("screenshot", "text") else None
+    await record_entity_edit_feedback(
+        session,
+        extraction_log_id=entry.extraction_log_id,
+        raw_input_id=raw_id,
+        action="revoke",
+        entity_type="ledger",
+        entity_id=ledger_id,
+        before=before,
+        after={"status": "revoked", "direction": entry.direction, "kind": entry.kind},
+        category=f"ledger:{entry.kind}",
+    )
+    await session.commit()
+    return ConfirmResult(
+        fact_id=ledger_id,
+        status="revoked",
+        cascaded={"kind": "ledger", "totals_recalculated": True},
+    )
+
+
+async def get_extraction_detail(session: AsyncSession, log_id: int) -> dict[str, Any]:
+    """查询单次抽取批次明细（供轻量提示条「查看」抽屉展示与一键撤销核对）。"""
+    log_row = await session.get(ExtractionLog, log_id)
+    if log_row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条抽取批次", status_code=404)
+
+    facts = list(
+        (
+            await session.execute(
+                select(Fact).where(Fact.extraction_log_id == log_id).order_by(Fact.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    events = list(
+        (
+            await session.execute(
+                select(Event).where(Event.extraction_log_id == log_id).order_by(Event.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    ledgers = list(
+        (
+            await session.execute(
+                select(Ledger).where(Ledger.extraction_log_id == log_id).order_by(Ledger.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    parsed = log_row.parsed_output if isinstance(log_row.parsed_output, dict) else {}
+    return {
+        "extraction_log_id": log_row.id,
+        "raw_input_id": log_row.raw_input_id,
+        "person_id": parsed.get("person_id"),
+        "prompt_version": log_row.prompt_version,
+        "model_name": log_row.model_name,
+        "user_action": log_row.user_action,
+        "auto_applied_count": int(parsed.get("auto_applied_count") or 0),
+        "added_persona_tags": list(parsed.get("added_persona_tags") or []),
+        "user_edits": log_row.user_edits,
+        "created_at": log_row.created_at,
+        "facts": [
+            {
+                "id": f.id,
+                "person_id": f.person_id,
+                "content": f.content,
+                "category": f.category,
+                "layer": f.layer,
+                "scene_role": f.scene_role,
+                "ends_at": f.ends_at.isoformat() if f.ends_at else None,
+                "evidence": f.evidence,
+                "status": f.status,
+            }
+            for f in facts
+        ],
+        "events": [
+            {
+                "id": e.id,
+                "person_id": e.person_id,
+                "type": e.type,
+                "title": e.title,
+                "occurs_on": e.occurs_on.isoformat(),
+                "status": e.status,
+            }
+            for e in events
+        ],
+        "ledgers": [
+            {
+                "id": item.id,
+                "person_id": item.person_id,
+                "direction": item.direction,
+                "kind": item.kind,
+                "amount": str(item.amount),
+                "occurred_at": item.occurred_at.isoformat(),
+                "note": item.note,
+                "status": item.status,
+            }
+            for item in ledgers
+        ],
+    }
+
+
+async def revoke_extraction_batch(
+    session: AsyncSession, log_id: int, user_id: int
+) -> dict[str, Any]:
+    """整批一键撤销：回滚该 extraction_log_id 下全部 facts/events/ledger 与新增 persona_tags。"""
+    log_row = await session.get(ExtractionLog, log_id)
+    if log_row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条抽取批次", status_code=404)
+
+    facts = list(
+        (
+            await session.execute(
+                select(Fact).where(
+                    Fact.extraction_log_id == log_id,
+                    Fact.status.in_(("confirmed", "pending")),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    events = list(
+        (
+            await session.execute(
+                select(Event).where(
+                    Event.extraction_log_id == log_id,
+                    Event.status.in_(("confirmed", "pending")),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    ledgers = list(
+        (
+            await session.execute(
+                select(Ledger).where(
+                    Ledger.extraction_log_id == log_id,
+                    Ledger.status.in_(("confirmed", "pending")),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    fact_ids = [int(f.id) for f in facts if f.id is not None]
+    affected_person_ids: set[int] = set()
+    ledger_person_ids: set[int] = set()
+
+    for f in facts:
+        f.status = "revoked"
+        session.add(f)
+        affected_person_ids.add(f.person_id)
+    if fact_ids:
+        await session.execute(
+            delete(VectorChunk).where(
+                VectorChunk.source_type == "fact",
+                VectorChunk.source_id.in_(fact_ids),
+            )
+        )
+
+    for e in events:
+        e.status = "revoked"
+        session.add(e)
+        if e.person_id is not None:
+            affected_person_ids.add(e.person_id)
+
+    for item in ledgers:
+        item.status = "revoked"
+        session.add(item)
+        affected_person_ids.add(item.person_id)
+        ledger_person_ids.add(item.person_id)
+
+    # 回滚本批新增的 persona_tags（只删 parsed_output 记录的新增项）
+    parsed = dict(log_row.parsed_output) if isinstance(log_row.parsed_output, dict) else {}
+    added_tags = [str(t) for t in (parsed.get("added_persona_tags") or []) if str(t).strip()]
+    target_pid = parsed.get("person_id")
+    tags_removed: list[str] = []
+    if added_tags and isinstance(target_pid, int):
+        person = await session.get(Person, target_pid)
+        if person is not None and person.persona_tags:
+            remove_keys = {t.strip().lower() for t in added_tags}
+            remaining = [
+                t for t in person.persona_tags if str(t).strip().lower() not in remove_keys
+            ]
+            tags_removed = [
+                t for t in person.persona_tags if str(t).strip().lower() in remove_keys
+            ]
+            if tags_removed:
+                person.persona_tags = remaining
+                session.add(person)
+                affected_person_ids.add(target_pid)
+                parsed["added_persona_tags"] = []
+                log_row.parsed_output = parsed
+
+    await session.flush()
+
+    for pid in affected_person_ids:
+        await profile_service.rebuild_tags(session, person_id=pid, user_id=user_id)
+        person = await session.get(Person, pid)
+        if person is not None:
+            person.summary_stale = True
+            session.add(person)
+    for pid in ledger_person_ids:
+        await ledger_service.recalc_totals(session, pid)
+    for item in ledgers:
+        await ledger_service.sync_due_event(session, item)
+
+    total_revoked = len(facts) + len(events) + len(ledgers) + len(tags_removed)
+    if total_revoked > 0:
+        append_user_edit_event(
+            log_row,
+            "revoke",
+            entity_type="batch",
+            entity_id=log_id,
+            before={
+                "facts_count": len(facts),
+                "events_count": len(events),
+                "ledgers_count": len(ledgers),
+            },
+            after={
+                "status": "revoked",
+                "facts_count": len(facts),
+                "events_count": len(events),
+                "ledgers_count": len(ledgers),
+                "persona_tags_removed": len(tags_removed),
+            },
+            count_delta=total_revoked,
+        )
+        session.add(log_row)
+
+    await session.commit()
+    for pid in affected_person_ids:
+        profile_service.mark_summary_dirty(user_id, pid)
+
+    return {
+        "extraction_log_id": log_id,
+        "revoked_facts": len(facts),
+        "revoked_events": len(events),
+        "revoked_ledgers": len(ledgers),
+        "removed_persona_tags": tags_removed,
+        "total_revoked": total_revoked,
+    }
