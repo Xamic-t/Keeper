@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import local_today
 from app.core.errors import AppError, ErrorCode
 from app.db import scoped_session
 from app.models.event import Event
@@ -40,8 +41,21 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v8"
+PROMPT_VERSION = "v9"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
+_TAG_HINT_PREFIXES = (
+    "平时喜欢",
+    "平时爱喝",
+    "平时爱吃",
+    "喜欢喝",
+    "喜欢吃",
+    "喜欢",
+    "爱喝",
+    "爱吃",
+    "平时",
+    "偏爱",
+    "做",
+)
 
 # category → 半衰期（天）。None = 永久不衰减
 HALF_LIFE: dict[str, int | None] = {
@@ -143,8 +157,9 @@ def build_prompt(
     kind: str,
     *,
     prior_context: PriorContext | None = None,
+    reference_date: date | None = None,
 ) -> str:
-    """把候选人、可选同批前图上下文和材料类型塞进模板。模板缺失是部署错误，直接 500。"""
+    """把候选人、参考日期、可选同批前图上下文和材料类型塞进模板。模板缺失是部署错误，直接 500。"""
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}_extract.md"
     try:
         template = template_path.read_text(encoding="utf-8")
@@ -171,9 +186,12 @@ def build_prompt(
             "不确定的话 person_id 仍填 null）\n\n"
             f"```json\n{json.dumps(prior_payload, ensure_ascii=False, indent=2)}\n```\n"
         )
+    ref_day = (reference_date or local_today()).isoformat()
     extra = "候选列表为空——这是第一个联系人，person_id 请返回 null。" if not candidates else ""
-    rendered = template.replace("{candidates}", candidates_json).replace(
-        "{prior_context}", prior_block
+    rendered = (
+        template.replace("{candidates}", candidates_json)
+        .replace("{prior_context}", prior_block)
+        .replace("{reference_date}", ref_day)
     )
     return rendered + f"\n\n材料类型：{kind}。{extra}\n"
 
@@ -218,9 +236,33 @@ def _as_amount(value: Any) -> Decimal | None:
     return amount if amount > 0 else None
 
 
-def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> ExtractionResult:
+def _clean_tag_hint(raw_hint: Any, category: str) -> str | None:
+    if category not in {"structure", "preference"} or not isinstance(raw_hint, str):
+        return None
+    cleaned = raw_hint.strip()
+    for prefix in _TAG_HINT_PREFIXES:
+        if cleaned.startswith(prefix) and len(cleaned) > len(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+            break
+    if 1 <= len(cleaned) <= 12:
+        return cleaned[:12]
+    return None
+
+
+def parse_result(
+    raw: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    *,
+    source_text: str | None = None,
+) -> ExtractionResult:
     """校验模型输出，丢掉不合格条目。宁可少抽，不可错抽。"""
     candidate_ids = {int(item["id"]) for item in candidates if item.get("id") is not None}
+    company_ids = {
+        int(item["id"])
+        for item in candidates
+        if item.get("id") is not None and item.get("subject_type") == "company"
+    }
+    norm_source = denoise.normalize_fact_text(source_text) if source_text else None
 
     person_id = raw.get("person_id")
     try:
@@ -231,6 +273,7 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
         # 模型编了个不在候选里的人 → 归属待定
         logger.warning("model returned unknown person_id, dropped")
         person_id = None
+    is_company_candidate = person_id is not None and person_id in company_ids
 
     detected_name = raw.get("detected_name")
     detected_name = str(detected_name).strip()[:50] if detected_name else None
@@ -276,18 +319,21 @@ def parse_result(raw: dict[str, Any], candidates: list[dict[str, Any]]) -> Extra
         category = str(item.get("category") or "").strip()
         if not content or not evidence or category not in FACT_CATEGORIES:
             continue
+        if norm_source is not None:
+            norm_ev = denoise.normalize_fact_text(evidence)
+            if not norm_ev or norm_ev not in norm_source:
+                continue
         half_life = item.get("half_life_days")
-        if not isinstance(half_life, int):
+        if category == "permanent":
+            half_life = None
+        elif not isinstance(half_life, int) or isinstance(half_life, bool) or half_life <= 0:
             half_life = HALF_LIFE[category]
         layer = str(item.get("layer") or "").strip() or None
         if layer not in FACT_LAYERS:
             layer = None
-        raw_hint = item.get("tag_hint")
-        tag_hint: str | None = None
-        if category in {"structure", "preference"} and isinstance(raw_hint, str):
-            cleaned_hint = raw_hint.strip()
-            if 1 <= len(cleaned_hint) <= 12:
-                tag_hint = cleaned_hint[:12]
+        if is_company_candidate and layer == "attitude":
+            layer = "behavior"
+        tag_hint = _clean_tag_hint(item.get("tag_hint"), category)
         raw_scene_role = str(item.get("scene_role") or "").strip() or None
         scene_role = raw_scene_role if raw_scene_role in SCENE_ROLES else None
         ends_at = _as_date(item.get("ends_at"))

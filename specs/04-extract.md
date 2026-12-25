@@ -218,3 +218,31 @@
 - **OUTPUT**：`ExtractionResult`（含 `persona_tags`、`extraction_log_id`、`auto_applied_count`、`applied_summary`）。
 - **HAPPY**：抽取结果立即写入档案并派生标签、更新往来累计与触发综述刷新，返回批次 ID 供一键撤销。
 - **EDGE**：无 `evidence` 丢弃；非法 `scene_role` 置 `None`；非法 `ends_at` 置 `None`；企业档案禁止 `attitude`；无原文依据的 `persona_tags` 返回 `[]`。
+
+---
+
+## v1.1.5 增补 · v9 极性保真抽取与记忆清洗归并
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `build_prompt`（v9） | 渲染 `v9_extract.md`，注入 `{reference_date}` 与全字段取值规则 | `extract_from_raw_input` |
+| `parse_result`（v9） | 校验 `permanent` 半衰期、`tag_hint` 去前缀、企业主体 `attitude→behavior` 降级与可选原文证据核验 | `extract_from_raw_input` |
+| `memory_cleanup.deduplicate_person_facts` | 对单人已确认非受保护事实执行语义/词面去重并软撤销冗余切片 | `memory_cleanup.consolidate_user_memory` |
+| `memory_cleanup.consolidate_relevance_decay` | 按半衰期刷新衰减权重并归档低权重过期短期事实（永不衰减/删除禁忌与高风险确认事实） | `memory_cleanup.consolidate_user_memory` |
+| `memory_cleanup.consolidate_user_memory` | 单租户 RLS 安全的记忆清洗总入口（去重 + 衰减归并 + 清理失效向量切片） | `jobs/memory_consolidation.py` |
+
+#### `build_prompt` / `parse_result`（v9 强化）
+1) **WHAT** —— 升级至 `v9_extract.md`（保留 `v8_extract.md` 可回滚），针对 Bad Case #3 强化否定极性/习惯切换规则（「不喝 A 改喝 B」严禁反转），并显式声明所有字段取值与空值约定。
+2) **WHO** —— `extract_from_raw_input`。
+3) **INPUT** —— `candidates`、`kind`、可选 `prior_context`、`reference_date`；`parse_result` 接收模型原始 JSON、候选列表与可选 `source_text`。
+4) **OUTPUT** —— 渲染后 prompt 字符串 / 清洗后的 `ExtractionResult`。
+5) **HAPPY** —— 注入参考日期、清洗 `tag_hint` 动词前缀、`permanent` 强制 `half_life_days=None`、企业主体自动把 `attitude` 降级为 `behavior`。
+6) **EDGE** —— 传入 `source_text` 时，非原文子串的伪造 `evidence` 直接丢弃；`half_life_days <= 0` 或布尔值回退至 `HALF_LIFE[category]`。
+
+#### `memory_cleanup.consolidate_user_memory(session, *, today=None, dry_run=False) -> MemoryConsolidationReport`
+1) **WHAT** —— 定期对单用户档案内的已确认事实做语义/规范化去重与半衰期衰减归并，清理冗余与失效 `vector_chunks`。
+2) **WHO** —— `app.jobs.memory_consolidation.run_once`（及 `daily._serve()` 定时调度）。
+3) **INPUT** —— 已由 `scoped_session(user_id)` 登记 RLS 的 `AsyncSession`、可选参考日期 `today`、`dry_run`。
+4) **OUTPUT** —— `MemoryConsolidationReport`（脱敏计数：扫描人数、合并重复数、权重更新数、过期归档数、受保护跳过数、清理切片数）。
+5) **HAPPY** —— 逐人检测规范化/Bigram Jaccard/向量余弦同义重复（保留手动/高权重/高置信度主条，软撤销冗余条并删其向量切片）；重算非受保护事实半衰期权重，对已过期且权重跌破阈值的低风险 `mood`/`situation` 软归档并标 `summary_stale=True`。
+6) **EDGE** —— **硬红线**：`taboo`、`permanent`、`manual` 及含高风险关键字（生日/过敏/禁忌/金额/账期/孕期/健康等）的已确认事实**永不衰减、永不自动归档、永不被删除**；数值/年级变更事实（如高二→高三、预算 200→500）绝不当作重复吞并。

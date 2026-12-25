@@ -18,10 +18,17 @@
 """
 
 import asyncio
+import hashlib
+import json
 import logging
+import math
 import re
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import delete, or_, select, text
@@ -52,10 +59,15 @@ CHUNK_OVERLAP = 60
 _SENTENCE_END = re.compile(r"[。！？!?\n]")
 # 内部调用也要兜住的 limit 上界（API 层已有 le=20，docs/40 L6）
 _MAX_LIMIT = 20
-# 混合检索权重（ARCHITECTURE §23.13）：向量相似度占 80%，关键词命中率占 20%
+# 混合检索权重与 BM25 / RRF 超参（ARCHITECTURE §23.13 + v1.1.5）
 HYBRID_VECTOR_WEIGHT = 0.8
 HYBRID_KEYWORD_WEIGHT = 0.2
 RRF_K = 60
+RRF_DENSE_WEIGHT = 1.0
+RRF_LEXICAL_WEIGHT = 0.85
+BM25_K1 = 1.5
+BM25_B = 0.75
+DEFAULT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "data" / "gift_catalog.json"
 
 # 高频口语虚词：切词时剔除，避免在连续中文短句里污染 2-gram 召回
 _QUERY_STOPWORDS = frozenset(
@@ -80,30 +92,326 @@ _QUERY_STOPWORDS = frozenset(
         "比较",
         "喜欢",
         "需要",
+        "想要",
+        "给我",
+        "有没有适合",
+        "能不能",
     }
 )
 
-# 私域关系与选礼/零售高频同义词簇（无向量与弱语义长尾兜底）
+# 私域关系与选礼/零售高频同义词簇（BM25 词面扩展 + 无向量长尾兜底）
 _SYNONYM_CLUSTERS: tuple[tuple[str, ...], ...] = (
     ("控糖", "戒糖", "低糖", "无糖", "0蔗糖", "零蔗糖", "减糖", "代糖", "血糖高"),
-    ("伴手礼", "礼盒", "送礼", "礼品", "手信", "礼物"),
-    ("白茶", "普洱", "乌龙", "龙井", "绿茶", "花茶", "茶叶", "茶饮", "喝茶"),
-    ("咖啡", "美式", "拿铁", "冷萃", "手冲", "黑咖"),
+    ("伴手礼", "礼盒", "送礼", "礼品", "手信", "礼物", "节礼"),
+    (
+        "白茶",
+        "茶叶",
+        "茶饮",
+        "茶礼",
+        "花茶",
+        "绿茶",
+        "普洱",
+        "老白茶",
+        "乌龙",
+        "龙井",
+        "红茶",
+        "岩茶",
+        "单丛",
+        "喝茶",
+    ),
+    ("咖啡", "美式", "拿铁", "冷萃", "手冲", "黑咖", "挂耳"),
+    ("威士忌", "白兰地", "红酒", "葡萄酒", "白酒", "洋酒", "清酒", "果酒", "梅子酒"),
     ("坚果", "核桃", "杏仁", "花生", "腰果", "夏威夷果"),
     ("乳制品", "牛奶", "奶油", "芝士", "乳糖", "酸奶"),
-    ("助眠", "晚睡", "失眠", "放松", "香薰", "香氛"),
-    ("团建", "茶歇", "下午茶", "会议", "企业采购", "公司活动"),
-    ("烘焙", "欧包", "面包", "蛋糕", "甜点", "慕斯", "司康", "曲奇"),
-    ("预算", "价位", "价格", "多少钱", "预算紧"),
-    ("过敏", "忌口", "禁忌", "不能吃", "不吃"),
-    ("养猫", "猫咪", "宠物", "英短", "蓝猫"),
-    ("长辈", "父母", "爸妈", "老人", "婆婆", "丈母娘"),
+    ("助眠", "晚睡", "失眠", "放松", "香薰", "香氛", "草本", "花茶", "养生"),
+    ("团建", "茶歇", "下午茶", "会议", "企业采购", "公司活动", "公账", "专票"),
+    ("烘焙", "欧包", "面包", "蛋糕", "甜点", "慕斯", "司康", "曲奇", "糕点"),
+    ("预算", "价位", "价格", "多少钱", "预算紧", "超预算"),
+    ("过敏", "忌口", "禁忌", "不能吃", "不吃", "避雷"),
+    ("养猫", "猫咪", "宠物", "英短", "蓝猫", "布偶"),
+    ("长辈", "父母", "爸妈", "老人", "婆婆", "丈母娘", "养生"),
     ("孕妇", "怀孕", "备孕", "哺乳", "宝妈"),
-    ("中秋", "月饼", "团圆", "节礼"),
+    ("中秋", "月饼", "团圆", "节礼", "端午", "春节", "年货"),
+    ("商务", "老板", "老板娘", "客户", "拜访", "开业", "乔迁", "答谢"),
+    ("护手霜", "护理", "护肤", "保湿", "润喉", "滋补", "燕窝"),
 )
 
 _CHINESE_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{2,}")
+_DOMAIN_VOCAB: tuple[str, ...] = tuple(
+    sorted({word for cluster in _SYNONYM_CLUSTERS for word in cluster}, key=len, reverse=True)
+)
+_BOILERPLATE_PREFIX_RE = re.compile(
+    r"^(?:请帮我|帮我|请问|麻烦|能不能|可以|我想|想要|想买|给我)?(?:推荐|找|查|看看|选|挑)?(?:一下|一款|一个|一些|几款)?"
+)
+_CN_PRICE_MAP: dict[str, int] = {
+    "五十": 50,
+    "一百": 100,
+    "一百五": 150,
+    "两百": 200,
+    "二百": 200,
+    "二百五": 250,
+    "两百五": 250,
+    "三百": 300,
+    "四百": 400,
+    "五百": 500,
+    "六百": 600,
+    "七百": 700,
+    "八百": 800,
+    "九百": 900,
+    "一千": 1000,
+    "两千": 2000,
+    "二千": 2000,
+    "三千": 3000,
+    "五千": 5000,
+}
+_PRICE_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d{1,2})?)\s*(?:元|块)?\s*(?:到|至|-|~|～)\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块)?"
+)
+_PRICE_MAX_NUM_RE = re.compile(
+    r"(?:不超过|最多|封顶|控制在|低于|少于|预算)?\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块)?\s*(?:以内|以下|封顶|左右)"
+    r"|(?:不超过|低于|少于|预算不超|上限)\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块)?"
+)
+_PRICE_MIN_NUM_RE = re.compile(
+    r"(\d+(?:\.\d{1,2})?)\s*(?:元|块)?\s*(?:以上|起|起步)"
+    r"|(?:至少|高于|大于|不低于)\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块)?"
+)
+_PRICE_MAX_CN_RE = re.compile(
+    r"(五十|一百五|一百|两百五|二百五|两百|二百|三百|四百|五百|六百|七百|八百|九百|一千|两千|二千|三千|五千)\s*(?:元|块)?\s*(?:以内|以下|左右)"
+)
+_NEGATED_TERM_RE = re.compile(
+    r"(?:不要|不含|别放|不能吃|不吃|不喝|别含|忌|无|零|0)\s*"
+    r"(坚果|核桃|花生|杏仁|蔗糖|高糖|糖|乳制品|乳糖|牛奶|奶油|芝士|麸质|酒精|咖啡因|咖啡|精油|香薰|海鲜|辣|麻辣)"
+)
+_PRODUCT_INTENT_HINTS = (
+    "推荐",
+    "礼盒",
+    "伴手礼",
+    "送礼",
+    "茶礼",
+    "预算",
+    "以内",
+    "以下",
+    "价格",
+    "有货",
+    "在售",
+    "茶歇",
+    "手信",
+    "买",
+)
+_TABOO_INTENT_HINTS = ("禁忌", "忌口", "过敏", "不能吃", "不吃", "避雷")
+_MEMORY_INTENT_HINTS = ("上次", "平时", "之前", "记得", "聊过", "档案", "记录")
+
+
+@dataclass(slots=True)
+class QueryIntent:
+    """结构化查询意图解析与重写结果（确定性离线，零额外 LLM 延迟）。"""
+
+    original_query: str
+    rewritten_query: str
+    core_terms: list[str] = field(default_factory=list)
+    expanded_terms: list[str] = field(default_factory=list)
+    price_min: Decimal | None = None
+    price_max: Decimal | None = None
+    in_stock_only: bool = True
+    negated_terms: list[str] = field(default_factory=list)
+    intent_type: str = "general"
+
+
+def _to_decimal(raw: str | None) -> Decimal | None:
+    if not raw:
+        return None
+    try:
+        val = Decimal(raw)
+    except (InvalidOperation, ValueError):
+        return None
+    return val if val >= 0 else None
+
+
+def rewrite_query_intent(query: str) -> QueryIntent:
+    """对用户自然语言查询做意图分类、口语清洗、同义词扩展与硬过滤条件抽取。"""
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return QueryIntent(original_query="", rewritten_query="")
+
+    price_min: Decimal | None = None
+    price_max: Decimal | None = None
+
+    m_range = _PRICE_RANGE_RE.search(cleaned)
+    if m_range:
+        lo = _to_decimal(m_range.group(1))
+        hi = _to_decimal(m_range.group(2))
+        if lo is not None and hi is not None:
+            price_min, price_max = (lo, hi) if lo <= hi else (hi, lo)
+    else:
+        m_max = _PRICE_MAX_NUM_RE.search(cleaned)
+        if m_max:
+            price_max = _to_decimal(m_max.group(1) or m_max.group(2))
+        else:
+            m_cn = _PRICE_MAX_CN_RE.search(cleaned)
+            if m_cn and m_cn.group(1) in _CN_PRICE_MAP:
+                price_max = Decimal(_CN_PRICE_MAP[m_cn.group(1)])
+        m_min = _PRICE_MIN_NUM_RE.search(cleaned)
+        if m_min:
+            price_min = _to_decimal(m_min.group(1) or m_min.group(2))
+
+    negated_terms: list[str] = []
+    for match in _NEGATED_TERM_RE.finditer(cleaned):
+        term = match.group(1)
+        # 避免把「无糖/0蔗糖」当作「高糖」以外的广义「糖」误拦截；统一映射为高糖禁忌语义
+        mapped = "高糖" if term in ("糖", "蔗糖") else term
+        if mapped not in negated_terms:
+            negated_terms.append(mapped)
+
+    stripped = _BOILERPLATE_PREFIX_RE.sub("", cleaned).strip(" ，,。！？?、")
+    core, syns = expand_query_terms(stripped or cleaned)
+    # 最多拼接 4 个高信噪比扩展词用于语义重写，避免稀释主意图向量
+    top_expansions = [s for s in syns if s not in (stripped or cleaned)][:4]
+    rewritten_base = stripped or cleaned
+    rewritten_query = (
+        f"{rewritten_base} {' '.join(top_expansions)}".strip()
+        if top_expansions
+        else rewritten_base
+    )
+
+    if any(h in cleaned for h in _TABOO_INTENT_HINTS) and not any(
+        h in cleaned for h in ("礼盒", "推荐", "伴手礼", "买")
+    ):
+        intent_type = "taboo_check"
+    elif any(h in cleaned for h in _PRODUCT_INTENT_HINTS) or price_max is not None:
+        intent_type = "product_recommend"
+    elif any(h in cleaned for h in _MEMORY_INTENT_HINTS):
+        intent_type = "memory_lookup"
+    else:
+        intent_type = "general"
+
+    return QueryIntent(
+        original_query=cleaned,
+        rewritten_query=rewritten_query,
+        core_terms=core,
+        expanded_terms=syns,
+        price_min=price_min,
+        price_max=price_max,
+        in_stock_only=True,
+        negated_terms=negated_terms,
+        intent_type=intent_type,
+    )
+
+
+def tokenize_bm25(text_value: str) -> list[str]:
+    """面向中英文私域文本的轻量确定性 BM25 分词器（保留词频用于 TF 饱和计算）。"""
+    lowered = (text_value or "").strip().lower()
+    if not lowered:
+        return []
+
+    tokens: list[str] = []
+    # 1) 领域短语精确命中（增强专有名词 IDF 辨别度）
+    for phrase in _DOMAIN_VOCAB:
+        p_low = phrase.lower()
+        count = lowered.count(p_low)
+        if count > 0:
+            tokens.extend([p_low] * count)
+
+    # 2) 英文/数字词元
+    for alnum in _ALNUM_RUN_RE.findall(lowered):
+        tokens.append(alnum)
+
+    # 3) 连续中文段去停用词后抽 2-gram（覆盖任意长尾专名）
+    for run in _CHINESE_RUN_RE.findall(lowered):
+        stripped = run
+        for sw in _QUERY_STOPWORDS:
+            if sw in stripped and len(stripped) > len(sw):
+                stripped = stripped.replace(sw, " ")
+        for sub in stripped.split():
+            if len(sub) == 2 and sub not in _QUERY_STOPWORDS:
+                tokens.append(sub)
+            elif len(sub) > 2:
+                for i in range(len(sub) - 1):
+                    bg = sub[i : i + 2]
+                    if bg not in _QUERY_STOPWORDS:
+                        tokens.append(bg)
+    return tokens
+
+
+def bm25_score_documents(
+    query: str,
+    contents: Sequence[str],
+    *,
+    k1: float = BM25_K1,
+    b: float = BM25_B,
+) -> list[float]:
+    """对候选文档集合计算 Okapi BM25 词面相关性得分（核心词 > 2-gram > 同义词扩展）。"""
+    if not contents:
+        return []
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return [0.0] * len(contents)
+
+    core_terms, syn_terms = expand_query_terms(cleaned)
+    weighted_q_terms: dict[str, float] = {}
+    for term in core_terms:
+        low = term.lower()
+        weighted_q_terms[low] = max(weighted_q_terms.get(low, 0.0), 1.0)
+        for sub in tokenize_bm25(term):
+            weighted_q_terms[sub] = max(weighted_q_terms.get(sub, 0.0), 0.7)
+    for syn in syn_terms:
+        low = syn.lower()
+        weighted_q_terms[low] = max(weighted_q_terms.get(low, 0.0), 0.45)
+
+    if not weighted_q_terms:
+        return [0.0] * len(contents)
+
+    doc_tokens_list = [tokenize_bm25(doc) for doc in contents]
+    doc_lowers = [(doc or "").lower() for doc in contents]
+    n_docs = len(contents)
+    avg_dl = sum(len(toks) for toks in doc_tokens_list) / max(n_docs, 1)
+    avg_dl = max(avg_dl, 1.0)
+
+    # 统计每个查询词元在候选集中的文档频次 df
+    doc_term_freqs: list[Counter[str]] = []
+    df_counts: Counter[str] = Counter()
+    for toks, raw_low in zip(doc_tokens_list, doc_lowers, strict=True):
+        tf_map: Counter[str] = Counter(toks)
+        # 对不在 tokenize_bm25 词表里的长核心词补做子串频次计数，防漏召回
+        for qt in weighted_q_terms:
+            if qt not in tf_map and qt in raw_low:
+                tf_map[qt] = raw_low.count(qt)
+        doc_term_freqs.append(tf_map)
+        for qt in weighted_q_terms:
+            if tf_map.get(qt, 0) > 0:
+                df_counts[qt] += 1
+
+    scores: list[float] = []
+    for tf_map, toks in zip(doc_term_freqs, doc_tokens_list, strict=True):
+        dl = max(len(toks), 1)
+        denom_norm = k1 * (1.0 - b + b * (dl / avg_dl))
+        total = 0.0
+        for qt, q_weight in weighted_q_terms.items():
+            tf = tf_map.get(qt, 0)
+            if tf <= 0:
+                continue
+            df = df_counts[qt]
+            idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+            total += q_weight * idf * ((tf * (k1 + 1.0)) / (tf + denom_norm))
+        scores.append(round(total, 6))
+    return scores
+
+
+def fuse_rrf(
+    dense_ids: Sequence[int],
+    lexical_ids: Sequence[int],
+    *,
+    k: int = RRF_K,
+    dense_weight: float = RRF_DENSE_WEIGHT,
+    lexical_weight: float = RRF_LEXICAL_WEIGHT,
+) -> dict[int, float]:
+    """Reciprocal Rank Fusion（RRF）：无量纲融合 pgvector 稠密排名与 BM25 词面排名。"""
+    scores: dict[int, float] = {}
+    for rank, doc_id in enumerate(dense_ids):
+        scores[doc_id] = scores.get(doc_id, 0.0) + dense_weight / (k + rank + 1)
+    for rank, doc_id in enumerate(lexical_ids):
+        scores[doc_id] = scores.get(doc_id, 0.0) + lexical_weight / (k + rank + 1)
+    return scores
 
 
 def _split(text_value: str) -> list[str]:
@@ -171,18 +479,27 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
     if not core:
         core = [cleaned[:16]]
 
-    # 匹配私域同义词簇，补充等价检索词（上限 8 个，防止 SQL OR 条件过长）
+    # 匹配私域同义词簇，补充等价检索词（每簇均衡配额，避免首簇耗尽配额导致次簇零扩展）
     lowered_q = cleaned.lower()
     synonyms: list[str] = []
     # 特殊口语短句补触发（如「平时喝什么茶」含「喝…茶」）
     if re.search(r"喝.{0,3}茶", lowered_q):
         for word in ("白茶", "茶叶", "茶饮", "花茶", "普洱", "绿茶"):
-            _add(synonyms, word, 8)
-    for cluster in _SYNONYM_CLUSTERS:
-        if any(word.lower() in lowered_q for word in cluster):
-            for word in cluster:
-                if word.lower() not in lowered_q and word not in core:
-                    _add(synonyms, word, 8)
+            _add(synonyms, word, 10)
+    matched_clusters = [
+        cluster for cluster in _SYNONYM_CLUSTERS if any(w.lower() in lowered_q for w in cluster)
+    ]
+    per_cluster_cap = max(3, 10 // max(len(matched_clusters), 1))
+    for cluster in matched_clusters:
+        added_here = 0
+        for word in cluster:
+            if word.lower() not in lowered_q and word not in core and word not in synonyms:
+                before = len(synonyms)
+                _add(synonyms, word, 10)
+                if len(synonyms) > before:
+                    added_here += 1
+                    if added_here >= per_cluster_cap:
+                        break
     return core, synonyms
 
 
@@ -610,14 +927,18 @@ async def search(
     scopes: Sequence[str] | None = None,
     query_vector: Sequence[float] | None = None,
     include_products: bool = False,
+    price_min: Decimal | None = None,
+    price_max: Decimal | None = None,
+    in_stock_only: bool = True,
+    enforce_person_taboos: bool = True,
 ) -> list[dict[str, Any]]:
-    """全链路分层过滤检索（支持 facts/raw_inputs/summary/products 多源联合）。
+    """全链路分层过滤检索（BM25 + pgvector RRF 混合融合 + 意图重写 + 价格/在售/禁忌硬预过滤）。
 
     - `RAG_ENABLED=False` 时整条检索关掉（切片仍照常写，重新打开不用回填）。
     - `query_vector` 可选：偏好推断等内部场景已有簇质心向量时可直接传入，免二次调 Embedding。
-    - 向量与关键词降级两路强制共享同一套过滤条件（含 `exclude_categories` NULL 安全处理）。
+    - 向量与 BM25 降级两路强制共享同一套过滤条件（含 `exclude_categories` NULL 安全处理）。
     - `include_products=True` 或 `source_types` 含 `"product"` 时联合检索 `products` 在售/限定品；
-      若同时指定了 `person_id`，产品路强制实时执行 M4 四道硬拦截闸门。
+      支持价格区间、在售状态与单客禁忌 0 穿透硬预过滤。
     """
     if not settings.rag_enabled:
         return []
@@ -630,6 +951,10 @@ async def search(
         return []
     # 内部调用可能绕过 API 的 le=20，这里再兜一道（docs/40 L6）
     limit = min(max(limit, 1), _MAX_LIMIT)
+
+    intent = rewrite_query_intent(cleaned) if cleaned else QueryIntent("", "")
+    effective_price_min = price_min if price_min is not None else intent.price_min
+    effective_price_max = price_max if price_max is not None else intent.price_max
 
     want_products = include_products or (
         source_types is not None and "product" in source_types
@@ -645,7 +970,8 @@ async def search(
     if query_vector is not None:
         resolved_vec = [float(v) for v in query_vector]
     elif cleaned:
-        vectors = await embedding.embed([cleaned])
+        embed_query = intent.rewritten_query or cleaned
+        vectors = await embedding.embed([embed_query])
         if vectors:
             resolved_vec = vectors[0]
 
@@ -682,6 +1008,11 @@ async def search(
         limit=limit,
         query_vector=resolved_vec,
         person_id=person_id,
+        price_min=effective_price_min,
+        price_max=effective_price_max,
+        in_stock_only=in_stock_only,
+        enforce_person_taboos=enforce_person_taboos,
+        extra_taboos=intent.negated_terms,
     )
     if not want_chunks:
         if cleaned and len(product_results) > 1 and rerank.available():
@@ -750,7 +1081,7 @@ async def _hybrid_search(
     exclude_categories: Sequence[str] | None = None,
     scopes: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """向量 + 中文 2-gram/同义词关键词 + RRF + 事实衰减权重混合排序（ARCHITECTURE §23.13）。"""
+    """pgvector 稠密向量 + Okapi BM25 词面 + Reciprocal Rank Fusion (RRF) + 事实衰减混合排序。"""
     core_terms, syn_terms = expand_query_terms(query)
     candidate_limit = min(max(limit * 3, 20), 60)
     filter_kwargs: dict[str, Any] = {
@@ -762,49 +1093,92 @@ async def _hybrid_search(
         "scopes": scopes,
     }
     vec_hits = await _vector_search(session, vector, candidate_limit, **filter_kwargs)
-    kw_hits = await _keyword_search(session, query, max(limit * 2, 10), **filter_kwargs)
+    bm25_hits = await _keyword_search(session, query, max(limit * 3, 15), **filter_kwargs)
 
-    fact_weights = await _load_fact_weights(session, vec_hits + kw_hits)
-    vec_rank = {int(row["id"]): idx for idx, row in enumerate(vec_hits)}
-    kw_rank = {int(row["id"]): idx for idx, row in enumerate(kw_hits)}
-
-    merged: dict[int, dict[str, Any]] = {}
+    # 构建候选并集并在统一候选池上重算 Okapi BM25（保证稠密独有候选也有准确词面得分）
+    row_by_id: dict[int, dict[str, Any]] = {}
+    vec_score_by_id: dict[int, float] = {}
+    dense_ids: list[int] = []
     for row in vec_hits:
         cid = int(row["id"])
-        vec_score = max(0.0, float(row.get("score") or 0.0))
-        kw_score = _keyword_score(str(row.get("content") or ""), core_terms, syn_terms)
-        base = HYBRID_VECTOR_WEIGHT * vec_score + HYBRID_KEYWORD_WEIGHT * kw_score
-        # 双路同时命中给予轻量 RRF 加成，提升精确召回置信度
-        if cid in kw_rank:
-            base = min(base + 0.03 * (1.0 / (1 + kw_rank[cid] * 0.2)), 1.0)
-        fw = (
-            fact_weights.get(int(row["source_id"]))
-            if row.get("source_type") == "fact" and row.get("source_id") is not None
-            else None
-        )
-        final_score = round(_apply_fact_weight(base, fw), 4)
-        merged[cid] = {**row, "score": final_score, "fact_weight": fw}
+        row_by_id[cid] = row
+        vec_score_by_id[cid] = max(0.0, float(row.get("score") or 0.0))
+        dense_ids.append(cid)
 
-    for row in kw_hits:
+    lexical_ids: list[int] = []
+    for row in bm25_hits:
         cid = int(row["id"])
-        if cid in merged:
-            continue
+        if cid not in row_by_id:
+            row_by_id[cid] = row
+        lexical_ids.append(cid)
+
+    if not row_by_id:
+        return []
+
+    all_ids = list(row_by_id.keys())
+    all_contents = [str(row_by_id[cid].get("content") or "") for cid in all_ids]
+    raw_bm25_scores = bm25_score_documents(query, all_contents)
+    bm25_by_id = dict(zip(all_ids, raw_bm25_scores, strict=True))
+    max_bm25 = max(raw_bm25_scores) if raw_bm25_scores else 0.0
+
+    # 用完整 BM25 重新生成词面排名列表（只纳入 BM25 > 0 的文档）
+    bm25_ranked_ids = [
+        cid
+        for cid, sc in sorted(
+            bm25_by_id.items(), key=lambda pair: (-pair[1], pair[0])
+        )
+        if sc > 0.0
+    ]
+    if not bm25_ranked_ids:
+        bm25_ranked_ids = lexical_ids
+
+    rrf_map = fuse_rrf(
+        dense_ids,
+        bm25_ranked_ids,
+        k=RRF_K,
+        dense_weight=RRF_DENSE_WEIGHT,
+        lexical_weight=RRF_LEXICAL_WEIGHT,
+    )
+    max_possible_rrf = (RRF_DENSE_WEIGHT + RRF_LEXICAL_WEIGHT) / (RRF_K + 1)
+    vec_rank = {cid: idx for idx, cid in enumerate(dense_ids)}
+    fact_weights = await _load_fact_weights(session, list(row_by_id.values()))
+
+    merged: dict[int, dict[str, Any]] = {}
+    for cid, row in row_by_id.items():
+        raw_bm25 = bm25_by_id.get(cid, 0.0)
+        bm25_norm = (raw_bm25 / max_bm25) if max_bm25 > 0.0 else 0.0
         kw_score = _keyword_score(str(row.get("content") or ""), core_terms, syn_terms)
-        # 纯关键词补漏（如尚未补齐向量的切片）：加 RRF 信号避免被完全压死
-        rrf_bonus = 1.0 / (RRF_K + kw_rank[cid] + 1)
-        base = HYBRID_KEYWORD_WEIGHT * kw_score + 0.5 * rrf_bonus
+        lex_signal = max(bm25_norm, kw_score)
+        rrf_val = rrf_map.get(cid, 0.0)
+        rrf_norm = min(rrf_val / max_possible_rrf, 1.0) if max_possible_rrf > 0 else 0.0
+
+        if cid in vec_score_by_id:
+            vec_score = vec_score_by_id[cid]
+            # 稠密相似度锚定 [0, 1] 尺度，同时让 RRF + BM25 显著拉升双路共振文档
+            base = min(1.0, 0.68 * vec_score + 0.17 * lex_signal + 0.25 * rrf_norm)
+        else:
+            # 纯词面补漏（如尚未补齐向量的切片）：BM25 + RRF 共同决定得分
+            base = min(0.75, 0.28 * lex_signal + 0.35 * rrf_norm)
+
         fw = (
             fact_weights.get(int(row["source_id"]))
             if row.get("source_type") == "fact" and row.get("source_id") is not None
             else None
         )
         final_score = round(_apply_fact_weight(base, fw), 4)
-        merged[cid] = {**row, "score": final_score, "fact_weight": fw}
+        merged[cid] = {
+            **row,
+            "score": final_score,
+            "fact_weight": fw,
+            "rrf_score": round(rrf_val, 6),
+            "bm25_score": round(raw_bm25, 4),
+        }
 
     ranked = sorted(
         merged.values(),
         key=lambda item: (
             -float(item["score"]),
+            -float(item.get("rrf_score") or 0.0),
             vec_rank.get(int(item["id"]), 9999),
             int(item["id"]),
         ),
@@ -942,18 +1316,23 @@ async def _keyword_search(
         for row in rows
     ]
     fact_weights = await _load_fact_weights(session, raw_dicts)
+    raw_bm25 = bm25_score_documents(query, [str(it["content"] or "") for it in raw_dicts])
+    max_bm25 = max(raw_bm25) if raw_bm25 else 0.0
 
-    # 按 2-gram + 同义词命中率 + 事实衰减权重排内部序；对外 score 保持 0.0（不伪造向量相似度）
+    # 按 Okapi BM25 + 2-gram 同义词 + 衰减权重排内部序；对外 score 保持 0.0（不伪造相似度）
     ranked_pairs: list[tuple[float, dict[str, Any]]] = []
-    for item in raw_dicts:
+    for item, bm25_val in zip(raw_dicts, raw_bm25, strict=True):
         kw = _keyword_score(str(item["content"] or ""), core_terms, syn_terms)
+        bm25_norm = (bm25_val / max_bm25) if max_bm25 > 0.0 else 0.0
+        lex_blend = 0.6 * bm25_norm + 0.4 * kw if max_bm25 > 0.0 else kw
         fw = (
             fact_weights.get(int(item["source_id"]))
             if item["source_type"] == "fact" and item["source_id"] is not None
             else None
         )
-        rank_score = _apply_fact_weight(kw, fw)
+        rank_score = _apply_fact_weight(lex_blend, fw)
         item["fact_weight"] = fw
+        item["bm25_score"] = round(bm25_val, 4)
         ranked_pairs.append((rank_score, item))
 
     ranked_pairs.sort(key=lambda pair: (-pair[0], int(pair[1]["id"] or 0)))
@@ -991,17 +1370,29 @@ async def _score_live_products(
     query_vector: Sequence[float] | None,
     profile_text: str = "",
     category: str | None = None,
+    price_min: Decimal | None = None,
+    price_max: Decimal | None = None,
+    in_stock_only: bool = True,
     fetch_limit: int = 40,
 ) -> list[tuple[Product, float]]:
-    """直接对 `products` 表在售/限定商品执行向量 + 关键词混合打分（不建第二套真相）。"""
+    """直接对 `products` 表商品执行价格/在售硬预过滤 + pgvector & BM25 RRF 混合打分。"""
     vec_scores: dict[int, float] = {}
+    dense_ids: list[int] = []
     if query_vector:
         literal = "[" + ",".join(f"{float(v):.8f}" for v in query_vector) + "]"
-        clauses = ["status IN ('active', 'seasonal')", "embedding IS NOT NULL"]
+        clauses = ["embedding IS NOT NULL"]
         params: dict[str, Any] = {"vector": literal, "limit": fetch_limit}
+        if in_stock_only:
+            clauses.append("status IN ('active', 'seasonal')")
         if category and category.strip():
             clauses.append("category = :category")
             params["category"] = category.strip()
+        if price_max is not None:
+            clauses.append("(price_min IS NULL OR price_min <= :price_max)")
+            params["price_max"] = price_max
+        if price_min is not None:
+            clauses.append("(price_max IS NULL OR price_max >= :price_min)")
+            params["price_min"] = price_min
         where_sql = " AND ".join(clauses)
         vec_rows = (
             await session.execute(
@@ -1018,11 +1409,20 @@ async def _score_live_products(
             )
         ).mappings().all()
         for row in vec_rows:
-            vec_scores[int(row["id"])] = max(0.0, float(row["score"] or 0.0))
+            pid = int(row["id"])
+            vec_scores[pid] = max(0.0, float(row["score"] or 0.0))
+            dense_ids.append(pid)
 
-    stmt = select(Product).where(Product.status.in_(product_service.LIVE_STATUSES))
+    stmt = select(Product)
+    if in_stock_only:
+        stmt = stmt.where(Product.status.in_(product_service.LIVE_STATUSES))
     if category and category.strip():
         stmt = stmt.where(Product.category == category.strip())
+    if price_max is not None:
+        stmt = stmt.where(or_(Product.price_min.is_(None), Product.price_min <= price_max))
+    if price_min is not None:
+        stmt = stmt.where(or_(Product.price_max.is_(None), Product.price_max >= price_min))
+
     all_live = list(
         (await session.execute(stmt.order_by(Product.updated_at.desc()).limit(100)))
         .scalars()
@@ -1031,18 +1431,45 @@ async def _score_live_products(
     if not all_live:
         return []
 
-    scored: list[tuple[Product, float]] = []
-    for prod in all_live:
-        if prod.id is None:
-            continue
+    valid_prods = [p for p in all_live if p.id is not None]
+    blobs = [product_service.product_embed_text(p) for p in valid_prods]
+    q_bm25_raw = bm25_score_documents(query, blobs) if query else [0.0] * len(valid_prods)
+    p_bm25_raw = (
+        bm25_score_documents(profile_text, blobs)
+        if profile_text
+        else [0.0] * len(valid_prods)
+    )
+    max_q_bm25 = max(q_bm25_raw) if q_bm25_raw else 0.0
+    max_p_bm25 = max(p_bm25_raw) if p_bm25_raw else 0.0
+
+    lex_scores: dict[int, float] = {}
+    for prod, q_b, p_b in zip(valid_prods, q_bm25_raw, p_bm25_raw, strict=True):
+        assert prod.id is not None
         q_kw = _product_text_overlap_score(prod, query) if query else 0.0
         p_kw = _product_text_overlap_score(prod, profile_text) if profile_text else 0.0
-        if query and profile_text:
-            kw = 0.65 * q_kw + 0.35 * p_kw
-        else:
-            kw = q_kw or p_kw
+        q_bm25_norm = (q_b / max_q_bm25) if max_q_bm25 > 0.0 else 0.0
+        p_bm25_norm = (p_b / max_p_bm25) if max_p_bm25 > 0.0 else 0.0
+        q_lex = 0.55 * q_bm25_norm + 0.45 * q_kw if max_q_bm25 > 0.0 else q_kw
+        p_lex = 0.55 * p_bm25_norm + 0.45 * p_kw if max_p_bm25 > 0.0 else p_kw
+        lex_scores[prod.id] = (
+            (0.65 * q_lex + 0.35 * p_lex) if (query and profile_text) else (q_lex or p_lex)
+        )
+
+    lexical_ids = [
+        pid
+        for pid, sc in sorted(lex_scores.items(), key=lambda pair: (-pair[1], pair[0]))
+        if sc > 0.0
+    ]
+    rrf_map = fuse_rrf(dense_ids, lexical_ids, k=RRF_K) if dense_ids else {}
+    max_rrf = (RRF_DENSE_WEIGHT + RRF_LEXICAL_WEIGHT) / (RRF_K + 1)
+
+    scored: list[tuple[Product, float]] = []
+    for prod in valid_prods:
+        assert prod.id is not None
+        kw = lex_scores.get(prod.id, 0.0)
         if prod.id in vec_scores:
-            base = HYBRID_VECTOR_WEIGHT * vec_scores[prod.id] + HYBRID_KEYWORD_WEIGHT * kw
+            rrf_norm = min(rrf_map.get(prod.id, 0.0) / max_rrf, 1.0) if max_rrf > 0 else 0.0
+            base = min(1.0, 0.65 * vec_scores[prod.id] + 0.18 * kw + 0.22 * rrf_norm)
         else:
             base = kw
         # 季节限定商品在语义/关键词有命中时给予轻量曝光倾斜（不压倒高相关常驻品）
@@ -1094,8 +1521,13 @@ async def search_products(
     category: str | None = None,
     query_vector: Sequence[float] | None = None,
     person_id: int | None = None,
+    price_min: Decimal | None = None,
+    price_max: Decimal | None = None,
+    in_stock_only: bool = True,
+    enforce_person_taboos: bool = True,
+    extra_taboos: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """直接检索当前用户在售/限定自有产品；指定 `person_id` 时强制过 M4 四道硬闸门。"""
+    """直接检索当前用户自有产品：支持价格区间/在售硬预过滤，指定 `person_id` 时强制 0 禁忌穿透。"""
     if not settings.rag_enabled:
         return []
     cleaned = (query or "").strip()
@@ -1103,11 +1535,18 @@ async def search_products(
         return []
     limit = min(max(limit, 1), _MAX_LIMIT)
 
+    intent = rewrite_query_intent(cleaned) if cleaned else QueryIntent("", "")
+    eff_price_min = price_min if price_min is not None else intent.price_min
+    eff_price_max = price_max if price_max is not None else intent.price_max
+    combined_extra_taboos = list(
+        dict.fromkeys([*(extra_taboos or ()), *intent.negated_terms])
+    )
+
     vec: list[float] | None = None
     if query_vector is not None:
         vec = [float(v) for v in query_vector]
     elif cleaned:
-        vectors = await embedding.embed([cleaned])
+        vectors = await embedding.embed([intent.rewritten_query or cleaned])
         if vectors:
             vec = vectors[0]
 
@@ -1116,6 +1555,9 @@ async def search_products(
         query=cleaned,
         query_vector=vec,
         category=category,
+        price_min=eff_price_min,
+        price_max=eff_price_max,
+        in_stock_only=in_stock_only,
         fetch_limit=max(limit * 4, 20),
     )
     if not scored:
@@ -1127,11 +1569,12 @@ async def search_products(
         if not scored:
             return []
 
-    if person_id is not None:
+    if person_id is not None and enforce_person_taboos:
         ctx = await product_guard.load_person_guard_context(session, person_id)
+        merged_taboos = list(dict.fromkeys([*ctx.taboos, *combined_extra_taboos]))
         passed, _stats = product_guard.filter_products_by_guards(
             scored,
-            taboos=ctx.taboos,
+            taboos=merged_taboos,
             confirmed_contents=ctx.confirmed_contents,
             budget_max=ctx.budget_max,
             recent_ledger_notes=ctx.recent_ledger_notes,
@@ -1142,6 +1585,21 @@ async def search_products(
             passed, ctx.dismissed_labels, label_key="name"
         )
         return [_product_to_rag_item(item) for item in passed[:limit]]
+
+    # 未指定 person_id 时，若查询自带显式否定约束（如「不要坚果」），同样做硬拦截
+    if combined_extra_taboos:
+        scored = [
+            (prod, sc)
+            for prod, sc in scored
+            if not product_guard.violates_taboo(
+                prod.name,
+                prod.selling_points or "",
+                prod.avoid_taboos or [],
+                combined_extra_taboos,
+                [],
+                extra_text=f"{prod.category} {prod.target_audience or ''}",
+            )
+        ]
 
     out: list[dict[str, Any]] = []
     for prod, score in scored[:limit]:
@@ -1592,3 +2050,243 @@ async def search_for_user(
         )
         enriched.append(out)
     return enriched
+
+
+# ── 自动增量重索引（catalog_chunks 与自有产品，零全表清空）──────────────
+
+
+def build_catalog_chunk_content(item: dict[str, Any]) -> str:
+    """将单条礼赠/产品知识卡拼成稳定的可检索向量化文本。"""
+    scene = "、".join(str(tag) for tag in item.get("scene_tags") or [])
+    clues = str(item.get("affinity_clues") or "").strip()
+    budget = str(item.get("budget_band") or "").strip()
+    return f"{item['label']}｜{clues}｜场景：{scene}｜预算：{budget}"
+
+
+def build_catalog_chunk_meta(item: dict[str, Any]) -> dict[str, Any]:
+    """提取知识卡结构化元数据（用于增量指纹对比与落库）。"""
+    return {
+        "scene_tags": list(item.get("scene_tags") or []),
+        "affinity_clues": str(item.get("affinity_clues") or ""),
+        "budget_band": str(item.get("budget_band") or ""),
+        "avoid_taboos": list(item.get("avoid_taboos") or []),
+    }
+
+
+def compute_catalog_fingerprint(label: str, content: str, meta: dict[str, Any]) -> str:
+    """计算单条 catalog_chunks 内容的确定性 SHA-256 指纹，用于增量变更探测。"""
+    payload = json.dumps(
+        {"label": label.strip(), "content": content.strip(), "meta": meta},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_catalog_definitions(catalog_path: Path | None = None) -> list[dict[str, Any]]:
+    """读取礼赠/生活方式知识卡定义并校验 code 唯一性。"""
+    target = catalog_path or DEFAULT_CATALOG_PATH
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.error("catalog json load failed error=%s", type(exc).__name__)
+        raise AppError(
+            ErrorCode.INTERNAL_ERROR, "知识卡词典读取失败", status_code=500
+        ) from exc
+    if not isinstance(raw, list):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "知识卡词典必须为数组", status_code=400)
+
+    seen_codes: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        code = str(entry.get("code") or "").strip()
+        label = str(entry.get("label") or "").strip()
+        if not code or not label or code in seen_codes:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                f"知识卡存在重复或非法条目: {code}",
+                status_code=400,
+            )
+        seen_codes.add(code)
+        items.append(entry)
+    return items
+
+
+async def incremental_reindex_catalog_chunks(
+    session: AsyncSession,
+    items: Sequence[dict[str, Any]] | None = None,
+    *,
+    catalog_path: Path | None = None,
+    force: bool = False,
+    prune_removed: bool = False,
+) -> dict[str, int]:
+    """增量检测并重索引 `catalog_chunks`（仅更新新增/变更/缺向量的条目，绝不全表清空）。
+
+    注意：`catalog_chunks` 为公共静态词典表（`keeper_app` 仅 SELECT），
+    调用方应使用具备写权限的 owner/migrate session 执行写操作。
+    """
+    desired_items = (
+        list(items) if items is not None else load_catalog_definitions(catalog_path)
+    )
+    existing_rows = (
+        await session.execute(
+            text(
+                "SELECT code, label, content, meta, embedding IS NOT NULL AS has_vec "
+                "FROM catalog_chunks"
+            )
+        )
+    ).mappings().all()
+
+    existing_map: dict[str, tuple[str, bool]] = {}
+    for row in existing_rows:
+        code = str(row["code"])
+        meta_val = row["meta"] if isinstance(row["meta"], dict) else {}
+        fp = compute_catalog_fingerprint(
+            str(row["label"] or ""), str(row["content"] or ""), meta_val
+        )
+        existing_map[code] = (fp, bool(row["has_vec"]))
+
+    to_upsert: list[tuple[dict[str, Any], str, dict[str, Any], str]] = []
+    skipped = 0
+    can_embed = embedding.available()
+    desired_codes: set[str] = set()
+
+    for item in desired_items:
+        code = str(item["code"]).strip()
+        label = str(item["label"]).strip()
+        desired_codes.add(code)
+        content = build_catalog_chunk_content(item)
+        meta = build_catalog_chunk_meta(item)
+        fp = compute_catalog_fingerprint(label, content, meta)
+        prev = existing_map.get(code)
+        if prev is None:
+            to_upsert.append((item, content, meta, "insert"))
+        elif force or prev[0] != fp:
+            to_upsert.append((item, content, meta, "update"))
+        elif not prev[1] and can_embed:
+            to_upsert.append((item, content, meta, "backfill"))
+        else:
+            skipped += 1
+
+    inserted = 0
+    updated = 0
+    backfilled = 0
+
+    if to_upsert:
+        vectors = await embedding.embed([content for _, content, _, _ in to_upsert])
+        for idx, (item, content, meta, action) in enumerate(to_upsert):
+            vec = vectors[idx] if (vectors and idx < len(vectors)) else None
+            vec_literal = (
+                "[" + ",".join(f"{float(v):.8f}" for v in vec) + "]"
+                if vec is not None
+                else None
+            )
+            meta_json = json.dumps(meta, ensure_ascii=False)
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO catalog_chunks (code, label, content, meta, embedding, updated_at)
+                    VALUES (
+                        :code, :label, :content,
+                        CAST(:meta AS jsonb), CAST(:vec AS vector), now()
+                    )
+                    ON CONFLICT (code) DO UPDATE SET
+                        label = EXCLUDED.label,
+                        content = EXCLUDED.content,
+                        meta = EXCLUDED.meta,
+                        embedding = CASE
+                            WHEN EXCLUDED.embedding IS NOT NULL THEN EXCLUDED.embedding
+                            WHEN catalog_chunks.content <> EXCLUDED.content THEN NULL
+                            ELSE catalog_chunks.embedding
+                        END,
+                        updated_at = now()
+                    """
+                ),
+                {
+                    "code": str(item["code"]).strip(),
+                    "label": str(item["label"]).strip(),
+                    "content": content,
+                    "meta": meta_json,
+                    "vec": vec_literal,
+                },
+            )
+            if action == "insert":
+                inserted += 1
+            elif action == "update":
+                updated += 1
+            else:
+                backfilled += 1
+
+    pruned = 0
+    if prune_removed:
+        orphan_codes = sorted(set(existing_map.keys()) - desired_codes)
+        if orphan_codes:
+            await session.execute(
+                text("DELETE FROM catalog_chunks WHERE code = ANY(:codes)"),
+                {"codes": orphan_codes},
+            )
+            pruned = len(orphan_codes)
+
+    if to_upsert or pruned:
+        await session.commit()
+
+    logger.info(
+        "catalog incremental reindex inserted=%s updated=%s backfilled=%s skipped=%s pruned=%s",
+        inserted,
+        updated,
+        backfilled,
+        skipped,
+        pruned,
+    )
+    return {
+        "inserted": inserted,
+        "updated": updated,
+        "backfilled": backfilled,
+        "skipped": skipped,
+        "pruned": pruned,
+        "total": len(desired_items),
+    }
+
+
+async def incremental_reindex_user_products(
+    session: AsyncSession,
+    *,
+    batch_size: int = 20,
+) -> dict[str, int]:
+    """增量补齐当前用户在售/限定自有产品缺失的检索向量（RLS 隔离，零 where user_id）。"""
+    missing_rows = list(
+        (
+            await session.execute(
+                select(Product)
+                .where(
+                    Product.status.in_(product_service.LIVE_STATUSES),
+                    Product.embedding.is_(None),
+                )
+                .order_by(Product.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    scanned = len(missing_rows)
+    if not missing_rows or not embedding.available():
+        return {"scanned": scanned, "reindexed": 0, "skipped": scanned}
+
+    reindexed = 0
+    step = max(1, min(batch_size, 50))
+    for offset in range(0, scanned, step):
+        batch = missing_rows[offset : offset + step]
+        vectors = await product_service.compute_product_embeddings(batch)
+        batch_dirty = False
+        for prod, vec in zip(batch, vectors, strict=True):
+            if vec is not None:
+                prod.embedding = vec
+                session.add(prod)
+                reindexed += 1
+                batch_dirty = True
+        if batch_dirty:
+            await session.commit()
+
+    return {"scanned": scanned, "reindexed": reindexed, "skipped": scanned - reindexed}

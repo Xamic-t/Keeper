@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.core.clock import local_today
 from app.db import SessionLocal, scoped_session
+from app.jobs import catalog_reindex, memory_consolidation
 from app.models.user import User
 from app.services import data_hub as data_hub_service
 from app.services import job_queue, profile, reminder
@@ -115,7 +116,26 @@ def _serve() -> None:
         id="keeper-job-queue",
         max_instances=1,
     )
-    logger.info("daily scheduler started (08:00 Asia/Shanghai + 30s job queue worker)")
+    scheduler.add_job(
+        lambda: asyncio.run(memory_consolidation.run_once()),
+        "cron",
+        hour=3,
+        minute=0,
+        id="keeper-memory-consolidation",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        lambda: asyncio.run(catalog_reindex.run_once()),
+        "cron",
+        hour=3,
+        minute=30,
+        id="keeper-catalog-reindex",
+        max_instances=1,
+    )
+    logger.info(
+        "daily scheduler started (03:00 memory consolidation + 03:30 catalog reindex + "
+        "08:00 Asia/Shanghai daily + 30s job queue worker)"
+    )
     scheduler.start()
 
 
