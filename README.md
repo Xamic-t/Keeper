@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.1.1`（2026-12-25） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.1.2`（2026-12-25） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.1.2`** | 2026-12-25 | **日历 × 今日 × 待办三端彻底打通 + 类苹果闹钟/日历重复规则（Migration `0035`）**：`todos` 增 `rrule / lunar / recur_end_on / parent_todo_id / due_time`，`todo_templates` 增 `rrule / person_id`；新建 `services/recurrence.py`（`dateutil.rrule` + `lunar-python` 农历年复发与月末安全夹紧），勾选重复待办保留历史并原子防并发生成下一期（`FOR UPDATE` + `pg_advisory_xact_lock`）；前端合并为统一 `ScheduleEditSheet.vue` + 类苹果 `RecurrencePicker.vue`、释放设置页常驻模板表单、`CalendarView` 升级月/周/日程三视图+拖拽改期（单次/全部弹窗）与共享 `schedule` Store 三端秒同步 | Migration `0035`（双库可逆） · **169/169 端点**零漂移 · 后端 **`962 passed`** · 前端 **`135 passed`** · Review **2 P0 / 6 P1 / 7 P2 100% 清零** · 真机 QA **5/5 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.1`** | 2026-12-25 | **微信聊天记录 100% 合法「导入 + 导出」全链路闭环**：新建 `chat_export_parser.py` 突破 2000 字截断（支持 100k 字 / 5MB `.txt/.json/.csv/.html` 与微信多选复制文本、发言人 `me`/`other` 区分与分片直写）；新增 `POST /api/ingest/chat-export` 与 `POST /api/sync/ingest-quick`（`X-Sync-Token` 最小权限）；新建 `data_export.py` 实现单人完整档案导出（`GET /api/persons/{id}/export?format=md|json`）与全量个人数据备份导出（`GET /api/settings/export-data?format=json|md&redact=false|true`，CSV 公式注入防护与确定性脱敏）；修复 `desktop-sync` `scan_incremental()` 漏传 `watermarks` 并新增 `Cmd/Ctrl+Shift+K` OS 原生剪贴板快投；前端新增「微信记录导入」Tab + 发言人预览、`share_target` Level 2、iOS 快捷指令 3 步向导与单人/全量导出 UI | Migration `0034` · **169/169 端点**零漂移 · 后端 **`922 passed`** · 前端 **`115 passed`** · 桌面端 **`21 passed`** · Review **0 P0 / 6 P1 / 7 P2 100% 清零** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.0`** | 2026-12-24 | **极简直写、需求感知、数据与评测双中台及 Apple HIG 全站重构**（Migration `0033`–`0034`）：AI 抽取极简直写与整批软撤销（`v8_extract.md`）；人物身份小标签 `persona_tags` 与偏好加权融合 + 双依据推荐；通用知识库工具 `query_general_knowledge`（`v3_harness_task.md` / `v4_assistant.md`）；需求感知 `R1–R8` + 降温确认与静默观察（`v4_reminder.md`）；数据中台、脱敏 Bad Case 池与 24h 只读排障审计；5 套件统一评测引擎与 28 条真实实验入库（¥0.259）；全站 Apple HIG 双主题重构（C 端 4 核心页 + `/admin` 4 大中台面板）；独立 Code Review 缺陷清零与真机 QA 6/6 全 PASS | Migration `0034` · **39 表（30 强制 RLS）** · **166/166 端点**零漂移 · 后端 **`887 passed`** · 前端 **`93 passed`** · 真机 QA **`6/6 PASS`**（0 console/page/>=400 错误） |
 | **`v1.0.8`** | 2026-12-20 | **商业化门面清零与每日固定待办模板可控化（ADR-016）**：根治 Tailwind v4 与 `k-sheet-center-in` 双重偏移导致的 `1440×900` `+ 投喂` 弹窗顶部裁切；侧边栏与今日页常驻「待确认」入口（0 条温和灰态不断链）；新建 `v2_harness_task.md`（禁吐英文枚举与工程师黑话，保留 `v1` 回滚）并全站清洗开发黑话与主播绑定词；新增 `TodoTemplatesSheet.vue` 支持每日固定待办完整 CRUD + 3 套场景包一键导入（私域零售/直播运营/独立顾问）；修复 `KEmpty` `#action` 插槽、日历真农历小字、人列表窄栏换行、0 事实伪更新提示与全站人称统一为「TA」 | `ruff` 0 错 · **133 端点**无漂移 · `vue-tsc` 0 错 · 前端 `vitest` + `vite build` 通过 · Helium 子 Agent 真机复验通过 |
