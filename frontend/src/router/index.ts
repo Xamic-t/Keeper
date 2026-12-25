@@ -31,6 +31,8 @@ const router = createRouter({
     },
     // 旧链接兼容：/assistant 直接回到首页，不留重复入口
     { path: '/assistant', redirect: { name: 'assistant' } },
+    // PWA Share Target 降级兜底：若以 GET 访问 /share-target，保留参数转入投喂页
+    { path: '/share-target', redirect: (to) => ({ name: 'ingest', query: to.query }) },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })

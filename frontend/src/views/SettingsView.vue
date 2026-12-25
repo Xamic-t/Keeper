@@ -12,6 +12,7 @@ import type {
   TodoTemplateOut,
 } from '@/api/types'
 import { v110Api } from '@/api/v110'
+import { v111Api } from '@/api/v111'
 import PageHeader from '@/components/PageHeader.vue'
 import { demoEnabled, disableDemo } from '@/demo/flag'
 import { useAuthStore } from '@/stores/auth'
@@ -88,6 +89,13 @@ const CHANNEL_KIND_OPTIONS = [
   { label: '企微机器人', value: 'wecom' },
   { label: 'PushPlus', value: 'pushplus' },
 ]
+
+const EXPORT_FORMAT_OPTIONS = [
+  { label: 'JSON 备份', value: 'json' },
+  { label: 'Markdown 档案', value: 'md' },
+]
+
+const IOS_SHORTCUT_JSON_TEMPLATE = '{"text": "快捷指令输入", "source": "ios_shortcut"}'
 
 const FONT_KEY = 'keeper-font-size'
 const fontSize = ref<'base' | 'large'>(
@@ -173,6 +181,37 @@ const newDeviceAutoDiscover = ref(false)
 const creatingDevice = ref(false)
 const createdTokenModal = ref<SyncDeviceCreatedOut | null>(null)
 const serverOrigin = computed(() => window.location.origin)
+const iosQuickIngestEndpoint = computed(() => `${serverOrigin.value}/api/sync/ingest-quick`)
+
+async function createIphoneSyncDevice() {
+  if (creatingDevice.value) return
+  newDeviceName.value = newDeviceName.value.trim() || '我的 iPhone'
+  await createSyncDevice()
+}
+
+// ── 一键导出个人数据（v1.1.1：JSON / Markdown + 脱敏开关） ──
+const exportFormat = ref<'json' | 'md'>('json')
+const exportRedact = ref(false)
+const exportingData = ref(false)
+
+async function runPersonalDataExport() {
+  if (exportingData.value) return
+  exportingData.value = true
+  error.value = ''
+  try {
+    const res = await v111Api.exportPersonalData({
+      format: exportFormat.value,
+      redact: exportRedact.value,
+    })
+    toast.success(`已开始下载 ${res.filename}`)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '导出失败，请稍后重试'
+    error.value = msg
+    toast.error(msg)
+  } finally {
+    exportingData.value = false
+  }
+}
 
 async function loadSyncDevices() {
   if (demoMode) {
@@ -799,6 +838,107 @@ const keepOriginal = computed({
               还没有配对的电脑设备。手机截图与语音投喂随时可用。
             </p>
           </div>
+
+          <!-- v1.1.1：iOS 快捷指令 3 步一键向导 -->
+          <div class="border-t border-line pt-7" data-testid="ios-shortcut-wizard">
+            <SectionHeader title="iOS 快捷指令 3 步一键向导" />
+            <p class="mt-2.5 text-[13px] leading-relaxed text-ink-3">
+              在 iPhone 微信里复制聊天记录或截图后，从系统共享菜单点「存入 Keeper」即可直达抽取，无需切回网页。
+            </p>
+
+            <ol class="mt-4 divide-y divide-line border-t border-b border-line text-[13.5px]">
+              <li class="space-y-2 py-3.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-ink">
+                    <span class="num mr-1.5 text-seal">01</span>生成 iPhone 专属令牌（X-Sync-Token）
+                  </span>
+                  <KButton
+                    variant="line"
+                    size="sm"
+                    :loading="creatingDevice"
+                    :disabled="creatingDevice || demoMode"
+                    data-testid="ios-shortcut-create-token"
+                    @click="createIphoneSyncDevice"
+                  >
+                    一键生成令牌
+                  </KButton>
+                </div>
+                <p class="text-[12.5px] leading-relaxed text-ink-3">
+                  令牌仅显示一次，请复制备用；后续随时可在上方设备列表远程吊销，无权读取你的历史档案。
+                </p>
+              </li>
+
+              <li class="space-y-1.5 py-3.5">
+                <div class="font-medium text-ink">
+                  <span class="num mr-1.5 text-seal">02</span>开启共享菜单接收
+                </div>
+                <p class="text-[12.5px] leading-relaxed text-ink-3">
+                  打开 iPhone「快捷指令」App → 新建快捷指令 → 点底部信息按钮打开「在共享表单中显示」，接收类型勾选「文本」和「图像」。
+                </p>
+              </li>
+
+              <li class="space-y-2.5 py-3.5">
+                <div class="font-medium text-ink">
+                  <span class="num mr-1.5 text-seal">03</span>添加「获取 URL 内容」动作并填入下方参数
+                </div>
+
+                <div class="space-y-1">
+                  <div class="text-[12px] text-ink-3">接收地址（POST）</div>
+                  <div class="flex items-center gap-2 rounded-[8px] border border-line bg-bg-2 px-3 py-2">
+                    <code
+                      class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink"
+                      data-testid="ios-shortcut-endpoint"
+                    >
+                      {{ iosQuickIngestEndpoint }}
+                    </code>
+                    <KButton
+                      variant="text"
+                      size="sm"
+                      data-testid="ios-shortcut-copy-endpoint"
+                      @click="copyText(iosQuickIngestEndpoint, '快捷指令接口地址')"
+                    >
+                      复制地址
+                    </KButton>
+                  </div>
+                </div>
+
+                <div class="space-y-1">
+                  <div class="text-[12px] text-ink-3">请求头（Headers）</div>
+                  <div class="flex items-center gap-2 rounded-[8px] border border-line bg-bg-2 px-3 py-2">
+                    <code class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
+                      X-Sync-Token: &lt;粘贴第 1 步生成的令牌&gt;
+                    </code>
+                    <KButton
+                      variant="text"
+                      size="sm"
+                      @click="copyText('X-Sync-Token', '请求头名称')"
+                    >
+                      复制键名
+                    </KButton>
+                  </div>
+                </div>
+
+                <div class="space-y-1">
+                  <div class="text-[12px] text-ink-3">
+                    请求体（JSON 文本；传截图时可切换为表单字段 <code class="font-mono">image</code>）
+                  </div>
+                  <div class="flex items-center gap-2 rounded-[8px] border border-line bg-bg-2 px-3 py-2">
+                    <code class="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
+                      {{ IOS_SHORTCUT_JSON_TEMPLATE }}
+                    </code>
+                    <KButton
+                      variant="text"
+                      size="sm"
+                      data-testid="ios-shortcut-copy-body"
+                      @click="copyText(IOS_SHORTCUT_JSON_TEMPLATE, '请求体模板')"
+                    >
+                      复制模板
+                    </KButton>
+                  </div>
+                </div>
+              </li>
+            </ol>
+          </div>
         </section>
 
         <!-- 隐私与协助 -->
@@ -891,28 +1031,61 @@ const keepOriginal = computed({
             </div>
           </div>
 
-          <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-5 py-4 shadow-[var(--shadow-card)]">
-            <div class="type-headline text-[var(--text-primary)]">导出与清理</div>
-            <p class="mt-1 text-[13px] text-[var(--text-tertiary)]">
-              导出会打包成 ZIP，里面是你全部人的档案。
+          <div
+            class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-5 py-4 shadow-[var(--shadow-card)]"
+            data-testid="settings-export-panel"
+          >
+            <div class="type-headline text-[var(--text-primary)]">一键导出个人数据</div>
+            <p class="mt-1 text-[13px] leading-relaxed text-[var(--text-tertiary)]">
+              你的数据归你所有。支持导出完整结构化 JSON 备份或易读 Markdown 档案，可随时离线留档或迁移。
             </p>
-            <div class="mt-4 flex flex-wrap gap-2.5">
-              <a
-                href="/api/export"
-                download
-                class="inline-flex h-[42px] items-center justify-center rounded-[10px] border border-[var(--border-strong)] px-4 text-[14px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-grouped)]"
-              >
-                导出全部数据
-              </a>
-              <KButton
-                variant="text"
-                class="!text-[var(--semantic-urgent)]"
-                :loading="clearingChat"
-                :disabled="clearingChat"
-                @click="clearChat"
-              >
-                清空对话记录
-              </KButton>
+
+            <div class="mt-4 space-y-4">
+              <div class="space-y-1.5">
+                <div class="text-[12.5px] text-[var(--text-secondary)]">导出格式</div>
+                <KSegmented
+                  :model-value="exportFormat"
+                  :options="EXPORT_FORMAT_OPTIONS"
+                  full-width
+                  data-testid="settings-export-format"
+                  @update:model-value="(v) => { exportFormat = v as 'json' | 'md' }"
+                />
+              </div>
+
+              <div class="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-3.5">
+                <div>
+                  <div class="text-[14.5px] font-medium text-[var(--text-primary)]">脱敏保护</div>
+                  <p class="mt-0.5 text-[12.5px] text-[var(--text-tertiary)]">
+                    开启后自动隐藏真实姓名、手机号、微信号与证件号，适合外发或公共备份。
+                  </p>
+                </div>
+                <KSwitch
+                  v-model="exportRedact"
+                  aria-label="脱敏保护"
+                  data-testid="settings-export-redact"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] pt-3.5">
+                <KButton
+                  variant="primary"
+                  :loading="exportingData"
+                  :disabled="exportingData || demoMode"
+                  data-testid="settings-export-btn"
+                  @click="runPersonalDataExport"
+                >
+                  {{ exportingData ? '正在打包…' : '一键导出个人数据' }}
+                </KButton>
+                <KButton
+                  variant="text"
+                  class="!text-[var(--semantic-urgent)]"
+                  :loading="clearingChat"
+                  :disabled="clearingChat"
+                  @click="clearChat"
+                >
+                  清空对话记录
+                </KButton>
+              </div>
             </div>
           </div>
         </section>

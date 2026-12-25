@@ -23,12 +23,35 @@ export default defineConfig({
         theme_color: '#F6F4EF',
         background_color: '#F6F4EF',
         share_target: {
-          action: '/ingest',
-          method: 'GET',
+          action: '/share-target',
+          method: 'POST',
+          enctype: 'multipart/form-data',
           params: {
             title: 'title',
             text: 'text',
             url: 'url',
+            files: [
+              {
+                name: 'files',
+                accept: [
+                  'image/*',
+                  'audio/*',
+                  'text/plain',
+                  'text/csv',
+                  'text/html',
+                  'application/json',
+                  '.txt',
+                  '.json',
+                  '.csv',
+                  '.html',
+                  '.mp3',
+                  '.m4a',
+                  '.wav',
+                  '.ogg',
+                  '.webm',
+                ],
+              },
+            ],
           },
         },
         icons: [
@@ -44,6 +67,8 @@ export default defineConfig({
       },
       workbox: {
         // 前端壳预缓存；API 一律走网络，绝不把隐私数据写进 CacheStorage。
+        // 引入轻量 Share Target Level 2 拦截脚本，处理 POST /share-target 后立刻由页面清缓存。
+        importScripts: ['/sw-share-target.js'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
         globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],

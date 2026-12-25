@@ -892,3 +892,43 @@ export interface SupportAccessStatusOut {
   recent_grants: SupportAccessGrantOut[]
   revoked_count?: number
 }
+
+/* ============================================================================
+ * Keeper v1.1.1 微信记录导入 & 数据便携导出类型
+ * ============================================================================ */
+
+export type ChatExportSourceFormat = 'auto' | 'wechat_text' | 'txt' | 'json' | 'csv' | 'html'
+
+export interface ChatExportJsonIn {
+  content: string
+  person_id?: number | string
+  self_names?: string[]
+  filename?: string
+  source_format?: ChatExportSourceFormat
+}
+
+export interface ChatExportFileIn {
+  file: File
+  person_id?: number | string
+  self_names?: string[]
+  source_format?: ChatExportSourceFormat
+}
+
+export interface ChatExportOut {
+  raw_input_ids: number[]
+  chunk_count: number
+  message_count: number
+  speakers: string[]
+  extraction_ids: number[]
+  auto_written: number
+  pending_confirmations: number
+  status: string
+}
+
+export type ExportFormat = 'md' | 'json'
+
+export interface DownloadResult {
+  filename: string
+  size: number
+  contentType: string
+}
