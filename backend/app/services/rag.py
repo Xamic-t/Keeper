@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, exists, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -548,7 +548,9 @@ async def _load_fact_weights(session: AsyncSession, rows: list[dict[str, Any]]) 
     if not fact_ids:
         return {}
     result = (
-        await session.execute(select(Fact.id, Fact.weight).where(Fact.id.in_(fact_ids)))
+        await session.execute(
+            select(Fact.id, Fact.weight).where(Fact.id.in_(fact_ids), Fact.deleted_at.is_(None))
+        )
     ).all()
     return {int(fid): max(0.0, min(float(w), 1.0)) for fid, w in result if fid is not None}
 
@@ -810,6 +812,7 @@ async def schedule_index_facts_batch(
                                 select(Fact).where(
                                     Fact.id.in_(unique_ids),
                                     Fact.status == "confirmed",
+                                    Fact.deleted_at.is_(None),
                                 )
                             )
                         )
@@ -1224,7 +1227,19 @@ async def _vector_search(
         return []
 
     literal = "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
-    clauses = ["embedding IS NOT NULL"]
+    clauses = [
+        "embedding IS NOT NULL",
+        (
+            "(person_id IS NULL OR EXISTS ("
+            "SELECT 1 FROM persons p WHERE p.id = vector_chunks.person_id AND p.deleted_at IS NULL"
+            "))"
+        ),
+        (
+            "(source_type <> 'fact' OR source_id IS NULL OR EXISTS ("
+            "SELECT 1 FROM facts f WHERE f.id = vector_chunks.source_id AND f.deleted_at IS NULL"
+            "))"
+        ),
+    ]
     params: dict[str, Any] = {"vector": literal, "limit": limit}
 
     if person_id is not None:
@@ -1291,7 +1306,28 @@ async def _keyword_search(
     core_terms, syn_terms = expand_query_terms(query)
     all_terms = _extract_terms(query)
     conditions = [VectorChunk.content.ilike(f"%{term}%") for term in all_terms]
-    stmt = select(VectorChunk).where(or_(*conditions))
+    stmt = select(VectorChunk).where(
+        or_(*conditions),
+        or_(
+            VectorChunk.person_id.is_(None),
+            exists(
+                select(1).where(
+                    Person.id == VectorChunk.person_id,
+                    Person.deleted_at.is_(None),
+                )
+            ),
+        ),
+        or_(
+            VectorChunk.source_type != "fact",
+            VectorChunk.source_id.is_(None),
+            exists(
+                select(1).where(
+                    Fact.id == VectorChunk.source_id,
+                    Fact.deleted_at.is_(None),
+                )
+            ),
+        ),
+    )
 
     if person_id is not None:
         stmt = stmt.where(VectorChunk.person_id == person_id)
@@ -1396,7 +1432,7 @@ async def _score_live_products(
     dense_ids: list[int] = []
     if query_vector:
         literal = "[" + ",".join(f"{float(v):.8f}" for v in query_vector) + "]"
-        clauses = ["embedding IS NOT NULL"]
+        clauses = ["deleted_at IS NULL", "embedding IS NOT NULL"]
         params: dict[str, Any] = {"vector": literal, "limit": fetch_limit}
         if in_stock_only:
             clauses.append("status IN ('active', 'seasonal')")
@@ -1435,7 +1471,7 @@ async def _score_live_products(
             vec_scores[pid] = max(0.0, float(row["score"] or 0.0))
             dense_ids.append(pid)
 
-    stmt = select(Product)
+    stmt = select(Product).where(Product.deleted_at.is_(None))
     if in_stock_only:
         stmt = stmt.where(Product.status.in_(product_service.LIVE_STATUSES))
     if category and category.strip():
@@ -1733,7 +1769,7 @@ async def recommend_products_for_person(
 
     cfg = fusion_config or pref_service.PreferenceFusionConfig()
     person = await session.get(Person, person_id)
-    if person is None:
+    if person is None or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     resolved_persona_tags = list(
@@ -2028,7 +2064,10 @@ async def search_for_user(
     if person_ids:
         rows = (
             await session.execute(
-                select(Person.id, Person.nickname).where(Person.id.in_(person_ids))
+                select(Person.id, Person.nickname).where(
+                    Person.id.in_(person_ids),
+                    Person.deleted_at.is_(None),
+                )
             )
         ).all()
         nick_map = {int(pid): str(nick) for pid, nick in rows if pid is not None}
@@ -2037,7 +2076,10 @@ async def search_for_user(
     if fact_ids:
         frows = (
             await session.execute(
-                select(Fact.id, Fact.source_type, Fact.source_id).where(Fact.id.in_(fact_ids))
+                select(Fact.id, Fact.source_type, Fact.source_id).where(
+                    Fact.id.in_(fact_ids),
+                    Fact.deleted_at.is_(None),
+                )
             )
         ).all()
         for fid, fst, fsid in frows:
@@ -2299,6 +2341,7 @@ async def incremental_reindex_user_products(
                 select(Product)
                 .where(
                     Product.status.in_(product_service.LIVE_STATUSES),
+                    Product.deleted_at.is_(None),
                     Product.embedding.is_(None),
                 )
                 .order_by(Product.id.asc())

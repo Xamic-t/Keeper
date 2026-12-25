@@ -55,7 +55,10 @@ describe('UndoToast.vue', () => {
     await flush()
 
     expect(host.querySelector('[data-testid="undo-toast"]')).not.toBeNull()
-    expect(host.querySelector('[data-testid="undo-toast-countdown"]')?.textContent).toContain('5 秒')
+    expect(host.querySelector('[data-testid="undo-toast-countdown"]')?.textContent).toContain('5 秒后移入 30 天回收站')
+    // P2: near-zero border radius (.impeccable.md)
+    expect(host.innerHTML).toContain('rounded-[2px]')
+    expect(host.innerHTML).not.toContain('rounded-[12px]')
 
     vi.advanceTimersByTime(5000)
     await flush()
@@ -103,6 +106,14 @@ describe('UndoToast.vue', () => {
     activeApp.mount(host)
     await flush()
 
+    // P1-2: autoCallRestore=true means already soft-deleted, copy must not say "移入 30 天回收站"
+    expect(host.querySelector('[data-testid="undo-toast-countdown"]')?.textContent).toContain(
+      '可在回收站恢复',
+    )
+    expect(host.querySelector('[data-testid="undo-toast-countdown"]')?.textContent).not.toContain(
+      '移入 30 天回收站',
+    )
+
     const btn = host.querySelector('[data-testid="undo-toast-btn"]') as HTMLButtonElement
     btn.click()
     await flush()
@@ -116,5 +127,118 @@ describe('UndoToast.vue', () => {
     vi.advanceTimersByTime(6000)
     await flush()
     expect(onExpired).not.toHaveBeenCalled()
+  })
+
+  it('ignores stale restoreTrash resolution and resets restoring when target changes (P1-2)', async () => {
+    let resolveFirst!: (val: {
+      entity_type: 'person'
+      entity_id: number
+      title: string
+      restored_at: string
+    }) => void
+    const restoreSpy = vi.spyOn(v117Api, 'restoreTrash').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        }),
+    )
+
+    const open = ref(true)
+    const entityId = ref(10)
+    const onUndo = vi.fn()
+    const onRestored = vi.fn()
+
+    const Wrapper = defineComponent({
+      setup() {
+        return () =>
+          h(UndoToast, {
+            open: open.value,
+            message: `已删除 #${entityId.value}`,
+            entityType: 'person',
+            entityId: entityId.value,
+            autoCallRestore: true,
+            durationMs: 5000,
+            'onUpdate:open': (v: boolean) => {
+              open.value = v
+            },
+            onUndo,
+            onRestored,
+          })
+      },
+    })
+
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    activeApp = createApp(Wrapper)
+    activeApp.mount(host)
+    await flush()
+
+    const btn = host.querySelector('[data-testid="undo-toast-btn"]') as HTMLButtonElement
+    btn.click()
+    await flush()
+    expect(restoreSpy).toHaveBeenCalledWith('person', 10)
+    expect(btn.disabled).toBe(true)
+
+    // Switch toast target while first request is still in-flight
+    entityId.value = 20
+    await flush()
+    expect(btn.disabled).toBe(false)
+
+    // Stale first request resolves -> must NOT close toast or emit stale events
+    resolveFirst({
+      entity_type: 'person',
+      entity_id: 10,
+      title: '旧联系人',
+      restored_at: '2026-12-25T10:00:00Z',
+    })
+    await flush()
+    expect(open.value).toBe(true)
+    expect(onRestored).not.toHaveBeenCalled()
+    expect(onUndo).not.toHaveBeenCalled()
+  })
+
+  it('restarts countdown on restoreTrash error so toast expires cleanly (P1-2)', async () => {
+    vi.spyOn(v117Api, 'restoreTrash').mockRejectedValue(new Error('network error'))
+    const open = ref(true)
+    const onError = vi.fn()
+    const onExpired = vi.fn()
+
+    const Wrapper = defineComponent({
+      setup() {
+        return () =>
+          h(UndoToast, {
+            open: open.value,
+            message: '已移入回收站',
+            entityType: 'product',
+            entityId: 9,
+            autoCallRestore: true,
+            durationMs: 5000,
+            'onUpdate:open': (v: boolean) => {
+              open.value = v
+            },
+            onError,
+            onExpired,
+          })
+      },
+    })
+
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    activeApp = createApp(Wrapper)
+    activeApp.mount(host)
+    await flush()
+
+    const btn = host.querySelector('[data-testid="undo-toast-btn"]') as HTMLButtonElement
+    btn.click()
+    await flush()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(open.value).toBe(true)
+    expect(btn.disabled).toBe(false)
+
+    // Countdown was restarted so it auto-expires after 5s instead of hanging forever
+    vi.advanceTimersByTime(5000)
+    await flush()
+    expect(onExpired).toHaveBeenCalledTimes(1)
+    expect(open.value).toBe(false)
   })
 })

@@ -331,3 +331,175 @@ async def test_service_level_rls_isolation_across_two_users(
         preview_a = await svc.preview_clear_sample(sess_a)
         assert preview_a.counts.persons == 3
         assert preview_a.counts.products == 5
+
+
+async def test_clear_sample_workspace_guards_all_cascade_tables_and_matches_preview(
+    single_user: Account,
+) -> None:
+    """P0-2 & P1-1: 预览与清空共享可删除谓词，防护全部 CASCADE 表。"""
+    from app.models.input import ChatSegment, RawInput
+    from app.models.perception import PerceptionState
+    from app.models.preference import InferredPreference
+    from app.models.vector import VectorChunk
+
+    async with rls_session(single_user.id) as session:
+        await svc.load_sample_workspace(session, single_user.id)
+        sample_persons = list(
+            (await session.execute(select(Person).where(Person.is_sample.is_(True))))
+            .scalars()
+            .all()
+        )
+        sample_products = list(
+            (await session.execute(select(Product).where(Product.is_sample.is_(True))))
+            .scalars()
+            .all()
+        )
+        assert len(sample_persons) == 3 and len(sample_products) == 5
+        p_raw, p_pref = sample_persons[0], sample_persons[1]
+        prod_pref = sample_products[0]
+        assert p_raw.id and p_pref.id and prod_pref.id
+
+        # 挂真实 RawInput + ChatSegment + VectorChunk 到 p_raw
+        ri = RawInput(user_id=single_user.id, person_id=p_raw.id, kind="text", raw_text="真实对话")
+        session.add(ri)
+        await session.flush()
+        assert ri.id is not None
+        cs = ChatSegment(
+            user_id=single_user.id,
+            raw_input_id=ri.id,
+            person_id=p_raw.id,
+            speaker="other",
+            content="真实消息",
+            seq=1,
+        )
+        vc = VectorChunk(
+            user_id=single_user.id,
+            person_id=p_raw.id,
+            scope="memory",
+            content="真实记忆切片",
+            source_type="raw_input",
+            source_id=ri.id,
+        )
+        # 挂真实 PerceptionState + InferredPreference(同时引用 p_pref 与 prod_pref)
+        ps = PerceptionState(user_id=single_user.id, person_id=p_pref.id, state="active")
+        ip = InferredPreference(
+            user_id=single_user.id,
+            person_id=p_pref.id,
+            kind="product",
+            product_id=prod_pref.id,
+            label="受保护推荐",
+            reason="用户真实偏好",
+            confidence=0.9,
+        )
+        session.add_all([cs, vc, ps, ip])
+        await session.commit()
+
+        preview = await svc.preview_clear_sample(session)
+        assert preview.counts.persons == 1  # 仅未被引用的第 3 位示例人可删
+        assert preview.counts.products == 4  # 仅未被引用的 4 件示例产品可删
+
+        cleared = await svc.clear_sample_workspace(session)
+        assert cleared.deleted == preview.counts
+        assert cleared.total == preview.total
+
+        # 被引用对象与其真实关联行 100% 完好
+        assert await session.get(Person, p_raw.id) is not None
+        assert await session.get(Person, p_pref.id) is not None
+        assert await session.get(Product, prod_pref.id) is not None
+        assert await session.get(RawInput, ri.id) is not None
+        assert await session.get(InferredPreference, ip.id) is not None
+
+
+async def test_purge_expired_trash_skips_parents_with_live_children(single_user: Account) -> None:
+    """P0-3: purge_expired_trash 绝不级联删除仍有存活/未过期子记录的父行。"""
+    from app.models.preference import InferredPreference
+
+    ids = await _seed_real_records(single_user)
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+
+    async with rls_session(single_user.id) as session:
+        person = await session.get(Person, ids["person"])
+        event = await session.get(Event, ids["event"])
+        product = await session.get(Product, ids["product"])
+        assert person is not None and event is not None and product is not None
+
+        # 全部标记为已过期，但它们仍有存活子记录（Fact/Reminder/InferredPreference）
+        expired_at = now - timedelta(days=40)
+        person.deleted_at = expired_at
+        event.deleted_at = expired_at
+        product.deleted_at = expired_at
+        ip = InferredPreference(
+            user_id=single_user.id,
+            person_id=ids["person"],
+            kind="product",
+            product_id=ids["product"],
+            label="关联推荐",
+            reason="保护测试",
+            confidence=0.8,
+        )
+        session.add_all([person, event, product, ip])
+        await session.commit()
+
+        purged = await svc.purge_expired_trash(session, days=30, now=now)
+        assert purged["persons"] == 0
+        assert purged["events"] == 0
+        assert purged["products"] == 0
+        assert await session.get(Person, ids["person"]) is not None
+        assert await session.get(Event, ids["event"]) is not None
+        assert await session.get(Product, ids["product"]) is not None
+        assert await session.get(Fact, ids["fact"]) is not None
+
+
+async def test_monthly_summary_excludes_soft_deleted_parent_and_uses_action_timestamps(
+    single_user: Account,
+) -> None:
+    """P1-3: 软删除父联系人排除其子记录；persons_maintained 不用 Event.occurs_on。"""
+    ids = await _seed_real_records(single_user, month_date=date(2026, 10, 15))
+    async with rls_session(single_user.id) as session:
+        # 新增一个创建于 9 月但 occurs_on 在 12 月的日程，不应算进 12 月 persons_maintained
+        old_dt = datetime(2026, 9, 1, 10, 0, tzinfo=UTC)
+        future_person = Person(
+            user_id=single_user.id,
+            nickname="九月建档客户",
+            status="confirmed",
+            created_at=old_dt,
+        )
+        session.add(future_person)
+        await session.flush()
+        assert future_person.id is not None
+        future_ev = Event(
+            user_id=single_user.id,
+            person_id=future_person.id,
+            type="birthday",
+            title="预置生日",
+            occurs_on=date(2026, 12, 20),
+            status="confirmed",
+            confirmed_at=old_dt,
+            created_at=old_dt,
+        )
+        session.add(future_ev)
+        await session.commit()
+
+        dec_summary = await svc.get_monthly_summary(session, month="2026-12")
+        assert dec_summary.persons_maintained == 0
+
+        # 软删除 10 月联系人后，其名下未单独软删的 Fact/Todo/Ledger/Reminder 也不应计入 10 月月报
+        await svc.soft_delete_entity(session, "person", ids["person"])
+        oct_summary = await svc.get_monthly_summary(session, month="2026-10")
+        assert oct_summary.persons_maintained == 0
+        assert oct_summary.facts_recorded == 0
+        assert oct_summary.followups_completed == 0
+        assert oct_summary.reminders_acted_on == 0
+        assert oct_summary.ledger_entries == 0
+
+
+async def test_count_trash_returns_true_total_before_limit(single_user: Account) -> None:
+    """P2: count_trash 返回不受 limit 截断的真实总数。"""
+    ids = await _seed_real_records(single_user)
+    async with rls_session(single_user.id) as session:
+        for etype, eid in ids.items():
+            await svc.soft_delete_entity(session, etype, eid)
+        limited = await svc.list_trash(session, limit=2)
+        total = await svc.count_trash(session)
+        assert len(limited) == 2
+        assert total == 6

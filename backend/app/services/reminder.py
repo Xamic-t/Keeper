@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -424,10 +424,16 @@ async def scan_due_events(session: AsyncSession, today: date) -> list[ReminderDr
     horizon = today + timedelta(days=SCAN_DAYS)
     # D-16（P0 红线）：只有已确认的事件才生成提醒。pending 是 AI 抽出来还没人看过的，
     # 抽错一个生日就等于给用户发一条假提醒。
-    stmt = select(Event).where(
-        Event.occurs_on.between(today, horizon),
-        Event.is_done.is_(False),
-        Event.status == "confirmed",
+    stmt = (
+        select(Event)
+        .outerjoin(Person, Person.id == Event.person_id)
+        .where(
+            Event.occurs_on.between(today, horizon),
+            Event.is_done.is_(False),
+            Event.status == "confirmed",
+            Event.deleted_at.is_(None),
+            or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+        )
     )
     events = list((await session.execute(stmt)).scalars().all())
     person_ids = {event.person_id for event in events if event.person_id is not None}
@@ -640,7 +646,7 @@ async def regenerate(session: AsyncSession, reminder_id: int) -> Reminder:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条提醒", status_code=404)
 
     event = await session.get(Event, reminder.event_id)
-    if event is None:
+    if event is None or event.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "这条提醒对应的事件已删除", status_code=404)
 
     days_left = max((event.occurs_on - local_today()).days, 0)
@@ -656,5 +662,15 @@ async def regenerate(session: AsyncSession, reminder_id: int) -> Reminder:
 
 async def list_reminders(session: AsyncSession, limit: int = 20) -> list[Reminder]:
     """提醒历史，新的在前。"""
-    stmt = select(Reminder).order_by(Reminder.created_at.desc()).limit(limit)
+    stmt = (
+        select(Reminder)
+        .join(Event, Event.id == Reminder.event_id)
+        .outerjoin(Person, Person.id == Event.person_id)
+        .where(
+            Event.deleted_at.is_(None),
+            or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+        )
+        .order_by(Reminder.created_at.desc())
+        .limit(limit)
+    )
     return list((await session.execute(stmt)).scalars().all())

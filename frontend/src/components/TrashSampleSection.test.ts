@@ -50,6 +50,11 @@ describe('TrashSampleSection.vue', () => {
         counts: { persons: 3, facts: 4, events: 2, todos: 1, products: 5, ledger: 1 },
         total: 16,
       })
+      .mockResolvedValueOnce({
+        has_sample: false,
+        counts: { persons: 0, facts: 0, events: 0, todos: 0, products: 0, ledger: 0 },
+        total: 0,
+      })
 
     const loadSpy = vi.spyOn(v117Api, 'loadSampleWorkspace').mockResolvedValue({
       already_loaded: false,
@@ -97,7 +102,11 @@ describe('TrashSampleSection.vue', () => {
     expect(host.querySelector('[data-testid="monthly-facts"]')?.textContent?.trim()).toBe('9 条')
     expect(host.querySelector('[data-testid="monthly-followups"]')?.textContent?.trim()).toBe('6 次')
     expect(host.querySelector('[data-testid="monthly-reminders"]')?.textContent?.trim()).toBe('3 次')
-    expect(host.querySelector('[data-testid="monthly-ledger"]')?.textContent?.trim()).toBe('2 笔')
+    // P2: align tokens (tabular-nums, no font-mono, default month synced from backend)
+    expect(host.innerHTML).not.toContain('font-mono')
+    expect(host.querySelector('[data-testid="monthly-summary-month"]')?.textContent?.trim()).toBe(
+      '2026-12',
+    )
 
     // 2. 加载示例工作区 -> 打开清空前预览弹窗 -> 核对分表条数 -> 确认清空
     const loadBtn = host.querySelector('[data-testid="sample-load-btn"]') as HTMLButtonElement
@@ -132,6 +141,7 @@ describe('TrashSampleSection.vue', () => {
     confirmClearBtn.click()
     await flush()
     expect(clearSpy).toHaveBeenCalledTimes(1)
+    expect(previewSpy).toHaveBeenCalledTimes(3)
     expect(host.querySelector('[data-testid="sample-load-btn"]')).not.toBeNull()
 
     // 3. 回收站一键恢复（本地更新，不重载整表）
@@ -144,5 +154,76 @@ describe('TrashSampleSection.vue', () => {
     expect(restoreSpy).toHaveBeenCalledWith('person', 7)
     expect(host.querySelectorAll('[data-testid="trash-item-row"]').length).toBe(0)
     expect(host.querySelector('[data-testid="trash-empty-state"]')).not.toBeNull()
+  })
+
+  it('syncs remaining protected sample rows and trash from server after partial clear (P1-1)', async () => {
+    vi.spyOn(v117Api, 'getMonthlySummary').mockResolvedValue({
+      month: '2026-11',
+      persons_maintained: 0,
+      facts_recorded: 0,
+      followups_completed: 0,
+      reminders_acted_on: 0,
+      ledger_entries: 0,
+      note: '2026-11 暂无归档记录。',
+    })
+    vi.spyOn(v117Api, 'previewClearSample')
+      .mockResolvedValueOnce({
+        has_sample: true,
+        counts: { persons: 2, facts: 0, events: 0, todos: 0, products: 1, ledger: 0 },
+        total: 3,
+      })
+      .mockResolvedValueOnce({
+        has_sample: true,
+        counts: { persons: 2, facts: 0, events: 0, todos: 0, products: 1, ledger: 0 },
+        total: 3,
+      })
+      .mockResolvedValueOnce({
+        has_sample: true,
+        counts: { persons: 1, facts: 0, events: 0, todos: 0, products: 0, ledger: 0 },
+        total: 1,
+      })
+    vi.spyOn(v117Api, 'clearSampleWorkspace').mockResolvedValue({
+      deleted: { persons: 1, facts: 0, events: 0, todos: 0, products: 1, ledger: 0 },
+      total: 2,
+    })
+    const sampleTrash = {
+      entity_type: 'person' as const,
+      entity_id: 99,
+      title: '受保护示例人',
+      subtitle: 'personal',
+      is_sample: true,
+      deleted_at: '2026-12-24T10:00:00Z',
+      expires_at: '2027-01-23T10:00:00Z',
+      days_remaining: 29,
+    }
+    const listTrashSpy = vi.spyOn(v117Api, 'listTrash').mockResolvedValue({
+      items: [sampleTrash],
+      total: 1,
+      retention_days: 30,
+    })
+
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    activeApp = createApp(TrashSampleSection)
+    activeApp.mount(host)
+    await flush()
+
+    const previewBtn = host.querySelector(
+      '[data-testid="sample-preview-clear-btn"]',
+    ) as HTMLButtonElement
+    previewBtn.click()
+    await flush()
+    expect(document.body.innerHTML).not.toContain('text-seal')
+
+    const confirmClearBtn = document.body.querySelector(
+      '[data-testid="sample-confirm-clear-btn"]',
+    ) as HTMLButtonElement
+    confirmClearBtn.click()
+    await flush()
+
+    // Server still has 1 protected sample person -> badge and sample trash row stay visible
+    expect(listTrashSpy).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('[data-testid="sample-active-badge"]')?.textContent).toContain('1 条')
+    expect(host.querySelectorAll('[data-testid="trash-item-row"]').length).toBe(1)
   })
 })

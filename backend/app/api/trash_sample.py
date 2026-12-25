@@ -111,9 +111,10 @@ async def list_trash(
 ) -> dict[str, Any]:
     """列出当前用户回收站中的软删除记录。"""
     items = await trash_sample_service.list_trash(session, entity_type=entity_type, limit=limit)
+    total = await trash_sample_service.count_trash(session, entity_type=entity_type)
     out = TrashListOut(
         items=[_trash_item_out(i) for i in items],
-        total=len(items),
+        total=total,
         retention_days=trash_sample_service.TRASH_RETENTION_DAYS,
     )
     return ok(out)

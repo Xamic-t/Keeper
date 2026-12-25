@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_today
@@ -101,8 +101,10 @@ async def collect_tasks(session: AsyncSession, today: date) -> list[TaskItem]:
                 Reminder.status.in_(("sent", "pending")),
                 Reminder.remind_on >= today - timedelta(days=1),
                 Reminder.remind_on <= today + timedelta(days=TODO_WINDOW_DAYS),
-                # D-16：事件被驳回 / 还没确认时，提醒不该继续出现在今日清单里
+                # D-16：事件被驳回 / 还没确认 / 已软删除时，提醒不该继续出现在今日清单里
                 Event.status == "confirmed",
+                Event.deleted_at.is_(None),
+                or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
             )
             .order_by(Reminder.remind_on)
         )
@@ -130,6 +132,8 @@ async def collect_tasks(session: AsyncSession, today: date) -> list[TaskItem]:
             .outerjoin(Person, Person.id == Todo.person_id)
             .where(
                 Todo.status == "open",
+                Todo.deleted_at.is_(None),
+                or_(Todo.person_id.is_(None), Person.deleted_at.is_(None)),
                 (Todo.due_date.is_(None))
                 | (Todo.due_date <= today + timedelta(days=TODO_WINDOW_DAYS)),
             )
@@ -178,19 +182,34 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
             select(
                 select(func.count())
                 .select_from(Fact)
-                .where(Fact.status == "pending")
+                .join(Person, Person.id == Fact.person_id)
+                .where(
+                    Fact.status == "pending",
+                    Fact.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Event)
-                .where(Event.status == "pending")
+                .outerjoin(Person, Person.id == Event.person_id)
+                .where(
+                    Event.status == "pending",
+                    Event.deleted_at.is_(None),
+                    or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Ledger)
-                .where(Ledger.status == "pending")
+                .join(Person, Person.id == Ledger.person_id)
+                .where(
+                    Ledger.status == "pending",
+                    Ledger.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Person)
-                .where(Person.status == "pending")
+                .where(Person.status == "pending", Person.deleted_at.is_(None))
                 .scalar_subquery(),
             )
         )
@@ -205,7 +224,11 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
             await session.execute(
                 select(Fact, Person.nickname)
                 .join(Person, Person.id == Fact.person_id)
-                .where(Fact.status == "pending")
+                .where(
+                    Fact.status == "pending",
+                    Fact.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .order_by(Fact.created_at.desc())
                 .limit(1)
             )
@@ -218,7 +241,7 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
         pending_person = (
             await session.execute(
                 select(Person)
-                .where(Person.status == "pending")
+                .where(Person.status == "pending", Person.deleted_at.is_(None))
                 .order_by(Person.created_at.desc())
                 .limit(1)
             )
@@ -235,7 +258,11 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
             await session.execute(
                 select(Event, Person.nickname)
                 .outerjoin(Person, Person.id == Event.person_id)
-                .where(Event.status == "pending")
+                .where(
+                    Event.status == "pending",
+                    Event.deleted_at.is_(None),
+                    or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+                )
                 .order_by(Event.created_at.desc())
                 .limit(1)
             )
@@ -253,7 +280,11 @@ async def _pending_block(session: AsyncSession) -> tuple[int, dict[str, Any] | N
             await session.execute(
                 select(Ledger, Person.nickname)
                 .join(Person, Person.id == Ledger.person_id)
-                .where(Ledger.status == "pending")
+                .where(
+                    Ledger.status == "pending",
+                    Ledger.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .order_by(Ledger.created_at.desc())
                 .limit(1)
             )
@@ -276,7 +307,11 @@ async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
         await session.execute(
             select(Fact, Person.nickname)
             .join(Person, Person.id == Fact.person_id)
-            .where(Fact.status == "confirmed")
+            .where(
+                Fact.status == "confirmed",
+                Fact.deleted_at.is_(None),
+                Person.deleted_at.is_(None),
+            )
             .order_by(Fact.created_at.desc())
             .limit(RECENT_LIMIT)
         )
@@ -286,7 +321,11 @@ async def _recent_block(session: AsyncSession) -> list[dict[str, Any]]:
         await session.execute(
             select(Ledger, Person.nickname)
             .join(Person, Person.id == Ledger.person_id)
-            .where(Ledger.status == "confirmed")
+            .where(
+                Ledger.status == "confirmed",
+                Ledger.deleted_at.is_(None),
+                Person.deleted_at.is_(None),
+            )
             .order_by(Ledger.created_at.desc())
             .limit(RECENT_LIMIT)
         )
@@ -324,11 +363,16 @@ async def _onboarding_block(session: AsyncSession) -> OnboardingStatus:
             select(
                 select(func.count())
                 .select_from(Person)
-                .where(Person.status == "confirmed")
+                .where(Person.status == "confirmed", Person.deleted_at.is_(None))
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Fact)
-                .where(Fact.status == "confirmed")
+                .join(Person, Person.id == Fact.person_id)
+                .where(
+                    Fact.status == "confirmed",
+                    Fact.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(NotificationChannel)

@@ -471,7 +471,7 @@ async def export_person_dossier(
     normalized_fmt = _validate_format(fmt)
 
     person = await session.get(Person, person_id)
-    if person is None:
+    if person is None or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     rel = (
@@ -483,7 +483,11 @@ async def export_person_dossier(
         (
             await session.execute(
                 select(Fact)
-                .where(Fact.person_id == person_id, Fact.status == "confirmed")
+                .where(
+                    Fact.person_id == person_id,
+                    Fact.status == "confirmed",
+                    Fact.deleted_at.is_(None),
+                )
                 .order_by(Fact.weight.desc(), Fact.created_at.desc(), Fact.id.desc())
             )
         )
@@ -519,7 +523,11 @@ async def export_person_dossier(
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.deleted_at.is_(None),
+                )
                 .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
             )
         )
@@ -530,7 +538,11 @@ async def export_person_dossier(
         (
             await session.execute(
                 select(Event)
-                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .where(
+                    Event.person_id == person_id,
+                    Event.status == "confirmed",
+                    Event.deleted_at.is_(None),
+                )
                 .order_by(Event.occurs_on.desc(), Event.id.desc())
             )
         )
@@ -541,7 +553,7 @@ async def export_person_dossier(
         (
             await session.execute(
                 select(Todo)
-                .where(Todo.person_id == person_id)
+                .where(Todo.person_id == person_id, Todo.deleted_at.is_(None))
                 .order_by(Todo.created_at.desc(), Todo.id.desc())
             )
         )
@@ -952,7 +964,15 @@ async def export_user_backup(
     normalized_fmt = _validate_format(fmt)
     now = datetime.now(UTC)
 
-    persons = list((await session.execute(select(Person).order_by(Person.id))).scalars().all())
+    persons = list(
+        (
+            await session.execute(
+                select(Person).where(Person.deleted_at.is_(None)).order_by(Person.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     relationships = list(
         (await session.execute(select(Relationship).order_by(Relationship.person_id)))
         .scalars()
@@ -995,7 +1015,12 @@ async def export_user_backup(
         (
             await session.execute(
                 select(Fact)
-                .where(Fact.status.in_(("confirmed", "pending")))
+                .join(Person, Person.id == Fact.person_id)
+                .where(
+                    Fact.status.in_(("confirmed", "pending")),
+                    Fact.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .order_by(Fact.person_id, Fact.weight.desc(), Fact.id)
             )
         )
@@ -1006,7 +1031,12 @@ async def export_user_backup(
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.status.in_(("confirmed", "pending")))
+                .join(Person, Person.id == Ledger.person_id)
+                .where(
+                    Ledger.status.in_(("confirmed", "pending")),
+                    Ledger.deleted_at.is_(None),
+                    Person.deleted_at.is_(None),
+                )
                 .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
             )
         )
@@ -1017,14 +1047,33 @@ async def export_user_backup(
         (
             await session.execute(
                 select(Event)
-                .where(Event.status.in_(("confirmed", "pending")))
+                .outerjoin(Person, Person.id == Event.person_id)
+                .where(
+                    Event.status.in_(("confirmed", "pending")),
+                    Event.deleted_at.is_(None),
+                    or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+                )
                 .order_by(Event.occurs_on.desc(), Event.id.desc())
             )
         )
         .scalars()
         .all()
     )
-    todos = list((await session.execute(select(Todo).order_by(Todo.id))).scalars().all())
+    todos = list(
+        (
+            await session.execute(
+                select(Todo)
+                .outerjoin(Person, Person.id == Todo.person_id)
+                .where(
+                    Todo.deleted_at.is_(None),
+                    or_(Todo.person_id.is_(None), Person.deleted_at.is_(None)),
+                )
+                .order_by(Todo.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     todo_templates = list(
         (
             await session.execute(
@@ -1034,7 +1083,15 @@ async def export_user_backup(
         .scalars()
         .all()
     )
-    products = list((await session.execute(select(Product).order_by(Product.id))).scalars().all())
+    products = list(
+        (
+            await session.execute(
+                select(Product).where(Product.deleted_at.is_(None)).order_by(Product.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     profile_fields = list(
         (await session.execute(select(ProfileField).order_by(ProfileField.id))).scalars().all()
     )

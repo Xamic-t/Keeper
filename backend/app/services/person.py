@@ -197,7 +197,11 @@ async def events_of(session: AsyncSession, person_id: int, *, limit: int = 200) 
         (
             await session.execute(
                 select(Event)
-                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .where(
+                    Event.person_id == person_id,
+                    Event.status == "confirmed",
+                    Event.deleted_at.is_(None),
+                )
                 .order_by(Event.occurs_on.desc(), Event.id.desc())
                 .limit(limit)
             )
@@ -249,7 +253,7 @@ async def count_circles(session: AsyncSession) -> tuple[int, int]:
         await session.execute(
             select(Relationship.circle, func.count())
             .join(Person, Person.id == Relationship.person_id)
-            .where(Person.status == "confirmed")
+            .where(Person.status == "confirmed", Person.deleted_at.is_(None))
             .group_by(Relationship.circle)
         )
     ).all()
@@ -274,8 +278,8 @@ async def list_persons(
         .join(Relationship, Relationship.person_id == Person.id)
     )
     # D-11：待确认的新人不出现在人列表里 —— 它们只在确认队列里等用户点头
-    rows_stmt = rows_stmt.where(Person.status == "confirmed")
-    count_stmt = count_stmt.where(Person.status == "confirmed")
+    rows_stmt = rows_stmt.where(Person.status == "confirmed", Person.deleted_at.is_(None))
+    count_stmt = count_stmt.where(Person.status == "confirmed", Person.deleted_at.is_(None))
 
     text_keyword = (keyword or "").strip()
     if text_keyword:
@@ -331,6 +335,7 @@ async def resolve_by_name(session: AsyncSession, name: str) -> int | None:
         select(Person.id)
         .where(
             Person.status == "confirmed",
+            Person.deleted_at.is_(None),
             or_(
                 func.lower(Person.nickname) == keyword.lower(),
                 Person.aliases.contains([keyword]),
@@ -353,7 +358,7 @@ async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDeta
     ).first()
     # D-11：不存在、越权、**还没确认**三种情况统一 404——
     # 待确认的人只在确认队列里出现，档案页 / 助理都不该看到它。
-    if row is None or row[0].status != "confirmed":
+    if row is None or row[0].status != "confirmed" or row[0].deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     person, relationship = row
@@ -390,19 +395,31 @@ async def get_person_detail(session: AsyncSession, person_id: int) -> PersonDeta
             select(
                 select(func.count())
                 .select_from(Fact)
-                .where(Fact.person_id == person_id, Fact.status == "confirmed")
+                .where(
+                    Fact.person_id == person_id,
+                    Fact.status == "confirmed",
+                    Fact.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Ledger)
-                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Event)
-                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .where(
+                    Event.person_id == person_id,
+                    Event.status == "confirmed",
+                    Event.deleted_at.is_(None),
+                )
                 .scalar_subquery(),
                 select(func.count())
                 .select_from(Todo)
-                .where(Todo.person_id == person_id)
+                .where(Todo.person_id == person_id, Todo.deleted_at.is_(None))
                 .scalar_subquery(),
             )
         )
@@ -477,7 +494,7 @@ async def update_person(
 ) -> PersonSummary:
     """改身份信息。只改 changes 里出现过的字段（PATCH 语义）。"""
     person = await session.get(Person, person_id)
-    if person is None:
+    if person is None or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     values = {
@@ -526,7 +543,8 @@ async def update_relationship(
 ) -> Relationship:
     """改关系状态。手改了 stage 就打上 manual 标记，自动算法以后不再覆盖。"""
     # 先确认这个人存在（RLS 会过滤别人的人），否则会把"查不到人"误报成 500
-    if await session.get(Person, person_id) is None:
+    person_chk = await session.get(Person, person_id)
+    if person_chk is None or person_chk.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     relationship = await _relationship_of(session, person_id)
@@ -558,7 +576,7 @@ async def update_circle(session: AsyncSession, person_id: int, circle: str) -> R
     if circle not in CIRCLES:
         raise AppError(ErrorCode.VALIDATION_ERROR, "圈层只能是 core 或 pool", status_code=400)
     person = await session.get(Person, person_id)
-    if person is None or person.status != "confirmed":
+    if person is None or person.status != "confirmed" or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     relationship = await _relationship_of(session, person_id)
@@ -602,7 +620,7 @@ async def delete_person(session: AsyncSession, person_id: int) -> None:
     文件在事务外删——文件系统不支持回滚。
     """
     person = await session.get(Person, person_id)
-    if person is None:
+    if person is None or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     file_stmt = select(RawInput.file_path).where(
@@ -637,7 +655,8 @@ async def build_timeline(
                 入库时间对他没意义
       day    —— 往来 / 事件：表里只有日期，没有时分，不编造
     """
-    if await session.get(Person, person_id) is None:
+    timeline_person = await session.get(Person, person_id)
+    if timeline_person is None or timeline_person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     items: list[dict[str, Any]] = []
@@ -646,7 +665,11 @@ async def build_timeline(
         (
             await session.execute(
                 select(Fact)
-                .where(Fact.person_id == person_id, Fact.status == "confirmed")
+                .where(
+                    Fact.person_id == person_id,
+                    Fact.status == "confirmed",
+                    Fact.deleted_at.is_(None),
+                )
                 .order_by(Fact.created_at.desc())
             )
         )
@@ -689,7 +712,11 @@ async def build_timeline(
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.deleted_at.is_(None),
+                )
                 .order_by(Ledger.occurred_at.desc())
             )
         )
@@ -713,7 +740,11 @@ async def build_timeline(
         (
             await session.execute(
                 select(Event)
-                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .where(
+                    Event.person_id == person_id,
+                    Event.status == "confirmed",
+                    Event.deleted_at.is_(None),
+                )
                 .order_by(Event.occurs_on.desc())
             )
         )
@@ -750,7 +781,11 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
         (
             await session.execute(
                 select(Fact)
-                .where(Fact.person_id == person_id, Fact.status == "confirmed")
+                .where(
+                    Fact.person_id == person_id,
+                    Fact.status == "confirmed",
+                    Fact.deleted_at.is_(None),
+                )
                 .order_by(Fact.weight.desc())
             )
         )
@@ -762,7 +797,11 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
         (
             await session.execute(
                 select(Ledger)
-                .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.deleted_at.is_(None),
+                )
                 .order_by(Ledger.occurred_at.desc())
             )
         )
@@ -773,7 +812,11 @@ async def export_person(session: AsyncSession, person_id: int) -> dict[str, Any]
         (
             await session.execute(
                 select(Event)
-                .where(Event.person_id == person_id, Event.status == "confirmed")
+                .where(
+                    Event.person_id == person_id,
+                    Event.status == "confirmed",
+                    Event.deleted_at.is_(None),
+                )
                 .order_by(Event.occurs_on)
             )
         )

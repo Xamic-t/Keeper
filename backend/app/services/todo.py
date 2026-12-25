@@ -125,7 +125,7 @@ async def list_todos(
     person_id: int | None = None,
 ) -> list[Todo]:
     """查待办。空结果返回空列表（200），不是 404。"""
-    stmt = select(Todo)
+    stmt = select(Todo).where(Todo.deleted_at.is_(None))
     if status and status != "all":
         stmt = stmt.where(Todo.status == status)
     if due_before is not None:
@@ -173,8 +173,10 @@ async def create_todo(
     """新增一条待办。顺带校验重复规则/时间并把提醒计划铺好。"""
     if source not in {"template", "ai", "reminder", "manual"}:
         raise AppError(ErrorCode.VALIDATION_ERROR, "待办来源不合法", status_code=400)
-    if person_id is not None and await session.get(Person, person_id) is None:
-        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+    if person_id is not None:
+        target_person = await session.get(Person, person_id)
+        if target_person is None or target_person.deleted_at is not None:
+            raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     normalized_rrule = recurrence.validate_rrule(rrule) if rrule is not None else None
     normalized_due_time = validate_due_time(due_time)
@@ -276,6 +278,7 @@ async def _propagate_series_changes(
                 select(Todo).where(
                     (Todo.id == series_root_id) | (Todo.parent_todo_id == series_root_id),
                     Todo.id != todo.id,
+                    Todo.deleted_at.is_(None),
                 )
             )
         )
@@ -324,7 +327,8 @@ async def _spawn_next_recurring(session: AsyncSession, todo: Todo) -> Todo | Non
         (
             await session.execute(
                 select(Todo).where(
-                    (Todo.id == series_root_id) | (Todo.parent_todo_id == series_root_id)
+                    (Todo.id == series_root_id) | (Todo.parent_todo_id == series_root_id),
+                    Todo.deleted_at.is_(None),
                 )
             )
         )
@@ -402,7 +406,11 @@ async def update_todo_with_next(
     # 先按不可变的 series_root_id 串行化事务级 advisory lock，再 FOR UPDATE 读最新行，
     # 彻底防止双击并发完成派生重复 next_todo，同时避免锁顺序反转死锁。
     row_meta = (
-        await session.execute(select(Todo.id, Todo.parent_todo_id).where(Todo.id == todo_id))
+        await session.execute(
+            select(Todo.id, Todo.parent_todo_id).where(
+                Todo.id == todo_id, Todo.deleted_at.is_(None)
+            )
+        )
     ).first()
     if row_meta is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
@@ -413,7 +421,9 @@ async def update_todo_with_next(
     )
 
     todo = (
-        await session.execute(select(Todo).where(Todo.id == todo_id).with_for_update())
+        await session.execute(
+            select(Todo).where(Todo.id == todo_id, Todo.deleted_at.is_(None)).with_for_update()
+        )
     ).scalar_one_or_none()
     if todo is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
@@ -449,8 +459,10 @@ async def update_todo_with_next(
             todo.status = value
             todo.done_at = datetime.now(UTC) if value == "done" else None
             continue
-        if key == "person_id" and value is not None and await session.get(Person, value) is None:
-            raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+        if key == "person_id" and value is not None:
+            next_person = await session.get(Person, value)
+            if next_person is None or next_person.deleted_at is not None:
+                raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
         if key == "rrule":
             value = recurrence.validate_rrule(value) if value is not None else None
         if key == "due_time":
@@ -530,7 +542,7 @@ async def update_todo(
 async def delete_todo(session: AsyncSession, todo_id: int) -> None:
     """删待办。计划表是 ON DELETE CASCADE，跟着一起走。"""
     todo = await session.get(Todo, todo_id)
-    if todo is None:
+    if todo is None or todo.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
     await session.delete(todo)
     await session.commit()
@@ -597,7 +609,7 @@ async def _skip_pending(session: AsyncSession, todo_id: int) -> None:
 async def list_reminders(session: AsyncSession, todo_id: int) -> list[TodoReminder]:
     """一条待办的提醒计划（按日期升序）。找不到待办返回 404。"""
     todo = await session.get(Todo, todo_id)
-    if todo is None:
+    if todo is None or todo.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
     return list(
         (
@@ -628,6 +640,7 @@ async def send_due_reminders(session: AsyncSession, today: date | None = None) -
                 TodoReminder.status == "pending",
                 TodoReminder.remind_on <= reference,
                 Todo.status == "open",
+                Todo.deleted_at.is_(None),
             )
             .order_by(TodoReminder.remind_on)
         )
@@ -684,6 +697,7 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
                 select(Todo).where(
                     Todo.source == "template",
                     Todo.status == "open",
+                    Todo.deleted_at.is_(None),
                     Todo.due_date.is_not(None),
                     Todo.due_date < today,
                 )
@@ -706,6 +720,7 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
                 select(Todo).where(
                     Todo.source == "template",
                     Todo.due_date == today,
+                    Todo.deleted_at.is_(None),
                 )
             )
         )

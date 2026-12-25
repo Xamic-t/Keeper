@@ -18,17 +18,21 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select, union
+from sqlalchemy import and_, delete, exists, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.models.event import Event, Reminder
 from app.models.fact import Fact
+from app.models.input import ChatSegment, RawInput
 from app.models.ledger import Ledger
+from app.models.perception import PerceptionState
 from app.models.person import Person
+from app.models.preference import InferredPreference
 from app.models.product import Product
 from app.models.relationship import Relationship
 from app.models.todo import Todo
+from app.models.vector import VectorChunk
 
 logger = logging.getLogger(__name__)
 
@@ -309,13 +313,92 @@ async def restore_trash_item(
     )
 
 
+async def count_trash(
+    session: AsyncSession,
+    *,
+    entity_type: str | None = None,
+) -> int:
+    """精确统计当前用户回收站中的软删除记录总数（不受 limit 截断）。"""
+    if entity_type is not None:
+        targets = [(entity_type, _resolve_model(entity_type))]
+    else:
+        targets = list(ENTITY_MODELS.items())
+
+    total = 0
+    for _etype, model in targets:
+        stmt = select(func.count()).select_from(model).where(model.deleted_at.is_not(None))
+        total += int((await session.execute(stmt)).scalar_one())
+    return total
+
+
+def _sample_person_deletable_clauses() -> list[Any]:
+    """可安全删除的示例联系人谓词（preview 与 clear 共享单一真相源）。
+
+    防护所有 ON DELETE CASCADE 及关联表：
+    - 软删/示例标记表（facts / events / ledger / todos）：存在 is_sample=False 的真实行则保护
+    - 无 is_sample 的 ON DELETE CASCADE 表（raw_inputs / chat_segments / perception_states /
+      inferred_preferences / reminders / vector_chunks）：存在任何引用行则保护
+    """
+    return [
+        Person.is_sample.is_(True),
+        ~exists(select(1).where(Fact.person_id == Person.id, Fact.is_sample.is_(False))),
+        ~exists(select(1).where(Event.person_id == Person.id, Event.is_sample.is_(False))),
+        ~exists(select(1).where(Ledger.person_id == Person.id, Ledger.is_sample.is_(False))),
+        ~exists(select(1).where(Todo.person_id == Person.id, Todo.is_sample.is_(False))),
+        ~exists(select(1).where(RawInput.person_id == Person.id)),
+        ~exists(select(1).where(ChatSegment.person_id == Person.id)),
+        ~exists(select(1).where(PerceptionState.person_id == Person.id)),
+        ~exists(select(1).where(InferredPreference.person_id == Person.id)),
+        ~exists(select(1).where(Reminder.person_id == Person.id)),
+        ~exists(select(1).where(VectorChunk.person_id == Person.id)),
+    ]
+
+
+def _sample_product_deletable_clauses() -> list[Any]:
+    """可安全删除的示例产品谓词（preview 与 clear 共享单一真相源）。
+
+    防护 inferred_preferences.product_id ON DELETE CASCADE。
+    """
+    return [
+        Product.is_sample.is_(True),
+        ~exists(select(1).where(InferredPreference.product_id == Product.id)),
+    ]
+
+
+def _purge_guard_clauses(table_name: str, cutoff: datetime) -> list[Any]:
+    """物理清理过期回收站行时的级联防护：跳过仍存在存活/未过期子记录的父行。"""
+    if table_name == "events":
+        return [~exists(select(1).where(Reminder.event_id == Event.id))]
+    if table_name == "products":
+        return [~exists(select(1).where(InferredPreference.product_id == Product.id))]
+    if table_name == "persons":
+        return [
+            ~exists(select(1).where(Fact.person_id == Person.id)),
+            ~exists(select(1).where(Event.person_id == Person.id)),
+            ~exists(select(1).where(Ledger.person_id == Person.id)),
+            ~exists(select(1).where(Todo.person_id == Person.id)),
+            ~exists(select(1).where(RawInput.person_id == Person.id)),
+            ~exists(select(1).where(ChatSegment.person_id == Person.id)),
+            ~exists(select(1).where(PerceptionState.person_id == Person.id)),
+            ~exists(select(1).where(InferredPreference.person_id == Person.id)),
+            ~exists(select(1).where(Reminder.person_id == Person.id)),
+            ~exists(select(1).where(VectorChunk.person_id == Person.id)),
+        ]
+    _ = cutoff
+    return []
+
+
 async def purge_expired_trash(
     session: AsyncSession,
     *,
     days: int = TRASH_RETENTION_DAYS,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """物理清理超过保留期（默认 30 天）的软删除记录，供定时任务调用。"""
+    """物理清理超过保留期（默认 30 天）的软删除记录，供定时任务调用。
+
+    在删除父表（events / products / persons）前校验是否仍存在存活/未过期子记录，
+    绝不通过 ON DELETE CASCADE 误删仍在生效或仍在保留期内的业务数据。
+    """
     if days < 1:
         raise AppError(ErrorCode.VALIDATION_ERROR, "保留天数必须大于等于 1", status_code=400)
 
@@ -324,11 +407,12 @@ async def purge_expired_trash(
     total = 0
 
     for table_name, model in CHILD_FIRST_ORDER:
-        stmt = delete(model).where(
+        clauses = [
             model.deleted_at.is_not(None),
             model.deleted_at <= cutoff,
-        )
-        result = await session.execute(stmt)
+            *_purge_guard_clauses(table_name, cutoff),
+        ]
+        result = await session.execute(delete(model).where(*clauses))
         removed = int(result.rowcount or 0)
         counts[table_name] = removed
         total += removed
@@ -340,10 +424,32 @@ async def purge_expired_trash(
 
 
 async def _count_sample_rows(session: AsyncSession) -> SampleCounts:
-    """精确统计 6 张核心业务表中 is_sample=true 的行数（含软删除示例行）。"""
+    """精确统计 6 张核心业务表中 is_sample=true 的总行数（含受保护行与软删除示例行）。"""
     raw: dict[str, int] = {}
     for table_name, model in TABLE_ORDER:
         stmt = select(func.count()).select_from(model).where(model.is_sample.is_(True))
+        raw[table_name] = int((await session.execute(stmt)).scalar_one())
+    return SampleCounts(
+        persons=raw["persons"],
+        facts=raw["facts"],
+        events=raw["events"],
+        todos=raw["todos"],
+        products=raw["products"],
+        ledger=raw["ledger"],
+    )
+
+
+async def _count_deletable_sample_rows(session: AsyncSession) -> SampleCounts:
+    """统计真正可被 clear_sample_workspace 删除的示例行数（与清空谓词 100% 同源）。"""
+    raw: dict[str, int] = {}
+    for table_name, model in TABLE_ORDER:
+        if table_name == "persons":
+            clauses = _sample_person_deletable_clauses()
+        elif table_name == "products":
+            clauses = _sample_product_deletable_clauses()
+        else:
+            clauses = [model.is_sample.is_(True)]
+        stmt = select(func.count()).select_from(model).where(*clauses)
         raw[table_name] = int((await session.execute(stmt)).scalar_one())
     return SampleCounts(
         persons=raw["persons"],
@@ -624,8 +730,8 @@ async def load_sample_workspace(session: AsyncSession, user_id: int) -> SampleLo
 
 
 async def preview_clear_sample(session: AsyncSession) -> SamplePreviewResult:
-    """清空前预览：仅统计 is_sample=true 的行数，绝不包含真实数据。"""
-    counts = await _count_sample_rows(session)
+    """清空前预览：与 clear_sample_workspace 共享可删除谓词，绝不包含真实或受保护数据。"""
+    counts = await _count_deletable_sample_rows(session)
     return SamplePreviewResult(
         has_sample=counts.total > 0,
         counts=counts,
@@ -634,7 +740,7 @@ async def preview_clear_sample(session: AsyncSession) -> SamplePreviewResult:
 
 
 async def clear_sample_workspace(session: AsyncSession) -> SampleClearResult:
-    """严格清空示例工作区：100% 仅删除 is_sample=true 的行，绝不触碰真实业务数据。"""
+    """严格清空示例工作区：100% 仅删除可安全清除的 is_sample=true 行，绝不触碰真实数据。"""
     removed: dict[str, int] = {}
 
     # 子表先删（仅 is_sample=true）
@@ -643,25 +749,16 @@ async def clear_sample_workspace(session: AsyncSession) -> SampleClearResult:
         ("events", Event),
         ("todos", Todo),
         ("ledger", Ledger),
-        ("products", Product),
     ):
         res = await session.execute(delete(model).where(model.is_sample.is_(True)))
         removed[table_name] = int(res.rowcount or 0)
 
-    # 删示例联系人时额外防护：若用户误将真实（is_sample=false）事实/日程/往来挂在示例人下，
-    # 绝不通过 ON DELETE CASCADE 误删真实记录。
-    real_person_refs = union(
-        select(Fact.person_id).where(Fact.is_sample.is_(False)),
-        select(Event.person_id).where(Event.is_sample.is_(False), Event.person_id.is_not(None)),
-        select(Ledger.person_id).where(Ledger.is_sample.is_(False)),
-    ).subquery()
+    # 删示例产品（防护 inferred_preferences.product_id ON DELETE CASCADE）
+    product_res = await session.execute(delete(Product).where(*_sample_product_deletable_clauses()))
+    removed["products"] = int(product_res.rowcount or 0)
 
-    person_res = await session.execute(
-        delete(Person).where(
-            Person.is_sample.is_(True),
-            Person.id.not_in(select(real_person_refs.c.person_id)),
-        )
-    )
+    # 删示例联系人（防护全部 ON DELETE CASCADE 与关联表，避免误删挂在示例人下的真实数据）
+    person_res = await session.execute(delete(Person).where(*_sample_person_deletable_clauses()))
     removed["persons"] = int(person_res.rowcount or 0)
 
     await session.commit()
@@ -712,13 +809,16 @@ async def get_monthly_summary(
     """计算克制的月度维护简报（自动排除示例数据与回收站软删除记录）。"""
     month_str, start_date, end_date, start_dt, end_dt = _parse_month_window(month)
 
-    # 1. 本月沉淀的已确认事实
+    # 1. 本月沉淀的已确认事实（排除软删除父联系人）
     facts_recorded = int(
         (
             await session.execute(
                 select(func.count())
                 .select_from(Fact)
+                .join(Person, Fact.person_id == Person.id)
                 .where(
+                    Person.deleted_at.is_(None),
+                    Person.is_sample.is_(False),
                     Fact.deleted_at.is_(None),
                     Fact.is_sample.is_(False),
                     Fact.status == "confirmed",
@@ -729,13 +829,18 @@ async def get_monthly_summary(
         ).scalar_one()
     )
 
-    # 2. 本月完成的跟进待办
+    # 2. 本月完成的跟进待办（关联联系人时排除软删除/示例父联系人）
     followups_completed = int(
         (
             await session.execute(
                 select(func.count())
                 .select_from(Todo)
+                .outerjoin(Person, Todo.person_id == Person.id)
                 .where(
+                    or_(
+                        Todo.person_id.is_(None),
+                        and_(Person.deleted_at.is_(None), Person.is_sample.is_(False)),
+                    ),
                     Todo.deleted_at.is_(None),
                     Todo.is_sample.is_(False),
                     Todo.status == "done",
@@ -747,31 +852,40 @@ async def get_monthly_summary(
         ).scalar_one()
     )
 
-    # 3. 本月已响应提醒（关联非删除、非示例事件且状态为 clicked）
+    # 3. 本月已响应提醒（排除软删除/示例事件及父联系人；按 sent_at/created_at 统计而非 remind_on）
+    reminder_ts = func.coalesce(Reminder.sent_at, Reminder.created_at)
     reminders_acted_on = int(
         (
             await session.execute(
                 select(func.count())
                 .select_from(Reminder)
                 .join(Event, Reminder.event_id == Event.id)
+                .outerjoin(Person, Event.person_id == Person.id)
                 .where(
                     Event.deleted_at.is_(None),
                     Event.is_sample.is_(False),
+                    or_(
+                        Event.person_id.is_(None),
+                        and_(Person.deleted_at.is_(None), Person.is_sample.is_(False)),
+                    ),
                     Reminder.status == "clicked",
-                    Reminder.remind_on >= start_date,
-                    Reminder.remind_on < end_date,
+                    reminder_ts >= start_dt,
+                    reminder_ts < end_dt,
                 )
             )
         ).scalar_one()
     )
 
-    # 4. 本月确认往来笔数
+    # 4. 本月确认往来笔数（排除软删除父联系人）
     ledger_entries = int(
         (
             await session.execute(
                 select(func.count())
                 .select_from(Ledger)
+                .join(Person, Ledger.person_id == Person.id)
                 .where(
+                    Person.deleted_at.is_(None),
+                    Person.is_sample.is_(False),
                     Ledger.deleted_at.is_(None),
                     Ledger.is_sample.is_(False),
                     Ledger.status == "confirmed",
@@ -782,7 +896,8 @@ async def get_monthly_summary(
         ).scalar_one()
     )
 
-    # 5. 本月维护过的活跃联系人（去重：新建/记事实/完待办/记往来/有日程）
+    # 5. 本月维护过的活跃联系人（去重：新建/记事实/完待办/记往来/确认日程/响应提醒）
+    event_ts = func.coalesce(Event.confirmed_at, Event.created_at)
     touched_ids_subq = union(
         select(Person.id.label("pid")).where(
             Person.deleted_at.is_(None),
@@ -819,8 +934,19 @@ async def get_monthly_summary(
             Event.is_sample.is_(False),
             Event.status == "confirmed",
             Event.person_id.is_not(None),
-            Event.occurs_on >= start_date,
-            Event.occurs_on < end_date,
+            event_ts >= start_dt,
+            event_ts < end_dt,
+        ),
+        select(func.coalesce(Reminder.person_id, Event.person_id).label("pid"))
+        .select_from(Reminder)
+        .join(Event, Reminder.event_id == Event.id)
+        .where(
+            Event.deleted_at.is_(None),
+            Event.is_sample.is_(False),
+            Reminder.status == "clicked",
+            func.coalesce(Reminder.person_id, Event.person_id).is_not(None),
+            reminder_ts >= start_dt,
+            reminder_ts < end_dt,
         ),
     ).subquery()
 

@@ -30,7 +30,7 @@ async def create_manual_fact(
 ) -> Fact:
     """手填一条事实（D-30）。人填的=人已确认，直接 confirmed。"""
     person = await session.get(Person, person_id)
-    if person is None:
+    if person is None or person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     fact = Fact(
@@ -80,7 +80,7 @@ async def update_fact(
 ) -> Fact:
     """改事实内容/类别/权重/分层/感知子角色/结束日，并向 extraction_logs.user_edits 记纠偏。"""
     fact = await session.get(Fact, fact_id)
-    if fact is None:
+    if fact is None or fact.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
     if fact.status == "revoked":
         raise AppError(ErrorCode.INVALID_STATE, "已撤销的事实不能编辑", status_code=400)
@@ -175,7 +175,7 @@ async def delete_fact(session: AsyncSession, fact_id: int) -> None:
     不同步删的话，已删的事实仍然会被 RAG 检索出来当依据（2026-12-07，R1-45）。
     """
     fact = await session.get(Fact, fact_id)
-    if fact is None:
+    if fact is None or fact.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条事实", status_code=404)
     was_confirmed = fact.status == "confirmed"
     owner_user_id = fact.user_id

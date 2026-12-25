@@ -32,7 +32,15 @@ def safe_name(text: str, fallback: str = "person") -> str:
 
 async def build_archive(session: AsyncSession) -> tempfile.SpooledTemporaryFile[bytes]:
     """打包全部人的档案。超过 1MB 自动落临时磁盘，不把整个 ZIP 堆在内存里。"""
-    persons = list((await session.execute(select(Person).order_by(Person.id))).scalars().all())
+    persons = list(
+        (
+            await session.execute(
+                select(Person).where(Person.deleted_at.is_(None)).order_by(Person.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     buffer: tempfile.SpooledTemporaryFile[bytes] = tempfile.SpooledTemporaryFile(
         max_size=1024 * 1024, mode="w+b"
     )
@@ -59,7 +67,15 @@ async def build_archive(session: AsyncSession) -> tempfile.SpooledTemporaryFile[
                 )
 
             # B-09：把待办、自定义字段、产品库与全局事件一并打进 ZIP，确保数据完整可迁移
-            todos = list((await session.execute(select(Todo).order_by(Todo.id))).scalars().all())
+            todos = list(
+                (
+                    await session.execute(
+                        select(Todo).where(Todo.deleted_at.is_(None)).order_by(Todo.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
             archive.writestr(
                 "todos.json",
                 json.dumps(
@@ -107,7 +123,7 @@ async def build_archive(session: AsyncSession) -> tempfile.SpooledTemporaryFile[
                 (
                     await session.execute(
                         select(Product)
-                        .where(Product.status != "pending")
+                        .where(Product.status != "pending", Product.deleted_at.is_(None))
                         .order_by(Product.id)
                     )
                 )
@@ -140,7 +156,11 @@ async def build_archive(session: AsyncSession) -> tempfile.SpooledTemporaryFile[
                 (
                     await session.execute(
                         select(Event)
-                        .where(Event.person_id.is_(None), Event.status == "confirmed")
+                        .where(
+                            Event.person_id.is_(None),
+                            Event.status == "confirmed",
+                            Event.deleted_at.is_(None),
+                        )
                         .order_by(Event.occurs_on)
                     )
                 )

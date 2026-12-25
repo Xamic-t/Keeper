@@ -55,15 +55,23 @@ const samplePreview = ref<SamplePreviewOut | null>(null)
 const sampleBusy = ref(false)
 const clearModalOpen = ref(false)
 
-const currentMonthStr = (() => {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-})()
-const selectedMonth = ref(currentMonthStr)
+function formatShanghaiMonth(date: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(date)
+  const y = parts.find((p) => p.type === 'year')?.value ?? String(date.getFullYear())
+  const m = parts.find((p) => p.type === 'month')?.value ?? String(date.getMonth() + 1).padStart(2, '0')
+  return `${y}-${m}`
+}
+
+const currentMonthStr = ref(formatShanghaiMonth(new Date()))
+const selectedMonth = ref(currentMonthStr.value)
 const monthlySummary = ref<MonthlySummaryOut | null>(null)
 const loadingSummary = ref(false)
 
-const canGoNextMonth = computed(() => selectedMonth.value < currentMonthStr)
+const canGoNextMonth = computed(() => selectedMonth.value < currentMonthStr.value)
 
 function shiftMonth(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number)
@@ -95,11 +103,16 @@ async function loadSampleStatus() {
   }
 }
 
-async function loadMonthlySummary(month = selectedMonth.value) {
+async function loadMonthlySummary(month?: string) {
   if (props.demoMode) return
   loadingSummary.value = true
   try {
-    monthlySummary.value = await v117Api.getMonthlySummary(month)
+    const res = await v117Api.getMonthlySummary(month)
+    monthlySummary.value = res
+    if (!month && res.month) {
+      currentMonthStr.value = res.month
+      selectedMonth.value = res.month
+    }
   } catch {
     // 非阻断
   } finally {
@@ -109,7 +122,7 @@ async function loadMonthlySummary(month = selectedMonth.value) {
 
 async function changeMonth(delta: number) {
   const next = shiftMonth(selectedMonth.value, delta)
-  if (next > currentMonthStr) return
+  if (next > currentMonthStr.value) return
   selectedMonth.value = next
   await loadMonthlySummary(next)
 }
@@ -176,13 +189,31 @@ async function confirmClearSample() {
   try {
     const res = await v117Api.clearSampleWorkspace()
     clearModalOpen.value = false
-    samplePreview.value = {
-      has_sample: false,
-      counts: { persons: 0, facts: 0, events: 0, todos: 0, products: 0, ledger: 0 },
-      total: 0,
+    if (samplePreview.value) {
+      const prev = samplePreview.value.counts
+      const nextCounts = {
+        persons: Math.max(0, prev.persons - res.deleted.persons),
+        facts: Math.max(0, prev.facts - res.deleted.facts),
+        events: Math.max(0, prev.events - res.deleted.events),
+        todos: Math.max(0, prev.todos - res.deleted.todos),
+        products: Math.max(0, prev.products - res.deleted.products),
+        ledger: Math.max(0, prev.ledger - res.deleted.ledger),
+      }
+      const nextTotal =
+        nextCounts.persons +
+        nextCounts.facts +
+        nextCounts.events +
+        nextCounts.todos +
+        nextCounts.products +
+        nextCounts.ledger
+      samplePreview.value = {
+        has_sample: nextTotal > 0,
+        counts: nextCounts,
+        total: nextTotal,
+      }
     }
-    // 若回收站里也有示例条目，本地同步移除
-    trashItems.value = trashItems.value.filter((item) => !item.is_sample)
+    // 以服务端真实状态为准回刷示例计数与回收站（避免误隐藏受保护的关联示例记录）
+    await Promise.all([loadSampleStatus(), loadTrash()])
     toast.success(`已清空 ${res.total} 条示例数据，真实档案 100% 保留`)
     emit('sampleChanged')
   } catch (err) {
@@ -215,7 +246,7 @@ onMounted(() => {
             >
               上月
             </KButton>
-            <span class="num px-1 font-mono text-[12.5px] text-ink-2" data-testid="monthly-summary-month">
+            <span class="num px-1 tabular-nums text-[12.5px] text-ink-2" data-testid="monthly-summary-month">
               {{ selectedMonth }}
             </span>
             <KButton
@@ -238,31 +269,31 @@ onMounted(() => {
         <dl class="mt-3 divide-y divide-line border-t border-b border-line text-[13.5px]">
           <div class="flex items-center justify-between py-2.5">
             <dt class="text-ink-2">维护关系档案</dt>
-            <dd class="num font-mono text-ink" data-testid="monthly-persons">
+            <dd class="num tabular-nums text-ink" data-testid="monthly-persons">
               {{ monthlySummary.persons_maintained }} 位
             </dd>
           </div>
           <div class="flex items-center justify-between py-2.5">
             <dt class="text-ink-2">沉淀档案事实</dt>
-            <dd class="num font-mono text-ink" data-testid="monthly-facts">
+            <dd class="num tabular-nums text-ink" data-testid="monthly-facts">
               {{ monthlySummary.facts_recorded }} 条
             </dd>
           </div>
           <div class="flex items-center justify-between py-2.5">
             <dt class="text-ink-2">完成跟进待办</dt>
-            <dd class="num font-mono text-ink" data-testid="monthly-followups">
+            <dd class="num tabular-nums text-ink" data-testid="monthly-followups">
               {{ monthlySummary.followups_completed }} 次
             </dd>
           </div>
           <div class="flex items-center justify-between py-2.5">
             <dt class="text-ink-2">已响应提醒</dt>
-            <dd class="num font-mono text-ink" data-testid="monthly-reminders">
+            <dd class="num tabular-nums text-ink" data-testid="monthly-reminders">
               {{ monthlySummary.reminders_acted_on }} 次
             </dd>
           </div>
           <div class="flex items-center justify-between py-2.5">
             <dt class="text-ink-2">确认往来记录</dt>
-            <dd class="num font-mono text-ink" data-testid="monthly-ledger">
+            <dd class="num tabular-nums text-ink" data-testid="monthly-ledger">
               {{ monthlySummary.ledger_entries }} 笔
             </dd>
           </div>
@@ -302,7 +333,7 @@ onMounted(() => {
           v-else
           variant="line"
           size="sm"
-          class="!text-seal"
+          class="text-ink-2"
           :loading="sampleBusy"
           :disabled="sampleBusy || demoMode"
           data-testid="sample-preview-clear-btn"
@@ -378,13 +409,13 @@ onMounted(() => {
             class="flex items-center justify-between py-2"
           >
             <dt class="text-ink-2">{{ row.label }}</dt>
-            <dd class="num font-mono text-ink" :data-testid="`sample-preview-${row.key}`">
+            <dd class="num tabular-nums text-ink" :data-testid="`sample-preview-${row.key}`">
               {{ samplePreview.counts[row.key] }} 条
             </dd>
           </div>
           <div class="flex items-center justify-between py-2.5 font-semibold">
             <dt class="text-ink">合计清空</dt>
-            <dd class="num font-mono text-seal" data-testid="sample-preview-total">
+            <dd class="num tabular-nums text-ink" data-testid="sample-preview-total">
               {{ samplePreview.total }} 条
             </dd>
           </div>
@@ -393,7 +424,7 @@ onMounted(() => {
       <template #footer>
         <KButton variant="line" class="flex-1" @click="clearModalOpen = false">取消</KButton>
         <KButton
-          variant="seal"
+          variant="primary"
           class="flex-1"
           :loading="sampleBusy"
           :disabled="sampleBusy"

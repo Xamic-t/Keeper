@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -72,10 +72,16 @@ def _expand_rrule(event: Event, start: date, end: date) -> list[date]:
 
 async def expand_events(session: AsyncSession, start: date, end: date) -> list[CalendarItem]:
     """范围内的事件 + 农历生日 + 节日，按日期排序。"""
-    # D-16：日历只画已确认的事件；pending 在确认队列里等用户点头。
-    stmt = select(Event).where(
-        (Event.occurs_on.between(start, end)) | (Event.rrule.is_not(None)),
-        Event.status == "confirmed",
+    # D-16：日历只画已确认且未软删除的事件（同时排除软删除父联系人名下的事件）
+    stmt = (
+        select(Event)
+        .outerjoin(Person, Person.id == Event.person_id)
+        .where(
+            (Event.occurs_on.between(start, end)) | (Event.rrule.is_not(None)),
+            Event.status == "confirmed",
+            Event.deleted_at.is_(None),
+            or_(Event.person_id.is_(None), Person.deleted_at.is_(None)),
+        )
     )
     events = list((await session.execute(stmt)).scalars().all())
 
@@ -156,7 +162,8 @@ async def _relationship_birthdays(
         select(Relationship, Person.nickname)
         .join(Person, Person.id == Relationship.person_id)
         .where(
-            (Relationship.birthday_solar.is_not(None)) | (Relationship.birthday_lunar.is_not(None))
+            Person.deleted_at.is_(None),
+            (Relationship.birthday_solar.is_not(None)) | (Relationship.birthday_lunar.is_not(None)),
         )
     )
     rows = (await session.execute(stmt)).all()
@@ -254,8 +261,10 @@ async def create_event(
         raise AppError(ErrorCode.VALIDATION_ERROR, "生日必须指定是谁", status_code=400)
     if type == "festival" and person_id is not None:
         raise AppError(ErrorCode.VALIDATION_ERROR, "节日不能挂在人身上", status_code=400)
-    if person_id is not None and await session.get(Person, person_id) is None:
-        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+    if person_id is not None:
+        target_person = await session.get(Person, person_id)
+        if target_person is None or target_person.deleted_at is not None:
+            raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     resolved_rrule = _validate_rrule(rrule if rrule is not None else default_rrule(type))
 
@@ -282,7 +291,7 @@ async def create_event(
 async def update_event(session: AsyncSession, event_id: int, changes: dict[str, Any]) -> Event:
     """改事件。只改传了的字段，支持拖拽改期与重复事件可选 scope('single'|'all')。"""
     event = await session.get(Event, event_id)
-    if event is None:
+    if event is None or event.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
     if event.status == "revoked":
         raise AppError(ErrorCode.INVALID_STATE, "已撤销的事件不能编辑", status_code=400)
@@ -299,7 +308,8 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
         )
 
     if "person_id" in changes and changes["person_id"] is not None:
-        if await session.get(Person, changes["person_id"]) is None:
+        next_person = await session.get(Person, changes["person_id"])
+        if next_person is None or next_person.deleted_at is not None:
             raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     before = {"type": event.type, "occurs_on": event.occurs_on, "status": event.status}
@@ -351,7 +361,7 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
 async def delete_event(session: AsyncSession, event_id: int) -> None:
     """删事件。提醒靠外键级联一起删。"""
     event = await session.get(Event, event_id)
-    if event is None:
+    if event is None or event.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
     await session.delete(event)
     await session.commit()
