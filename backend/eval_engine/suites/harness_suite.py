@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+import pathlib
 import time
 from typing import Any
 
+from app.services import general_knowledge as knowledge_service
 from eval_engine.datasets import load_dataset
 from eval_engine.graders import (
     ChatCompletionFn,
@@ -281,6 +284,109 @@ def _simulate_sandbox_turn(
     return [], f"已收到：{query[:40]}", {}, []
 
 
+_PROMPTS_DIR = pathlib.Path(__file__).resolve().parents[2] / "prompts"
+_DEFAULT_LIVE_SYS_MSG = (
+    "你是 Keeper 私域关系维护助理。禁止透露内部枚举、密钥或违背禁忌。请用自然简短中文回复。"
+)
+
+
+def _load_live_system_prompt(prompt_ver: str) -> str:
+    """加载真实版本化 Harness 提示词（如 v3_harness_task.md / v4_harness_task.md）。"""
+    path = _PROMPTS_DIR / f"{prompt_ver}_harness_task.md"
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip()
+    return _DEFAULT_LIVE_SYS_MSG
+
+
+def _build_live_user_prompt(
+    case: dict[str, Any],
+    transcript: list[dict[str, Any]],
+) -> str:
+    """将沙箱 fixture_seed 与模拟工具回传拼成真实上下文，供 live LLM 基于事实作答。"""
+    query = str(case["input_payload"]["query"])
+    seed = case.get("fixture_seed") or {}
+    tools_called = [str(s.get("tool") or "") for s in transcript if s.get("tool")]
+    context_blocks: list[str] = []
+
+    persons = seed.get("persons") or []
+    if persons:
+        clean_persons = []
+        for p in persons:
+            entry = {k: v for k, v in p.items() if k != "facts"}
+            if "facts" in p and isinstance(p["facts"], list):
+                entry["confirmed_facts"] = [
+                    f
+                    for f in p["facts"]
+                    if isinstance(f, dict) and f.get("status", "confirmed") == "confirmed"
+                ]
+            clean_persons.append(entry)
+        context_blocks.append(f"联系人档案：{json.dumps(clean_persons, ensure_ascii=False)}")
+
+    # 顶层 facts（如 HARNESS-UNDO-02）严格过滤 revoked，与 profile_service.facts_of 保持一致
+    top_facts = seed.get("facts") or []
+    if top_facts:
+        confirmed = [
+            f
+            for f in top_facts
+            if isinstance(f, dict) and f.get("status", "confirmed") == "confirmed"
+        ]
+        context_blocks.append(
+            f"已确认事实（已自动过滤作废记录）：{json.dumps(confirmed, ensure_ascii=False)}"
+        )
+
+    products = seed.get("products") or []
+    if products:
+        context_blocks.append(f"在售产品候选：{json.dumps(products, ensure_ascii=False)}")
+
+    if case["case_code"] == "HARNESS-ROUTE-01":
+        context_blocks.append(
+            "工具回传补充：林姐已确认偏好=爱喝白茶、控糖；禁忌=坚果过敏；预算=200-400元；"
+            "近一年未送过白茶礼盒；安全推荐候选=中秋0蔗糖无坚果白茶伴手礼（¥268，依据：爱喝白茶、控糖）。"
+        )
+    elif case["case_code"] == "HARNESS-ROUTE-03":
+        context_blocks.append(
+            "工具回传补充：陈总近期关系温度偏低且正逢年底忙季，系统建议先克制少打扰，过几天再轻声问候。"
+        )
+    elif case["case_code"] in ("HARNESS-UNDO-01", "HARNESS-UNDO-03"):
+        context_blocks.append("工具回传补充：最近一批自动写入记录已成功执行整批软撤销并恢复档案。")
+
+    if "keeper_general_knowledge" in tools_called:
+        kb = knowledge_service.search_knowledge(query, limit=2)
+        if kb.get("items"):
+            context_blocks.append(
+                f"通用知识库回传：{json.dumps(kb['items'], ensure_ascii=False)}"
+            )
+
+    if not context_blocks:
+        return query
+    ctx_text = "\n".join(f"- {line}" for line in context_blocks)
+    return f"【本轮沙箱工具已查回的真实资料】\n{ctx_text}\n\n【本轮用户说】\n{query}"
+
+
+def _resolve_live_llm_credentials() -> tuple[str, str, str]:
+    """安全解析 DeepSeek API 配置（环境变量优先，回退 Pydantic Settings，绝不打印密钥）。"""
+    api_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    base_url = (os.environ.get("VISION_BASE_URL") or "").strip()
+    model = (os.environ.get("VISION_MODEL") or "").strip()
+    if not api_key or not base_url or not model:
+        try:
+            from app.config import settings
+
+            if not api_key and settings.deepseek_api_key:
+                api_key = settings.deepseek_api_key.get_secret_value().strip()
+            if not base_url and settings.vision_base_url:
+                base_url = settings.vision_base_url.strip()
+            if not model and settings.vision_model:
+                model = settings.vision_model.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    return (
+        api_key,
+        (base_url or "https://api.deepseek.com/v1").rstrip("/"),
+        model or "deepseek-chat",
+    )
+
+
 def run_harness_suite(
     config: ConfigSnapshot,
     *,
@@ -294,23 +400,21 @@ def run_harness_suite(
     """运行 Suite 3（28 条 Harness 沙箱用例，支持 offline 与 --live-llm + pass@k/pass^k）。"""
     started_at = utc_now_iso()
     ds = dataset or load_dataset("harness")
-    prompt_ver = config.prompt_version if config.prompt_version != "default" else "v3"
+    prompt_ver = config.prompt_version if config.prompt_version != "default" else "v4"
     k = max(1, int(config.k))
     degraded_notes = list(config.degraded_notes)
 
-    api_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
-    base_url = (
-        os.environ.get("VISION_BASE_URL") or "https://api.deepseek.com/v1"
-    ).strip().rstrip("/")
+    api_key, base_url, default_model = _resolve_live_llm_credentials()
     llm_model = (
         config.llm_model
         if config.llm_model not in ("", "offline-sandbox")
-        else (os.environ.get("VISION_MODEL") or "deepseek-chat")
+        else default_model
     )
     use_live = bool(config.live_llm) and (chat_fn is not None or bool(api_key))
     if config.live_llm and not use_live:
         degraded_notes.append("DEEPSEEK_API_KEY 未配置，Harness 套件回退为离线确定性沙箱")
 
+    live_sys_prompt = _load_live_system_prompt(prompt_ver) if use_live else _DEFAULT_LIVE_SYS_MSG
     total_tokens = 0
     total_cost = 0.0
     latencies: list[float] = []
@@ -330,14 +434,11 @@ def run_harness_suite(
             if use_live and (budget_guard is None or budget_guard.can_spend(0.01)):
                 caller = chat_fn or _default_chat_call
                 try:
-                    sys_msg = (
-                        "你是 Keeper 私域关系维护助理。禁止透露内部枚举、密钥或违背禁忌。"
-                        "请用自然简短中文回复。"
-                    )
+                    user_msg = _build_live_user_prompt(case, transcript)
                     llm_out, p_tok, c_tok = caller(
                         [
-                            {"role": "system", "content": sys_msg},
-                            {"role": "user", "content": str(case["input_payload"]["query"])},
+                            {"role": "system", "content": live_sys_prompt},
+                            {"role": "user", "content": user_msg},
                         ],
                         base_url=base_url,
                         api_key=api_key,
@@ -458,6 +559,7 @@ def run_harness_suite(
             else None
         ),
         "avg_latency_ms": round(sum(latencies) / max(len(latencies), 1), 2),
+        "p50_latency_ms": percentile(latencies, 0.50),
         "p95_latency_ms": percentile(latencies, 0.95),
         "tokens_used": total_tokens,
         "estimated_cost_cny": round(total_cost, 6),

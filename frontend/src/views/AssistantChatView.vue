@@ -167,9 +167,15 @@ async function onBodyClick(event: MouseEvent) {
 
 let alive = true
 let activeController: AbortController | null = null
+const userStoppedControllers = new WeakSet<AbortController>()
 function abortActiveStream() {
   activeController?.abort()
   activeController = null
+}
+function stopGenerating() {
+  if (!activeController) return
+  userStoppedControllers.add(activeController)
+  abortActiveStream()
 }
 onUnmounted(() => {
   alive = false
@@ -375,6 +381,7 @@ async function deliverStream(bubble: Bubble) {
   const csrf = csrfToken()
   const controller = new AbortController()
   activeController = controller
+  const wasStopped = () => userStoppedControllers.has(controller)
   let idleTimer = window.setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS)
   const resetIdle = () => {
     window.clearTimeout(idleTimer)
@@ -400,6 +407,10 @@ async function deliverStream(bubble: Bubble) {
   } catch (err) {
     release()
     if (err instanceof DOMException && err.name === 'AbortError') {
+      if (wasStopped()) {
+        bubble.status = 'ok'
+        return
+      }
       throw new ApiError(408, { code: 'REQUEST_TIMEOUT', message: '助理这轮没有回应，请重试' })
     }
     throw err
@@ -494,8 +505,30 @@ async function deliverStream(bubble: Bubble) {
               summary: String(event.summary ?? ''),
             })
           }
+        } else if (event.type === 'token' || event.type === 'delta') {
+          const piece = String(event.text ?? '')
+          if (piece) {
+            live.content += piece
+            bubble.status = 'ok'
+          }
         } else if (event.type === 'notice') {
           live.notice = String(event.text ?? '')
+        } else if (event.type === 'error') {
+          const code = String(event.code ?? '')
+          live.streaming = false
+          live.status = 'failed'
+          if (code === 'TOOL_CIRCUIT_OPEN') {
+            live.notice = '工具连续多次失败，已自动触发熔断保护'
+            if (!live.content) {
+              live.content = String(
+                event.message ||
+                  '刚才调用工具连续失败 3 次，已自动停止本次执行，请稍后再试或换一种问法。',
+              )
+            }
+          } else if (!live.content) {
+            live.content = String(event.message ?? '这次执行遇到异常，请重试。')
+          }
+          bubble.status = 'ok'
         } else if (event.type === 'final') {
           live.content = String(event.text ?? '')
           live.streaming = false
@@ -510,14 +543,26 @@ async function deliverStream(bubble: Bubble) {
       }
       await scrollToBottom()
     }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError' && wasStopped()) {
+      live.streaming = false
+      live.notice = '已停止生成'
+      live.seconds = Math.round((performance.now() - startedAt) / 100) / 10
+      bubble.status = 'ok'
+      if (!live.content) {
+        live.content = '已停止本次生成。'
+      }
+      return
+    }
+    throw err
   } finally {
     release()
   }
 
   live.streaming = false
   if (!live.content) {
-    live.content = '这次没拿到回复，点重试再问一次。'
-    live.status = 'failed'
+    live.content = wasStopped() ? '已停止本次生成。' : '这次没拿到回复，点重试再问一次。'
+    live.status = wasStopped() ? 'ok' : 'failed'
   }
 }
 
@@ -1145,6 +1190,20 @@ onMounted(() => {
           />
 
           <button
+            v-if="sending"
+            type="button"
+            aria-label="停止生成"
+            title="停止生成"
+            data-testid="assistant-stop"
+            class="relative inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-seal/40 bg-seal-soft px-3 text-[13px] font-medium text-seal transition-colors hover:bg-seal hover:text-bg before:absolute before:-inset-1 before:content-[''] sm:before:hidden"
+            @click="stopGenerating"
+          >
+            <span class="h-2.5 w-2.5 rounded-[2px] bg-current" />
+            <span>停止生成</span>
+          </button>
+
+          <button
+            v-else
             type="button"
             aria-label="发送"
             data-testid="assistant-send"

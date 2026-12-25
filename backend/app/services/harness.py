@@ -24,13 +24,15 @@ import json
 import logging
 import os
 import re
+import signal
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.services import assistant_token
+from app.core.errors import ErrorCode
+from app.services import assistant_token, turn_budget
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ logger = logging.getLogger(__name__)
 TOOL_LABELS = {
     "keeper_today": "读今日待办",
     "keeper_find_person": "找人",
+    "keeper_person_brief": "读完整档案",
     "keeper_person": "读档案",
     "keeper_facts": "读事实",
     "keeper_ledger": "读往来",
@@ -93,6 +96,17 @@ _START_TIMEOUT_S = 120.0
 
 class HarnessError(RuntimeError):
     """侧车不可用或这一轮失败。上层据此决定是否降级到原生对话。"""
+
+
+class CircuitBreakerError(HarnessError):
+    """同一失败工具调用连续触发 3 次熔断：中止本轮并返回稳定错误码，不再降级重试。"""
+
+    def __init__(self, *, tool: str, failures: int) -> None:
+        self.code = ErrorCode.TOOL_CIRCUIT_OPEN
+        self.tool = tool
+        self.failures = failures
+        label = TOOL_LABELS.get(tool, tool or "工具")
+        super().__init__(f"「{label}」连续失败 {failures} 次，已自动停止本次执行")
 
 
 def dsh_binary() -> Path | None:
@@ -224,6 +238,15 @@ def _summary(tool: str, result: Any, limit: int = 80) -> str:
             return f"今天 {len(data.get('tasks') or [])} 件事"
         if tool == "keeper_ledger":
             return f"{len(data.get('items') or [])} 笔往来"
+        if tool == "keeper_person_brief":
+            profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+            nickname = str(profile.get("nickname") or "")
+            taboo_cnt = len(data.get("taboos") or [])
+            fact_cnt = len(data.get("facts") or [])
+            temp = data.get("temperature") if isinstance(data.get("temperature"), dict) else {}
+            score = temp.get("score")
+            temp_part = f" · 温度 {score}" if score is not None else ""
+            return f"{nickname}完整档案（{taboo_cnt} 条禁忌 · {fact_cnt} 条事实{temp_part}）"
         if tool == "keeper_person":
             return f"{data.get('nickname', '')} 的档案"
         if tool == "keeper_search":
@@ -282,6 +305,10 @@ class _Runtime:
         self._start_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._stable = False
+        self._cancel_requested = False
+        self._turn_active = False
+        self._turn_ended = asyncio.Event()
+        self._turn_ended.set()
 
     # ---- 进程生命周期 ----
 
@@ -381,6 +408,70 @@ class _Runtime:
                 future.set_exception(HarnessError("Harness 进程已退出"))
         self._pending.clear()
 
+    def _rotate_session_id(self) -> str:
+        """切换 session_id 前先回收旧会话落盘文件（D-10），避免泄漏。"""
+        old_session_id = self.session_id
+        next_session_id = f"keeper-{self.user_id}-{int(time.time() * 1000)}"
+        if next_session_id == old_session_id:
+            next_session_id = f"{next_session_id}-1"
+        self.session_id = next_session_id
+        removed = _cleanup_session_files(old_session_id)
+        if removed:
+            logger.info(
+                "harness session files cleaned user_id=%s count=%s",
+                self.user_id,
+                removed,
+            )
+        return old_session_id
+
+    async def _cancel_active_turn(
+        self,
+        *,
+        grace_s: float = 1.5,
+        _from_turn: bool = False,
+    ) -> bool:
+        """优雅中止当前运行中的轮次：优先 SIGUSR2 原地取消，超时回退 _stop 防止进程泄漏。"""
+        if not self.running:
+            return False
+        self._cancel_requested = True
+        proc = self.proc
+        timeout = max(0.1, grace_s)
+        if proc is not None and hasattr(signal, "SIGUSR2"):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.send_signal(signal.SIGUSR2)
+            # 当 turn() 正在消费 self._events 时，外部取消不抢读队列也不中途改 session_id，
+            # 统一等待 turn() 收到 turn/end 后自己清理并轮换会话。
+            if self._turn_active and not _from_turn:
+                try:
+                    await asyncio.wait_for(self._turn_ended.wait(), timeout=timeout)
+                    logger.info("harness.turn_cancelled user_id=%s mode=signal", self.user_id)
+                    return True
+                except TimeoutError:
+                    pass
+            else:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        msg = await asyncio.wait_for(self._events.get(), timeout=remaining)
+                    except TimeoutError:
+                        break
+                    if (
+                        msg.get("method") == "session.event"
+                        and (msg.get("params") or {}).get("sessionId") == self.session_id
+                        and ((msg.get("params") or {}).get("event") or {}).get("type")
+                        == "turn/end"
+                    ):
+                        self._drain_events()
+                        self._rotate_session_id()
+                        logger.info("harness.turn_cancelled user_id=%s mode=signal", self.user_id)
+                        return True
+        await self._stop()
+        logger.info("harness.turn_cancelled user_id=%s mode=stop", self.user_id)
+        return True
+
     # ---- stdio 收发 ----
 
     async def _read_loop(self) -> None:
@@ -463,23 +554,13 @@ class _Runtime:
             startup_ms = 0 if was_warm else max(0, int((time.monotonic() - start_t0) * 1000))
             turn_started = time.monotonic()
             self.last_used = turn_started
+            self._cancel_requested = False
+            self._turn_active = True
+            self._turn_ended.clear()
             self._drain_events()
+            turn_session_id = self.session_id
 
-            accepted = await self._request(
-                "session/prompt",
-                {
-                    "sessionId": self.session_id,
-                    "contentBlocks": [{"type": "text", "text": text}],
-                },
-            )
-            if "error" in accepted:
-                # 会话被 dsh 侧拒绝（比如 id 撞了）：换一个 id 重来一次
-                logger.warning(
-                    "harness prompt rejected user_id=%s error=%s",
-                    self.user_id,
-                    str(accepted["error"].get("message"))[:120],
-                )
-                self.session_id = f"keeper-{self.user_id}-{int(time.time() * 1000)}"
+            try:
                 accepted = await self._request(
                     "session/prompt",
                     {
@@ -488,161 +569,252 @@ class _Runtime:
                     },
                 )
                 if "error" in accepted:
-                    raise HarnessError("Harness 没有接这一轮")
+                    # 会话被 dsh 侧拒绝（比如 id 撞了）：换一个 id 重来一次
+                    logger.warning(
+                        "harness prompt rejected user_id=%s error=%s",
+                        self.user_id,
+                        str(accepted["error"].get("message"))[:120],
+                    )
+                    self._rotate_session_id()
+                    turn_session_id = self.session_id
+                    accepted = await self._request(
+                        "session/prompt",
+                        {
+                            "sessionId": self.session_id,
+                            "contentBlocks": [{"type": "text", "text": text}],
+                        },
+                    )
+                    if "error" in accepted:
+                        raise HarnessError("Harness 没有接这一轮")
 
-            deadline = time.monotonic() + settings.harness_timeout_s
-            call_names: dict[str, str] = {}
-            call_arg_keys: dict[str, list[str]] = {}
-            call_steps: dict[str, int] = {}
-            # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
-            call_times: dict[str, float] = {}
-            usage_acc: dict[str, int] = {}
-            current_step = 0
-            llm_steps = 0
-            step_started: float | None = None
-            first_step_ms: int | None = None
-            tool_count = 0
-            stop_reason = "completed"
-            answer = ""
+                deadline = time.monotonic() + settings.harness_timeout_s
+                call_names: dict[str, str] = {}
+                call_args: dict[str, dict[str, Any]] = {}
+                call_arg_keys: dict[str, list[str]] = {}
+                call_steps: dict[str, int] = {}
+                # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
+                call_times: dict[str, float] = {}
+                usage_acc: dict[str, int] = {}
+                breaker = turn_budget.ToolCircuitBreaker()
+                current_step = 0
+                llm_steps = 0
+                step_started: float | None = None
+                first_step_ms: int | None = None
+                first_token_ms: int | None = None
+                tool_count = 0
+                stop_reason = "completed"
+                answer = ""
+                streamed_parts: list[str] = []
+                last_token_step: int | None = None
 
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise HarnessError("Harness 这一轮超时了")
-                try:
-                    message = await asyncio.wait_for(self._events.get(), timeout=remaining)
-                except TimeoutError as exc:
-                    raise HarnessError("Harness 这一轮超时了") from exc
+                if self._cancel_requested:
+                    stop_reason = "aborted"
+                    await self._cancel_active_turn(_from_turn=True)
+                while not self._cancel_requested:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        if self._cancel_requested:
+                            stop_reason = "aborted"
+                            break
+                        raise HarnessError("Harness 这一轮超时了")
+                    try:
+                        message = await asyncio.wait_for(self._events.get(), timeout=remaining)
+                    except TimeoutError as exc:
+                        if self._cancel_requested:
+                            stop_reason = "aborted"
+                            break
+                        raise HarnessError("Harness 这一轮超时了") from exc
 
-                if message.get("method") != "session.event":
-                    continue
-                params = message.get("params") or {}
-                if params.get("sessionId") != self.session_id:
-                    continue
-                event = params.get("event") or {}
-                kind = event.get("type")
-                data = event.get("data") or {}
-
-                if kind == "step/start":
-                    raw_step = data.get("step")
-                    current_step = int(raw_step) if isinstance(raw_step, int) else current_step + 1
-                    step_started = time.monotonic()
-                elif kind == "tool/call":
-                    tool = str(data.get("name") or "")
-                    if not tool.startswith("keeper_"):
-                        # 工具白名单只认 keeper_*（见 TOOL_LABELS）。dsh 升级带来的新本机
-                        # 工具不在 cordis.patch.yml 的 disable 名单里时，会在这里被看见：
-                        # 不透给前端、不进审计步骤，只记一条 warning。
-                        logger.warning(
-                            "非白名单工具被调用 user_id=%s tool=%s", self.user_id, tool
-                        )
+                    method = message.get("method")
+                    params = message.get("params") or {}
+                    if params.get("sessionId") != self.session_id:
                         continue
-                    call_id = str(data.get("callId") or "")
-                    parsed_args = _parse_args(data.get("arguments"))
-                    arg_keys = sorted(parsed_args.keys())
-                    raw_step = data.get("step")
-                    step_no = int(raw_step) if isinstance(raw_step, int) else current_step
-                    call_names[call_id] = tool
-                    call_arg_keys[call_id] = arg_keys
-                    call_steps[call_id] = step_no
-                    call_times[call_id] = time.monotonic()
-                    tool_count += 1
-                    logger.info(
-                        "harness.tool_call user_id=%s session_id=%s step=%s tool=%s "
-                        "call_id=%s arg_keys=%s",
-                        self.user_id,
-                        self.session_id,
-                        step_no,
-                        tool,
-                        call_id,
-                        ",".join(arg_keys) or "-",
-                    )
-                    yield {
-                        "type": "tool_call",
-                        "tool": tool,
-                        "label": TOOL_LABELS.get(tool, tool),
-                        "args": parsed_args,
-                        "callId": call_id,
-                        "step": step_no,
-                    }
-                elif kind == "tool/result":
-                    message_body = data.get("message") or {}
-                    tool = ""
-                    call_id = ""
-                    source = message_body.get("source") or {}
-                    if isinstance(source, dict) and source.get("callId"):
-                        call_id = str(source["callId"])
-                        tool = call_names.get(call_id, "")
-                    if not call_id:
-                        call_id = str(message_body.get("toolCallId") or "")
-                        tool = call_names.get(call_id, "")
-                    started = call_times.pop(call_id, None)
-                    step_no = call_steps.pop(call_id, current_step)
-                    arg_keys = call_arg_keys.pop(call_id, [])
-                    elapsed_ms = (
-                        max(0, int((time.monotonic() - started) * 1000))
-                        if started is not None
-                        else None
-                    )
-                    raw_text = _first_text(message_body)
-                    business_ok, reason = _business_result(raw_text)
-                    ok = not bool(message_body.get("isError"))
-                    logger.info(
-                        "harness.tool_result user_id=%s session_id=%s step=%s tool=%s "
-                        "call_id=%s ok=%s business_ok=%s ms=%s result_chars=%s",
-                        self.user_id,
-                        self.session_id,
-                        step_no,
-                        tool,
-                        call_id,
-                        ok,
-                        business_ok,
-                        elapsed_ms,
-                        len(raw_text),
-                    )
-                    yield {
-                        "type": "tool_result",
-                        "tool": tool,
-                        "label": TOOL_LABELS.get(tool, tool),
-                        "ok": ok,
-                        "business_ok": business_ok,
-                        "reason": reason,
-                        "summary": _summary(tool, raw_text),
-                        "callId": call_id,
-                        "ms": elapsed_ms,
-                        "step": step_no,
-                        "arg_keys": arg_keys,
-                        "result_chars": len(raw_text),
-                    }
-                elif kind == "assistant/message":
-                    llm_steps += 1
-                    if first_step_ms is None:
-                        first_step_ms = max(0, int((time.monotonic() - turn_started) * 1000))
-                    step_ms = (
-                        max(0, int((time.monotonic() - step_started) * 1000))
-                        if step_started is not None
-                        else None
-                    )
-                    raw_usage = data.get("usage")
-                    step_usage = _accumulate_usage(usage_acc, raw_usage)
-                    logger.info(
-                        "harness.step_done user_id=%s session_id=%s step=%s step_ms=%s "
-                        "input_tokens=%s output_tokens=%s cache_read_tokens=%s reasoning_tokens=%s",
-                        self.user_id,
-                        self.session_id,
-                        data.get("step", llm_steps),
-                        step_ms,
-                        step_usage.get("input_tokens"),
-                        step_usage.get("output_tokens"),
-                        step_usage.get("cache_read_tokens"),
-                        step_usage.get("reasoning_tokens"),
-                    )
-                    text_now = _answer_text(data.get("message") or {})
-                    if text_now:
-                        answer = text_now
-                elif kind == "turn/end":
-                    stop_reason = _extract_stop_reason(data)
-                    break
+
+                    if method == "session.delta":
+                        delta = str(params.get("text") or "")
+                        if not delta:
+                            continue
+                        if first_token_ms is None:
+                            first_token_ms = max(0, int((time.monotonic() - turn_started) * 1000))
+                        if (
+                            streamed_parts
+                            and last_token_step is not None
+                            and current_step > last_token_step
+                        ):
+                            streamed_parts.append("\n\n")
+                            yield {"type": "token", "text": "\n\n"}
+                        last_token_step = current_step
+                        streamed_parts.append(delta)
+                        yield {"type": "token", "text": delta}
+                        continue
+
+                    if method != "session.event":
+                        continue
+                    event = params.get("event") or {}
+                    kind = event.get("type")
+                    data = event.get("data") or {}
+
+                    if kind == "step/start":
+                        raw_step = data.get("step")
+                        current_step = (
+                            int(raw_step) if isinstance(raw_step, int) else current_step + 1
+                        )
+                        step_started = time.monotonic()
+                    elif kind == "tool/call":
+                        tool = str(data.get("name") or "")
+                        if not tool.startswith("keeper_"):
+                            # 工具白名单只认 keeper_*（见 TOOL_LABELS）。dsh 升级带来的新本机
+                            # 工具不在 cordis.patch.yml 的 disable 名单里时，会在这里被看见：
+                            # 不透给前端、不进审计步骤，只记一条 warning。
+                            logger.warning(
+                                "非白名单工具被调用 user_id=%s tool=%s", self.user_id, tool
+                            )
+                            continue
+                        call_id = str(data.get("callId") or "")
+                        parsed_args = _parse_args(data.get("arguments"))
+                        arg_keys = sorted(parsed_args.keys())
+                        raw_step = data.get("step")
+                        step_no = int(raw_step) if isinstance(raw_step, int) else current_step
+                        call_names[call_id] = tool
+                        call_args[call_id] = parsed_args
+                        call_arg_keys[call_id] = arg_keys
+                        call_steps[call_id] = step_no
+                        call_times[call_id] = time.monotonic()
+                        tool_count += 1
+                        logger.info(
+                            "harness.tool_call user_id=%s session_id=%s step=%s tool=%s "
+                            "call_id=%s arg_keys=%s",
+                            self.user_id,
+                            self.session_id,
+                            step_no,
+                            tool,
+                            call_id,
+                            ",".join(arg_keys) or "-",
+                        )
+                        yield {
+                            "type": "tool_call",
+                            "tool": tool,
+                            "label": TOOL_LABELS.get(tool, tool),
+                            "args": parsed_args,
+                            "callId": call_id,
+                            "step": step_no,
+                        }
+                    elif kind == "tool/result":
+                        message_body = data.get("message") or {}
+                        tool = ""
+                        call_id = ""
+                        source = message_body.get("source") or {}
+                        if isinstance(source, dict) and source.get("callId"):
+                            call_id = str(source["callId"])
+                            tool = call_names.get(call_id, "")
+                        if not call_id:
+                            call_id = str(message_body.get("toolCallId") or "")
+                            tool = call_names.get(call_id, "")
+                        started = call_times.pop(call_id, None)
+                        step_no = call_steps.pop(call_id, current_step)
+                        arg_keys = call_arg_keys.pop(call_id, [])
+                        tool_args = call_args.pop(call_id, {})
+                        elapsed_ms = (
+                            max(0, int((time.monotonic() - started) * 1000))
+                            if started is not None
+                            else None
+                        )
+                        raw_text = _first_text(message_body)
+                        business_ok, reason = _business_result(raw_text)
+                        ok = not bool(message_body.get("isError"))
+                        logger.info(
+                            "harness.tool_result user_id=%s session_id=%s step=%s tool=%s "
+                            "call_id=%s ok=%s business_ok=%s ms=%s result_chars=%s",
+                            self.user_id,
+                            self.session_id,
+                            step_no,
+                            tool,
+                            call_id,
+                            ok,
+                            business_ok,
+                            elapsed_ms,
+                            len(raw_text),
+                        )
+                        yield {
+                            "type": "tool_result",
+                            "tool": tool,
+                            "label": TOOL_LABELS.get(tool, tool),
+                            "ok": ok,
+                            "business_ok": business_ok,
+                            "reason": reason,
+                            "summary": _summary(tool, raw_text),
+                            "callId": call_id,
+                            "ms": elapsed_ms,
+                            "step": step_no,
+                            "arg_keys": arg_keys,
+                            "result_chars": len(raw_text),
+                        }
+                        if not ok or business_ok is False:
+                            tripped, failures = breaker.record_failure(tool, tool_args)
+                            if tripped:
+                                logger.warning(
+                                    "harness.circuit_open user_id=%s session_id=%s tool=%s "
+                                    "arg_keys=%s failures=%s",
+                                    self.user_id,
+                                    self.session_id,
+                                    tool,
+                                    ",".join(arg_keys) or "-",
+                                    failures,
+                                )
+                                await self._cancel_active_turn()
+                                raise CircuitBreakerError(tool=tool, failures=failures)
+                        else:
+                            breaker.record_success(tool, tool_args)
+                    elif kind == "assistant/message":
+                        llm_steps += 1
+                        if first_step_ms is None:
+                            first_step_ms = max(0, int((time.monotonic() - turn_started) * 1000))
+                        step_ms = (
+                            max(0, int((time.monotonic() - step_started) * 1000))
+                            if step_started is not None
+                            else None
+                        )
+                        raw_usage = data.get("usage")
+                        step_usage = _accumulate_usage(usage_acc, raw_usage)
+                        logger.info(
+                            "harness.step_done user_id=%s session_id=%s step=%s step_ms=%s "
+                            "input_tokens=%s output_tokens=%s cache_read_tokens=%s "
+                            "reasoning_tokens=%s",
+                            self.user_id,
+                            self.session_id,
+                            data.get("step", llm_steps),
+                            step_ms,
+                            step_usage.get("input_tokens"),
+                            step_usage.get("output_tokens"),
+                            step_usage.get("cache_read_tokens"),
+                            step_usage.get("reasoning_tokens"),
+                        )
+                        text_now = _answer_text(data.get("message") or {})
+                        if text_now:
+                            answer = text_now
+                    elif kind == "turn/end":
+                        stop_reason = (
+                            "aborted" if self._cancel_requested else _extract_stop_reason(data)
+                        )
+                        break
+            except (asyncio.CancelledError, GeneratorExit):
+                self._turn_active = False
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self._cancel_active_turn(_from_turn=True))
+                raise
+            finally:
+                cancelled = self._cancel_requested or stop_reason == "aborted"
+                if cancelled and self.running and self.session_id == turn_session_id:
+                    self._drain_events()
+                    self._rotate_session_id()
+                self._turn_active = False
+                self._turn_ended.set()
+
+            cancelled = self._cancel_requested or stop_reason == "aborted"
+            if cancelled:
+                stop_reason = "aborted"
+            if not answer and streamed_parts and not cancelled:
+                answer = "".join(streamed_parts).strip()
 
             total_ms = max(0, int((time.monotonic() - turn_started) * 1000))
             self.last_used = time.monotonic()
@@ -653,21 +825,23 @@ class _Runtime:
                 llm_steps=llm_steps,
                 tool_count=tool_count,
                 first_step_ms=first_step_ms,
+                first_token_ms=first_token_ms,
                 total_ms=total_ms,
                 stop_reason=stop_reason,
                 answer_chars=len(answer),
             )
             logger.info(
                 "harness.turn_summary user_id=%s session_id=%s warm=%s startup_ms=%s "
-                "steps=%s tools=%s first_step_ms=%s total_ms=%s stop_reason=%s "
-                "prompt_tokens=%s completion_tokens=%s total_tokens=%s "
+                "steps=%s tools=%s first_token_ms=%s first_step_ms=%s total_ms=%s "
+                "stop_reason=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s "
                 "cache_read_tokens=%s reasoning_tokens=%s answer_chars=%s",
                 self.user_id,
-                self.session_id,
+                turn_session_id,
                 telemetry["warm"],
                 telemetry["startup_ms"],
                 telemetry["llm_steps"],
                 telemetry["tool_count"],
+                telemetry["first_token_ms"],
                 telemetry["first_step_ms"],
                 telemetry["total_ms"],
                 telemetry["stop_reason"],
@@ -679,6 +853,9 @@ class _Runtime:
                 telemetry["answer_chars"],
             )
             yield {"type": "telemetry", **telemetry}
+            if cancelled:
+                # 已主动中止：不抛 HarnessError，不杀常驻进程，也不降级内置对话
+                return
             if not answer:
                 raise HarnessError("Harness 没有给出回复")
             yield {"type": "final", "text": answer}
@@ -733,6 +910,7 @@ def _build_telemetry(
     total_ms: int,
     stop_reason: str,
     answer_chars: int,
+    first_token_ms: int | None = None,
 ) -> dict[str, Any]:
     """汇总一轮 Harness 细粒度遥测指标（供日志与 agent_runs 落库，不含客户隐私原文）。"""
     prompt_tokens = usage_acc.get("input_tokens")
@@ -745,6 +923,7 @@ def _build_telemetry(
         "startup_ms": startup_ms,
         "llm_steps": llm_steps,
         "tool_count": tool_count,
+        "first_token_ms": first_token_ms,
         "first_step_ms": first_step_ms,
         "total_ms": total_ms,
         "stop_reason": stop_reason,
@@ -856,13 +1035,28 @@ async def stream_turn(
     runtime = await _get(user_id)
     if session_id:
         runtime.session_id = session_id
+    inner = runtime.turn(task)
     try:
-        async for event in runtime.turn(task):
+        async for event in inner:
             yield event
+    except CircuitBreakerError:
+        # 熔断内部已优雅取消本轮，不强杀常驻进程，直接向上透传稳定错误码
+        raise
     except HarnessError:
         # 这一轮失败就把进程丢掉，下一轮重新起（可能只是进程卡死了）
         await runtime._stop()
         raise
+    finally:
+        with contextlib.suppress(Exception):
+            await inner.aclose()
+
+
+async def cancel_turn(user_id: int) -> bool:
+    """取消指定用户正在执行的 Harness 轮次（无泄漏回收，优先保活常驻进程）。"""
+    runtime = _runtimes.get(user_id)
+    if runtime is None or not runtime.running:
+        return False
+    return await runtime._cancel_active_turn()
 
 
 def session_id_for(user_id: int) -> str | None:

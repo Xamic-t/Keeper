@@ -1,15 +1,16 @@
 /**
- * Keeper 工具插件：把主服务的 6 个读接口 + 4 种写动作暴露给 Harness 的模型。
+ * Keeper 工具插件：把主服务的只读/复合接口 + 4 种写动作暴露给 Harness 的模型，
+ * 同时桥接 `agent/assistant-stream` 逐 token 增量流与 `SIGUSR2` 优雅取消。
  *
  * 设计依据（`docs/ARCHITECTURE.md` 19.7 / 19.7.10 / 19.7.12，2026-11-06 校正）：
  *  · 业务真相只在 Postgres。读工具每次都真的去问主服务，不缓存、不落副本，
  *    模型不许把"王姐喜欢普洱"记进自己的 memory（19.7.5）
  *  · 写动作只有 4 种白名单（建待办 / 建事件 / 记事实 / 记往来），
- *    `add_fact` 只落 pending，由用户在确认页点过才进档案
+ *    `add_fact` v1.1.0 起直写 confirmed 并支持一键撤销
  *  · 一轮最多 3 个写动作，由主服务 `services/turn_budget.py` 按活跃轮计数
  *  · 侧车挂了不影响主流程：这里抛错只让这一轮降级为内置对话
  *
- * 配置由主服务孵化 `dsh --profile sdk` 常驻子进程时注入 env，
+ * 配置由主服务孵化 `dsh --profile sdk-minimal` 常驻子进程时注入 env，
  * **不再有 `harness/.env` 或静态 token 粘贴**（docs/40 H1）：
  *  · KEEPER_API              主服务地址，默认 http://127.0.0.1:8000
  *  · KEEPER_ASSISTANT_TOKEN  用户级签名令牌（v1.<uid>.<exp>.<sig>），绑定当前用户
@@ -91,6 +92,58 @@ function jsonOutput(description) {
 }
 
 export function apply(ctx) {
+  // v1.1.4 真流式：监听 dsh 进程内 agent/assistant-stream（必须 global: true 以接收全部动态 agent 事件），
+  // 仅转发可见 text-delta（绝不透 reasoning）
+  if (typeof ctx.on === 'function') {
+    ctx.on(
+      'agent/assistant-stream',
+      ({ agent, frame }) => {
+        if (!frame || frame.type !== 'chunk') return
+        const chunk = frame.chunk
+        if (
+          !chunk ||
+          chunk.type !== 'text-delta' ||
+          typeof chunk.text !== 'string' ||
+          !chunk.text
+        ) {
+          return
+        }
+        const sessionId = String(agent?.session?.id || '')
+        if (!sessionId) return
+        process.stdout.write(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session.delta',
+            params: { sessionId, text: chunk.text },
+          })}\n`,
+        )
+      },
+      { global: true },
+    )
+  }
+
+  // v1.1.4 优雅停止生成：主服务发 SIGUSR2 取消当前运行中的 agent 轮次，保活常驻 dsh 进程
+  if (process.platform !== 'win32') {
+    const onCancelSignal = () => {
+      const agents =
+        (typeof ctx.get === 'function' ? ctx.get('agents') : null) ||
+        (typeof ctx.root?.get === 'function' ? ctx.root.get('agents') : null) ||
+        ctx.agents
+      if (!agents || typeof agents.list !== 'function') return
+      for (const agent of agents.list()) {
+        if (agent?.status === 'running' && typeof agent.cancel === 'function') {
+          agent.cancel({ kind: 'user' })
+        }
+      }
+    }
+    process.on('SIGUSR2', onCancelSignal)
+    if (typeof ctx.on === 'function') {
+      ctx.on('dispose', () => {
+        process.off('SIGUSR2', onCancelSignal)
+      })
+    }
+  }
+
   ctx.tools.register(
     defineTool({
       name: 'keeper_today',
@@ -118,6 +171,37 @@ export function apply(ctx) {
         return await get('/api/assistant/persons', {
           keyword: args.keyword,
           limit: args.limit,
+        })
+      },
+    }),
+  )
+
+  ctx.tools.register(
+    defineTool({
+      name: 'keeper_person_brief',
+      description:
+        '【优先使用·复合简报】一次拿齐某位联系人的完整信息：基础档案（预算/生日/圈层/阶段/近期日程）、人群标签(persona_tags)、全量去重禁忌(taboos)、已确认事实、近12个月往来与互动统计、关系温度与行动建议。' +
+        '需要了解某人全貌、准备选礼推品或判断是否适合打扰时，优先调用这 1 个工具替代连续调用 keeper_person + keeper_facts + keeper_ledger + keeper_temperature。',
+      parameters: {
+        person_id: {
+          type: 'integer',
+          description: '人的 id，从 keeper_find_person 拿',
+          required: true,
+        },
+        ledger_limit: {
+          type: 'integer',
+          description: '可选，近 12 个月往来最多返回几笔，默认 12',
+        },
+        fact_limit: {
+          type: 'integer',
+          description: '可选，已确认事实最多返回几条，默认 30',
+        },
+      },
+      output: jsonOutput('联系人完整档案简报（含禁忌、人群标签、近12月往来与关系温度）'),
+      async execute(args) {
+        return await get(`/api/assistant/persons/${args.person_id}/brief`, {
+          ledger_limit: args.ledger_limit,
+          fact_limit: args.fact_limit,
         })
       },
     }),

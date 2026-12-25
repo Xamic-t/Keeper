@@ -97,8 +97,8 @@ async def test_harness_prompt_versioned_with_temperature_sop_and_exposed_in_sett
     client: httpx.AsyncClient,
     single_user: Account,
 ) -> None:
-    """Harness 任务头已版本化到 v2_harness_task.md、含自然人话纪律与 keeper_temperature SOP。"""
-    assert stream_service.PROMPT_VERSION == "v3"
+    """Harness 任务头已版本化到 v4_harness_task.md、含自然人话纪律与 keeper_temperature SOP。"""
+    assert stream_service.PROMPT_VERSION == "v4"
     assert (stream_service.PROMPTS_DIR / "v2_harness_task.md").exists()
     prompt_path = stream_service.PROMPTS_DIR / f"{stream_service.PROMPT_VERSION}_harness_task.md"
     assert prompt_path.exists()
@@ -111,7 +111,7 @@ async def test_harness_prompt_versioned_with_temperature_sop_and_exposed_in_sett
     resp = await client.get("/api/settings")
     assert resp.status_code == 200
     versions = resp.json()["data"]["prompt_versions"]
-    assert versions["harness_task"] == "v3"
+    assert versions["harness_task"] == "v4"
 
 
 async def test_user_id_and_resource_id_are_keyword_only_guardrails(single_user: Account) -> None:

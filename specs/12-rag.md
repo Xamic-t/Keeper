@@ -316,8 +316,34 @@
 | `general_knowledge.list_categories` | 列出通用知识分类 | 未来管理/提示展示 |
 
 - **WHAT**：提供零外部依赖、零隐私的通用知识库工具 `keeper_general_knowledge`，支撑闲聊与礼仪/茶酒/人情世故咨询。
-- **WHO**：Harness 侧车（`v3_harness_task.md`）与降级对话（`v4_assistant.md`）。
+- **WHO**：Harness 侧车（`v3_harness_task.md` / `v4_harness_task.md`）与降级对话（`v4_assistant.md` / `v5_assistant.md`）。
 - **INPUT**：`q: str`、`category: str | None`、`limit: int`。
 - **OUTPUT**：`{query, category, total, items: [{code, category, title, summary, key_points, avoid, tags, score}]}`。
 - **HAPPY**：纯常识/闲聊无需绑定联系人，自然流畅回答；`keeper_general_knowledge` 与私域档案工具边界清晰。
 - **EDGE**：空查询返回分类前 N 条；无匹配返回空 `items` 不报错。
+
+---
+
+## v1.1.4 增补 · 复合只读工具 `keeper_person_brief`（压缩多跳工具调用）
+
+| 函数 | 一句话 | 被谁调用 |
+|---|---|---|
+| `conversation.get_person_brief` | 单次 RLS 安全聚合某人档案、人群标签、全量禁忌、已确认事实、近 12 个月往来与互动及关系温度 | `GET /api/assistant/persons/{person_id}/brief`（`keeper_person_brief`） |
+| `turn_budget.ToolCircuitBreaker` | 单轮工具调用 3 次同参数连续失败熔断器，抛出稳定 `ErrorCode.TOOL_CIRCUIT_OPEN` | `harness._Runtime.turn` |
+| `harness.cancel_turn` | 优雅取消指定用户的在途 Harness 轮次（`SIGUSR2` → 超时回退 `_stop`），防止 `dsh` 进程泄漏 | `assistant_stream.stream_events`、测试 |
+
+#### `conversation.get_person_brief(session, person_id: int, *, ledger_limit: int = 12, fact_limit: int = 30) -> dict[str, Any]`
+
+1) **WHAT** —— 一次聚合返回单个联系人的完整档案简报（基础档案 + `persona_tags` + 全量去重禁忌 + 已确认事实 + 近 12 个月往来与互动统计 + 关系温度与 2×2 落点），把原先 `keeper_person` + `keeper_facts` + `keeper_ledger` + `keeper_temperature` 4–5 跳工具调用压缩为 1 次调用。
+2) **WHO** —— `GET /api/assistant/persons/{person_id}/brief`（供 Harness `keeper_person_brief` 工具调用）。
+3) **INPUT** —— RLS 作用域 `session`、`person_id: int`、可选 `ledger_limit`（1..50，默认 12）、`fact_limit`（1..50，默认 30）。
+4) **OUTPUT** —— `{person_id, profile, persona_tags, taboos, facts, ledger_12m, interactions, temperature}`；全量字段均为最小可读集合，不暴露内部敏感字段。
+5) **HAPPY** ——
+   - 复用 `person_service.get_person_detail` 校验已确认状态与存在性（RLS 隔离，不写 `where user_id`）
+   - 合并 `relationship.taboo` 与 `facts(status='confirmed', category='taboo')` 生成零遗漏去重 `taboos`
+   - 仅返回 `status='confirmed'` 事实（严格排除 `pending` / `revoked` / `rejected`）
+   - 聚合近 365 天 `status='confirmed'` 往来明细、收支合计与未结清数，以及近 12 个月有效互动数与距上次互动天数
+   - 读取 `temperature_service.read(session, person_id)` 返回关系温度与行动落点（泛客池或冷启动返回 `insufficient=True`）
+6) **EDGE** ——
+   - 不存在、待确认或跨用户 `person_id` → 统一返回 404（`ErrorCode.NOT_FOUND`）
+   - 无往来/无事实/冷启动联系人 → 各数组返回空列表、温度返回 `insufficient=True`，绝不报错或编造分数。

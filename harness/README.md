@@ -50,12 +50,14 @@ cd harness
 `KEEPER_ASSISTANT_TOKEN`（`v1.<uid>.<exp>.<sig>`，2 小时有效）、
 `DEEPSEEK_API_KEY`。**不要**再往 `harness/.env` 里写 token。
 
-## 工具清单（10 个）
+## 工具清单（15 个）
 
 | 类型 | 工具 | 打到哪个接口 |
 |---|---|---|
-| 读 | `keeper_today` / `keeper_find_person` / `keeper_person` / `keeper_facts` / `keeper_ledger` / `keeper_search` | `GET /api/assistant/*` |
+| 读 | `keeper_today` / `keeper_find_person` / `keeper_person_brief`（复合简报，1 跳替代 4-5 跳）/ `keeper_person` / `keeper_facts` / `keeper_ledger` / `keeper_search` / `keeper_products` / `keeper_recommendations` / `keeper_temperature` / `keeper_general_knowledge` | `GET /api/assistant/*` |
 | 写 | `keeper_create_todo` / `keeper_create_event` / `keeper_add_fact` / `keeper_create_ledger` | `POST /api/assistant/actions` |
+
+> **v1.1.4 增量流与优雅停止**：`keeper-tools/index.js` 在进程内订阅 `agent/assistant-stream`，将可见 `text-delta` 以 `session.delta` JSON-RPC 通知逐 token 推给主服务 SSE（过滤 `reasoning-delta`）；并监听 `SIGUSR2` 原地调用 `agent.cancel({ kind: 'user' })`，在不杀死常驻 `dsh` 进程的前提下立即停止本轮生成。
 
 写动作受白名单、人名识别、一轮 ≤3（`services/turn_budget.py`）、10 分钟幂等窗口约束。
 `cordis.patch.yml` 按插件 id 关掉 bash / fs / web / subagent 等本机工具 ——
