@@ -1,6 +1,136 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { nextTick } from 'vue'
+import {
+  createRouter,
+  createWebHistory,
+  type RouteLocationNormalized,
+  type Router,
+} from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
+
+type ViewTransitionLike = {
+  ready?: Promise<unknown>
+  finished?: Promise<unknown>
+  skipTransition?: () => void
+}
+
+type DocumentWithViewTransition = Document & {
+  startViewTransition?: (updateCallback: () => Promise<void> | void) => ViewTransitionLike
+}
+
+export type TransitionDirection = 'tab' | 'forward' | 'back'
+
+const DETAIL_ROUTES = new Set(['person', 'confirm', 'settings', 'todos', 'ledger', 'ingest'])
+
+export function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export function resolveTransitionDirection(
+  to: Pick<RouteLocationNormalized, 'name' | 'path'>,
+  from: Pick<RouteLocationNormalized, 'name' | 'path'>,
+): TransitionDirection {
+  const toName = String(to.name ?? '')
+  const fromName = String(from.name ?? '')
+  const toIsDetail = DETAIL_ROUTES.has(toName)
+  const fromIsDetail = DETAIL_ROUTES.has(fromName)
+  if (toIsDetail && !fromIsDetail) return 'forward'
+  if (!toIsDetail && fromIsDetail) return 'back'
+  return 'tab'
+}
+
+export function shouldUseViewTransition(
+  to: Pick<RouteLocationNormalized, 'path' | 'matched'>,
+  from: Pick<RouteLocationNormalized, 'path' | 'matched'>,
+  doc: DocumentWithViewTransition | undefined = typeof document !== 'undefined'
+    ? (document as DocumentWithViewTransition)
+    : undefined,
+): boolean {
+  if (!doc || typeof doc.startViewTransition !== 'function') return false
+  if (prefersReducedMotion()) return false
+  if (from.matched.length === 0) return false
+  if (to.path === from.path) return false
+  return true
+}
+
+/**
+ * 为 Vue Router 挂载原生 View Transitions API 路由过渡；
+ * 浏览器不支持、开启 prefers-reduced-motion、或转场抛错时零阻塞优雅降级。
+ */
+export function setupViewTransitions(
+  targetRouter: Router,
+  doc: DocumentWithViewTransition | undefined = typeof document !== 'undefined'
+    ? (document as DocumentWithViewTransition)
+    : undefined,
+) {
+  let finishUpdate: (() => void) | null = null
+
+  function releasePending() {
+    if (finishUpdate) {
+      const done = finishUpdate
+      finishUpdate = null
+      done()
+    }
+  }
+
+  targetRouter.beforeResolve((to, from) => {
+    releasePending()
+    if (!shouldUseViewTransition(to, from, doc) || !doc?.startViewTransition) {
+      return true
+    }
+
+    const direction = resolveTransitionDirection(to, from)
+    if (doc.documentElement) {
+      doc.documentElement.dataset.vtDirection = direction
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let resolved = false
+      const safeResolve = () => {
+        if (!resolved) {
+          resolved = true
+          resolve(true)
+        }
+      }
+
+      try {
+        const vt = doc.startViewTransition!(
+          () =>
+            new Promise<void>((done) => {
+              finishUpdate = done
+              safeResolve()
+            }),
+        )
+        vt.ready?.catch(() => {
+          releasePending()
+          safeResolve()
+        })
+        vt.finished?.finally(() => {
+          if (doc.documentElement?.dataset.vtDirection === direction) {
+            delete doc.documentElement.dataset.vtDirection
+          }
+        })
+      } catch {
+        if (doc.documentElement) {
+          delete doc.documentElement.dataset.vtDirection
+        }
+        releasePending()
+        safeResolve()
+      }
+    })
+  })
+
+  targetRouter.afterEach(async () => {
+    if (!finishUpdate) return
+    await nextTick()
+    releasePending()
+  })
+
+  targetRouter.onError(() => {
+    releasePending()
+  })
+}
 
 const router = createRouter({
   history: createWebHistory(),
@@ -49,5 +179,7 @@ router.beforeEach(async (to) => {
   if (to.meta.ownerOnly && user.role !== 'owner') return { name: 'assistant' }
   return true
 })
+
+setupViewTransitions(router)
 
 export default router

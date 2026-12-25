@@ -1,0 +1,443 @@
+/* ============================================================================
+ * Keeper v1.1.3 · Apple-grade Motion & Micro-interaction Primitives
+ * 纯 CSS + 物理弹簧曲线，零重依赖，全量尊重 prefers-reduced-motion: reduce。
+ * ============================================================================ */
+
+/* ---- 1. Tactile Press（物理按压微缩放）---- */
+.k-tactile {
+  transition:
+    transform var(--duration-snappy) var(--ease-spring-snappy),
+    background-color 150ms var(--ease-apple),
+    color 150ms var(--ease-apple),
+    border-color 150ms var(--ease-apple),
+    opacity 150ms var(--ease-apple);
+}
+
+.k-tactile:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(0.97);
+  transition-duration: var(--duration-instant);
+  transition-timing-function: var(--ease-apple);
+}
+
+/* ---- 2. Sliding Pill（分段控件 / Tabs / 导航胶囊滑块）---- */
+.k-sliding-pill {
+  pointer-events: none;
+  will-change: transform, width, height;
+}
+
+.k-sliding-pill-animated {
+  transition:
+    transform var(--duration-snappy) var(--ease-spring-snappy),
+    width var(--duration-snappy) var(--ease-spring-snappy),
+    height var(--duration-snappy) var(--ease-spring-snappy),
+    opacity 160ms var(--ease-apple);
+}
+
+/* ---- 3. Checkmark SVG Spring Stroke-Dashoffset + 轻弹 ---- */
+@keyframes k-check-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes k-check-stroke {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0.4;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.k-check-root {
+  transition:
+    transform var(--duration-snappy) var(--ease-spring-snappy),
+    background-color 180ms var(--ease-apple),
+    border-color 180ms var(--ease-apple),
+    color 180ms var(--ease-apple);
+}
+
+.k-check-root:active:not(:disabled) {
+  transform: scale(0.92);
+  transition-duration: 90ms;
+}
+
+.k-check-root[data-state='checked'] {
+  animation: k-check-pop var(--duration-bounce) var(--ease-spring-bounce) both;
+}
+
+.k-check-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: k-check-stroke 300ms var(--ease-spring-snappy) both;
+}
+
+/* ---- 4. Sheet 弹性开合（进入弹簧 + 退出收口）---- */
+@keyframes k-sheet-overlay-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes k-sheet-overlay-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes k-sheet-up-enter {
+  from {
+    opacity: 0.5;
+    transform: translate3d(0, 32px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes k-sheet-up-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0) scale(0.985);
+  }
+}
+
+@keyframes k-sheet-right-enter {
+  from {
+    opacity: 0.65;
+    transform: translate3d(32px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes k-sheet-right-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+}
+
+@keyframes k-sheet-center-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes k-sheet-center-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+}
+
+.k-sheet-elastic.k-sheet-overlay[data-state='open'] {
+  animation: k-sheet-overlay-enter 200ms var(--ease-apple) both;
+}
+
+.k-sheet-elastic.k-sheet-overlay[data-state='closed'] {
+  animation: k-sheet-overlay-exit 180ms var(--ease-apple) forwards;
+}
+
+.k-sheet-elastic.k-sheet-drawer[data-state='open'],
+.k-sheet-elastic.k-sheet-center[data-state='open'] {
+  animation: k-sheet-up-enter var(--duration-gentle) var(--ease-spring-gentle) both;
+}
+
+.k-sheet-elastic.k-sheet-drawer[data-state='closed'],
+.k-sheet-elastic.k-sheet-center[data-state='closed'] {
+  animation: k-sheet-up-exit 200ms var(--ease-apple) forwards;
+}
+
+@media (min-width: 900px) {
+  .k-sheet-elastic.k-sheet-drawer[data-state='open'] {
+    animation: k-sheet-right-enter var(--duration-gentle) var(--ease-spring-gentle) both;
+  }
+
+  .k-sheet-elastic.k-sheet-drawer[data-state='closed'] {
+    animation: k-sheet-right-exit 190ms var(--ease-apple) forwards;
+  }
+
+  .k-sheet-elastic.k-sheet-center[data-state='open'] {
+    animation: k-sheet-center-enter var(--duration-snappy) var(--ease-spring-snappy) both;
+  }
+
+  .k-sheet-elastic.k-sheet-center[data-state='closed'] {
+    animation: k-sheet-center-exit 170ms var(--ease-apple) forwards;
+  }
+}
+
+/* ---- 5. FLIP 列表平滑重排（TodayView 待办勾选/插入零跳动）---- */
+.k-flip-list-container {
+  position: relative;
+  overflow-anchor: auto;
+}
+
+.k-flip-list-move {
+  transition: transform var(--duration-gentle) var(--ease-spring-gentle);
+}
+
+.k-flip-list-enter-active {
+  transition:
+    opacity 220ms var(--ease-apple),
+    transform var(--duration-snappy) var(--ease-spring-snappy);
+}
+
+.k-flip-list-leave-active {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    opacity 180ms var(--ease-apple),
+    transform 220ms var(--ease-apple);
+}
+
+.k-flip-list-enter-from {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.985);
+}
+
+.k-flip-list-leave-to {
+  opacity: 0;
+  transform: translate3d(12px, 0, 0) scale(0.98);
+}
+
+/* 展开/收起轻过渡 */
+.k-collapse-enter-active,
+.k-collapse-leave-active {
+  transition:
+    opacity 200ms var(--ease-apple),
+    transform 240ms var(--ease-spring-gentle);
+  transform-origin: top center;
+}
+
+.k-collapse-enter-from,
+.k-collapse-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+}
+
+/* ---- 6. Calendar Hover Preview Popover（配合 Safe Triangle）---- */
+@keyframes k-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.k-popover-spring {
+  animation: k-popover-in 200ms var(--ease-spring-snappy) both;
+  transform-origin: top left;
+}
+
+/* ---- 7. Shimmer Skeleton 微光扫掠（纸/夜双主题低噪校准）---- */
+@keyframes k-shimmer-sweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.k-skeleton-shimmer .k-skeleton-bar {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-grouped);
+  animation: none;
+  opacity: 0.85;
+}
+
+.k-skeleton-shimmer .k-skeleton-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    var(--shimmer-highlight) 50%,
+    transparent 80%
+  );
+  animation: k-shimmer-sweep 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: var(--shimmer-delay, 0ms);
+  will-change: transform;
+}
+
+/* ---- 8. View Transitions API 路由转场 ---- */
+@keyframes k-vt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes k-vt-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes k-vt-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes k-vt-slide-out-left {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+}
+
+@keyframes k-vt-slide-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes k-vt-slide-out-right {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(10px, 0, 0);
+  }
+}
+
+::view-transition-old(root) {
+  animation: k-vt-fade-out 160ms var(--ease-apple) both;
+}
+
+::view-transition-new(root) {
+  animation: k-vt-fade-in 220ms var(--ease-spring-gentle) both;
+}
+
+:root[data-vt-direction='forward']::view-transition-old(root) {
+  animation: k-vt-slide-out-left 180ms var(--ease-apple) both;
+}
+
+:root[data-vt-direction='forward']::view-transition-new(root) {
+  animation: k-vt-slide-in-right 260ms var(--ease-spring-gentle) both;
+}
+
+:root[data-vt-direction='back']::view-transition-old(root) {
+  animation: k-vt-slide-out-right 180ms var(--ease-apple) both;
+}
+
+:root[data-vt-direction='back']::view-transition-new(root) {
+  animation: k-vt-slide-in-left 260ms var(--ease-spring-gentle) both;
+}
+
+/* ---- 9. 全局 prefers-reduced-motion: reduce 严格降级 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .k-tactile,
+  .k-check-root,
+  .k-sliding-pill-animated,
+  .k-flip-list-move,
+  .k-flip-list-enter-active,
+  .k-flip-list-leave-active,
+  .k-collapse-enter-active,
+  .k-collapse-leave-active {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+
+  .k-tactile:active,
+  .k-check-root:active {
+    transform: none !important;
+  }
+
+  .k-check-path {
+    animation: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+
+  .k-popover-spring {
+    animation: none !important;
+  }
+
+  .k-skeleton-shimmer .k-skeleton-bar {
+    opacity: 0.72;
+  }
+
+  .k-skeleton-shimmer .k-skeleton-bar::after {
+    display: none !important;
+    animation: none !important;
+  }
+
+  .k-sheet-elastic.k-sheet-overlay[data-state='open'],
+  .k-sheet-elastic.k-sheet-overlay[data-state='closed'],
+  .k-sheet-elastic.k-sheet-drawer[data-state='open'],
+  .k-sheet-elastic.k-sheet-drawer[data-state='closed'],
+  .k-sheet-elastic.k-sheet-center[data-state='open'],
+  .k-sheet-elastic.k-sheet-center[data-state='closed'] {
+    animation-duration: 0.01ms !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

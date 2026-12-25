@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { BUSINESS_NAV } from '@/nav'
@@ -57,6 +57,94 @@ const ingestMounted = ref(false)
 const searchOpen = ref(false)
 const searchMounted = ref(false)
 
+// ── 桌面侧栏 & 手机底栏 Sliding Pill 指示器 ──────────────────
+const desktopNavRef = ref<HTMLElement | null>(null)
+const mobileNavRef = ref<HTMLElement | null>(null)
+
+const desktopPill = ref({ y: 0, h: 0, ready: false, animated: false })
+const mobilePill = ref({ x: 0, w: 0, ready: false, animated: false })
+
+let navResizeObserver: ResizeObserver | null = null
+
+const desktopPillStyle = computed(() => {
+  if (!desktopPill.value.ready || desktopPill.value.h <= 0) {
+    return { opacity: '0', height: '0px', transform: 'translate3d(0, 0, 0)' }
+  }
+  return {
+    opacity: '1',
+    height: `${desktopPill.value.h}px`,
+    transform: `translate3d(0, ${desktopPill.value.y}px, 0)`,
+  }
+})
+
+const mobilePillStyle = computed(() => {
+  if (!mobilePill.value.ready || mobilePill.value.w <= 0) {
+    return { opacity: '0', width: '0px', transform: 'translate3d(0, 0, 0)' }
+  }
+  return {
+    opacity: '1',
+    width: `${mobilePill.value.w}px`,
+    transform: `translate3d(${mobilePill.value.x}px, 0, 0)`,
+  }
+})
+
+function measureNavPills() {
+  const dNav = desktopNavRef.value
+  if (dNav) {
+    const active = dNav.querySelector<HTMLElement>('[aria-current="page"]')
+    if (active && active.offsetHeight > 0) {
+      const wasReady = desktopPill.value.ready
+      desktopPill.value = {
+        ...desktopPill.value,
+        y: active.offsetTop,
+        h: active.offsetHeight,
+        ready: true,
+      }
+      if (!wasReady) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            desktopPill.value = { ...desktopPill.value, animated: true }
+          })
+        } else {
+          desktopPill.value = { ...desktopPill.value, animated: true }
+        }
+      }
+    } else {
+      desktopPill.value = { ...desktopPill.value, ready: false }
+    }
+  }
+
+  const mNav = mobileNavRef.value
+  if (mNav) {
+    const active = mNav.querySelector<HTMLElement>('[aria-current="page"]')
+    if (active && active.offsetWidth > 0) {
+      const inset = 6
+      const wasReady = mobilePill.value.ready
+      mobilePill.value = {
+        ...mobilePill.value,
+        x: active.offsetLeft + inset,
+        w: Math.max(0, active.offsetWidth - inset * 2),
+        ready: true,
+      }
+      if (!wasReady) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            mobilePill.value = { ...mobilePill.value, animated: true }
+          })
+        } else {
+          mobilePill.value = { ...mobilePill.value, animated: true }
+        }
+      }
+    } else {
+      mobilePill.value = { ...mobilePill.value, ready: false }
+    }
+  }
+}
+
+watch(activeNav, () => {
+  void nextTick(measureNavPills)
+})
+
 function openIngest() {
   if (route.name === 'ingest') return
   ingestMounted.value = true
@@ -109,6 +197,14 @@ function onGlobalKeydown(event: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('keeper:open-search', openSearch)
+  void nextTick(() => {
+    measureNavPills()
+    if (typeof ResizeObserver !== 'undefined') {
+      navResizeObserver = new ResizeObserver(() => measureNavPills())
+      if (desktopNavRef.value) navResizeObserver.observe(desktopNavRef.value)
+      if (mobileNavRef.value) navResizeObserver.observe(mobileNavRef.value)
+    }
+  })
   if (auth.user && !todayBadge.loaded) {
     void todayStore
       .fetchToday()
@@ -120,6 +216,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('keeper:open-search', openSearch)
+  navResizeObserver?.disconnect()
+  navResizeObserver = null
 })
 </script>
 
@@ -156,7 +254,7 @@ onUnmounted(() => {
         <button
           type="button"
           data-testid="global-search-trigger"
-          class="flex h-[36px] w-full items-center justify-between rounded-[var(--radius-sm)] bg-[var(--bg-grouped)] px-3 text-[13px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+          class="k-tactile flex h-[36px] w-full items-center justify-between rounded-[var(--radius-sm)] bg-[var(--bg-grouped)] px-3 text-[13px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
           @click="openSearch"
         >
           <span class="flex items-center gap-2">
@@ -167,16 +265,25 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <nav aria-label="主导航" class="flex flex-col gap-0.5">
+      <nav ref="desktopNavRef" aria-label="主导航" class="relative flex flex-col gap-0.5">
+        <span
+          aria-hidden="true"
+          data-testid="nav-sliding-pill-desktop"
+          class="k-sliding-pill absolute top-0 right-0 left-0 z-0 rounded-[var(--radius-sm)] bg-[var(--accent-soft)]"
+          :class="desktopPill.animated ? 'k-sliding-pill-animated' : ''"
+          :style="desktopPillStyle"
+        />
         <RouterLink
           v-for="item in navItems"
           :key="item.name"
           :to="{ name: item.name }"
           :aria-current="activeNav === item.name ? 'page' : undefined"
-          class="relative flex h-[38px] items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 text-[14.5px] transition-colors"
+          class="k-tactile relative z-[1] flex h-[38px] items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 text-[14.5px]"
           :class="
             activeNav === item.name
-              ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+              ? desktopPill.ready
+                ? 'font-semibold text-[var(--accent)]'
+                : 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]'
           "
         >
@@ -293,7 +400,7 @@ onUnmounted(() => {
       v-if="!hideFab"
       type="button"
       aria-label="投喂"
-      class="fixed right-4 bottom-[calc(74px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-1.5 rounded-full bg-[var(--accent)] pr-5 pl-4 text-[15px] font-semibold text-white shadow-[var(--shadow-popover)] transition-transform active:scale-95 @[900px]/app:hidden"
+      class="k-tactile fixed right-4 bottom-[calc(74px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-1.5 rounded-full bg-[var(--accent)] pr-5 pl-4 text-[15px] font-semibold text-white shadow-[var(--shadow-popover)] @[900px]/app:hidden"
       @click="openIngest"
     >
       <KIcon name="plus" :size="19" :stroke-width="2.4" />
@@ -306,17 +413,25 @@ onUnmounted(() => {
 
     <SearchSheet v-if="searchMounted" v-model:open="searchOpen" />
 
-    <!-- 手机底部 5 tab 磨砂导航（无 pending 红标） -->
+    <!-- 手机底部 5 tab 磨砂导航（无 pending 红标 + 底部胶囊滑块） -->
     <nav
+      ref="mobileNavRef"
       aria-label="主导航"
       class="hig-chrome fixed inset-x-0 bottom-0 z-20 flex border-t border-[var(--border-hairline)] px-1 pt-1 pb-[max(0.45rem,env(safe-area-inset-bottom))] @[900px]/app:hidden"
     >
+      <span
+        aria-hidden="true"
+        data-testid="nav-sliding-pill-mobile"
+        class="k-sliding-pill absolute top-1.5 left-0 z-0 h-[44px] rounded-[12px] bg-[var(--accent-soft)]"
+        :class="mobilePill.animated ? 'k-sliding-pill-animated' : ''"
+        :style="mobilePillStyle"
+      />
       <RouterLink
         v-for="item in navItems"
         :key="item.name"
         :to="{ name: item.name }"
         :aria-current="activeNav === item.name ? 'page' : undefined"
-        class="relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors"
+        class="k-tactile relative z-[1] flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium"
         :class="
           activeNav === item.name
             ? 'text-[var(--accent)]'
