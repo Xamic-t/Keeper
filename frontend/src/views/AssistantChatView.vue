@@ -167,14 +167,14 @@ async function onBodyClick(event: MouseEvent) {
 
 let alive = true
 let activeController: AbortController | null = null
-let userStoppedStream = false
+const userStoppedControllers = new WeakSet<AbortController>()
 function abortActiveStream() {
   activeController?.abort()
   activeController = null
 }
 function stopGenerating() {
   if (!activeController) return
-  userStoppedStream = true
+  userStoppedControllers.add(activeController)
   abortActiveStream()
 }
 onUnmounted(() => {
@@ -380,8 +380,8 @@ async function deliverStream(bubble: Bubble) {
 
   const csrf = csrfToken()
   const controller = new AbortController()
-  userStoppedStream = false
   activeController = controller
+  const wasStopped = () => userStoppedControllers.has(controller)
   let idleTimer = window.setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS)
   const resetIdle = () => {
     window.clearTimeout(idleTimer)
@@ -407,7 +407,7 @@ async function deliverStream(bubble: Bubble) {
   } catch (err) {
     release()
     if (err instanceof DOMException && err.name === 'AbortError') {
-      if (userStoppedStream) {
+      if (wasStopped()) {
         bubble.status = 'ok'
         return
       }
@@ -520,7 +520,10 @@ async function deliverStream(bubble: Bubble) {
           if (code === 'TOOL_CIRCUIT_OPEN') {
             live.notice = '工具连续多次失败，已自动触发熔断保护'
             if (!live.content) {
-              live.content = '刚才调用档案工具连续失败 3 次，已自动停止本次执行，请稍后再试或换一种问法。'
+              live.content = String(
+                event.message ||
+                  '刚才调用工具连续失败 3 次，已自动停止本次执行，请稍后再试或换一种问法。',
+              )
             }
           } else if (!live.content) {
             live.content = String(event.message ?? '这次执行遇到异常，请重试。')
@@ -541,7 +544,7 @@ async function deliverStream(bubble: Bubble) {
       await scrollToBottom()
     }
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError' && userStoppedStream) {
+    if (err instanceof DOMException && err.name === 'AbortError' && wasStopped()) {
       live.streaming = false
       live.notice = '已停止生成'
       live.seconds = Math.round((performance.now() - startedAt) / 100) / 10
@@ -558,8 +561,8 @@ async function deliverStream(bubble: Bubble) {
 
   live.streaming = false
   if (!live.content) {
-    live.content = userStoppedStream ? '已停止本次生成。' : '这次没拿到回复，点重试再问一次。'
-    live.status = userStoppedStream ? 'ok' : 'failed'
+    live.content = wasStopped() ? '已停止本次生成。' : '这次没拿到回复，点重试再问一次。'
+    live.status = wasStopped() ? 'ok' : 'failed'
   }
 }
 

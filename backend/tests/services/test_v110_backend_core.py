@@ -225,20 +225,20 @@ def test_chat_intent_and_natural_prompts() -> None:
     )
     assert chat_intent.classify_chat_intent("店里有哪些无糖甜点？").intent == "query"
 
-    assert assistant_stream.PROMPT_VERSION == "v3"
+    assert assistant_stream.PROMPT_VERSION == "v4"
     task = assistant_stream.build_task(
         "白茶怎么泡",
         "",
         intent_hint=assistant_stream._INTENT_HINTS["general_chat"],
     )
     assert "keeper_general_knowledge" in task
-    assert "私域客户档案工具" in task
-    assert "通用知识库工具" in task
+    assert "私域客户工具" in task
+    assert "通用知识工具" in task
 
-    assert conversation.PROMPT_VERSION == "v4"
+    assert conversation.PROMPT_VERSION == "v5"
     native_prompt = conversation.render_prompt({"通用知识参考": [{"title": "白茶"}]})
     assert "通用知识参考" in native_prompt
-    assert "严禁在闲聊或通用咨询时强求用户绑定联系人" in native_prompt
+    assert "闲聊与通用咨询绝不强求绑定联系人" in native_prompt
 
     assert harness.TOOL_LABELS["keeper_general_knowledge"] == "查通用礼仪知识"
     assert harness._summary("keeper_general_knowledge", '{"items":[{},{}]}') == "参考 2 条通用知识"

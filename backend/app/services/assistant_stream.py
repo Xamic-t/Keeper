@@ -229,6 +229,7 @@ async def stream_events(
         prompt_version=PROMPT_VERSION,
     )
     decision = chat_intent.classify_chat_intent(text)
+    completed = False
     try:
         if quota_warning:
             yield {"type": "notice", "text": quota_warning}
@@ -241,6 +242,8 @@ async def stream_events(
                 async for event in _emit_routed_turn(
                     tracker, "product_import_stage", "识别商品清单并暂存待审核", staged_turn
                 ):
+                    if event.get("type") == "done":
+                        completed = True
                     yield event
                 return
 
@@ -251,6 +254,8 @@ async def stream_events(
             async for event in _emit_routed_turn(
                 tracker, "chat_ingest", "按聊天材料抽取待确认事实", ingest_turn
             ):
+                if event.get("type") == "done":
+                    completed = True
                 yield event
             return
 
@@ -261,6 +266,7 @@ async def stream_events(
             async for event in _native_events(user_id, text):
                 tracker.observe(event)
                 yield event
+            completed = True
             yield {"type": "done"}
             return
 
@@ -301,6 +307,7 @@ async def stream_events(
                 "tool": exc.tool,
             }
             tracker.session_id = harness.session_id_for(user_id)
+            completed = True
             yield {"type": "done"}
             return
         except harness.HarnessError as exc:
@@ -315,8 +322,9 @@ async def stream_events(
 
         # dsh 可能因为 session id 撞车自己换过一个，取最终值记进审计
         tracker.session_id = harness.session_id_for(user_id)
+        completed = True
         yield {"type": "done"}
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, GeneratorExit):
         tracker.stop_reason = "aborted"
         tracker.session_id = harness.session_id_for(user_id)
         raise
@@ -324,6 +332,8 @@ async def stream_events(
         tracker.fail(exc)
         raise
     finally:
+        if not completed and tracker.stop_reason is None and tracker.status == "ok":
+            tracker.stop_reason = "aborted"
         # 先收掉活跃轮再落审计：两个都是这一轮的收尾，顺序不影响用户看到的内容
         turn_budget.close(user_id, tracker.run_id)
         with contextlib.suppress(asyncio.CancelledError):

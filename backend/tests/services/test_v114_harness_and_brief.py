@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ import pytest
 from app.core.errors import AppError, ErrorCode
 from app.models.fact import Fact
 from app.services import assistant_stream, conversation, harness, ledger, person, turn_budget
+from eval_engine.suites import harness_suite
 from tests.conftest import Account, rls_session
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
@@ -418,6 +419,8 @@ async def test_get_person_brief_aggregates_all_fields_and_filters_revoked_and_ol
     assert "喜欢重辣（已撤销）" not in fact_contents
     assert brief["ledger_12m"]["count_12m"] == 1
     assert len(brief["ledger_12m"]["recent"]) == 1
+    assert Decimal(brief["ledger_12m"]["total_in"]) == Decimal("328.00")
+    assert Decimal(brief["ledger_12m"]["total_out"]) == Decimal("0")
     assert brief["ledger_12m"]["recent"][0]["note"] == "近12月白茶订单"
     assert "insufficient" in brief["temperature"]
 
@@ -427,3 +430,190 @@ async def test_get_person_brief_aggregates_all_fields_and_filters_revoked_and_ol
             await conversation.get_person_brief(session_b, pid)
         assert exc_info.value.code == ErrorCode.NOT_FOUND
         assert exc_info.value.status_code == 404
+
+
+# ── 5. P1/P2 评审回归测试 ─────────────────────────────────────────────
+
+
+async def test_cancel_turn_coordinates_with_active_turn_without_fallback_or_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发 cancel_turn() 不抢读事件队列、不杀 dsh、不抛 HarnessError，也不降级内置对话。"""
+    cleaned: list[str] = []
+    monkeypatch.setattr(
+        harness, "_cleanup_session_files", lambda sid: cleaned.append(sid) or 1
+    )
+
+    rt = harness._Runtime(user_id=77)
+    rt.session_id = "sess-race-1"
+    fake_proc = _FakeProc()
+    rt.proc = fake_proc  # type: ignore[assignment]
+    rt._stable = True
+    monkeypatch.setitem(harness._runtimes, 77, rt)
+
+    prompt_sent = asyncio.Event()
+
+    async def fake_ensure_started() -> None:
+        return None
+
+    async def fake_request(method: str, params: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        prompt_sent.set()
+        return {"result": {"messageId": "m1"}}
+
+    monkeypatch.setattr(rt, "ensure_started", fake_ensure_started)
+    monkeypatch.setattr(rt, "_request", fake_request)
+
+    events: list[dict[str, Any]] = []
+
+    async def run_turn() -> None:
+        async for ev in rt.turn("先别回"):
+            events.append(ev)
+
+    turn_task = asyncio.create_task(run_turn())
+    await prompt_sent.wait()
+    await asyncio.sleep(0.01)
+
+    cancel_task = asyncio.create_task(harness.cancel_turn(77))
+    await asyncio.sleep(0.01)
+    # 模拟 SIGUSR2 后 dsh 在零 token 情况下发出 turn/end(aborted)
+    await rt._events.put(
+        {
+            "method": "session.event",
+            "params": {
+                "sessionId": "sess-race-1",
+                "event": {"type": "turn/end", "data": {"reason": {"kind": "aborted"}}},
+            },
+        }
+    )
+
+    assert await cancel_task is True
+    await turn_task
+    assert fake_proc.killed is False
+    if hasattr(signal, "SIGUSR2"):
+        assert signal.SIGUSR2 in fake_proc.signals
+    assert cleaned == ["sess-race-1"]
+    assert rt.session_id != "sess-race-1"
+    telemetry = next(ev for ev in events if ev["type"] == "telemetry")
+    assert telemetry["stop_reason"] == "aborted"
+    assert not any(ev["type"] == "final" for ev in events)
+    harness._runtimes.pop(77, None)
+
+
+async def test_stream_events_records_aborted_on_generator_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """客户端断开触发 GeneratorExit（aclose）时，agent_runs.stop_reason 必须落 aborted。"""
+    monkeypatch.setattr(harness, "available", lambda: True)
+    monkeypatch.setattr(harness, "is_warm", lambda _uid: True)
+    monkeypatch.setattr(harness, "session_id_for", lambda _uid: "sess-abort")
+
+    captured: list[str | None] = []
+
+    async def fake_persist(self: assistant_stream.agent_runs.TurnTracker) -> None:
+        captured.append(self.stop_reason)
+
+    async def slow_harness_events(*args: Any, **kwargs: Any):
+        yield {
+            "type": "tool_call",
+            "tool": "keeper_person_brief",
+            "label": "读完整档案",
+            "args": {},
+            "callId": "c1",
+        }
+        yield {"type": "token", "text": "正在查询…"}
+        yield {"type": "final", "text": "不该到达"}
+
+    monkeypatch.setattr(assistant_stream, "_harness_events", slow_harness_events)
+    monkeypatch.setattr(assistant_stream.agent_runs.TurnTracker, "persist", fake_persist)
+
+    gen = assistant_stream.stream_events(user_id=88, text="查一下王姐")
+    first = await anext(gen)
+    assert first["type"] == "tool_call"
+    await gen.aclose()
+
+    assert captured == ["aborted"]
+
+
+async def test_get_person_brief_unsettled_and_local_tz_days(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """unsettled/total_in/total_out 走 12m SQL 聚合（不受 ledger_limit 截断），天数按北京时区算。"""
+    # 北京时间 2026-12-26 01:00（UTC 2026-12-25 17:00）
+    monkeypatch.setattr(conversation, "local_today", lambda: date(2026, 12, 26))
+    async with rls_session(single_user.id) as session:
+        summary = await person.create_person(
+            session, single_user.id, nickname="陈总", roles=["customer"]
+        )
+        pid = summary.person.id
+        assert pid is not None
+        # 设为 UTC 2026-12-25 17:00 = 北京时间 2026-12-26 01:00（当天 → days_since_last 应为 0）
+        summary.relationship.last_interaction_at = datetime(2026, 12, 25, 17, 0, tzinfo=UTC)
+        session.add(summary.relationship)
+        await session.commit()
+        for idx in range(3):
+            await ledger.create_ledger(
+                session,
+                single_user.id,
+                person_id=pid,
+                direction="in",
+                kind="payment",
+                amount=Decimal("100.00"),
+                occurred_at=date(2026, 12, 10) - timedelta(days=idx),
+                note=f"近12月未结 {idx}",
+            )
+        await ledger.create_ledger(
+            session,
+            single_user.id,
+            person_id=pid,
+            direction="out",
+            kind="gift",
+            amount=Decimal("50.00"),
+            occurred_at=date(2026, 12, 5),
+            note="近12月送礼",
+        )
+        # 超过 12 月的大额旧单不计入 12m 合计
+        await ledger.create_ledger(
+            session,
+            single_user.id,
+            person_id=pid,
+            direction="in",
+            kind="order",
+            amount=Decimal("900.00"),
+            occurred_at=date(2025, 1, 1),
+            note="旧订单",
+        )
+
+    async with rls_session(single_user.id) as session:
+        brief = await conversation.get_person_brief(session, pid, ledger_limit=1)
+
+    assert len(brief["ledger_12m"]["recent"]) == 1
+    assert brief["ledger_12m"]["count_12m"] == 4
+    assert brief["ledger_12m"]["unsettled"] == 4
+    assert Decimal(brief["ledger_12m"]["total_in"]) == Decimal("300.00")
+    assert Decimal(brief["ledger_12m"]["total_out"]) == Decimal("50.00")
+    assert brief["interactions"]["days_since_last"] == 0
+
+
+def test_harness_suite_persons_facts_defaults_missing_status_to_confirmed() -> None:
+    """persons[].facts 缺省 status 视为 confirmed，revoked 严格过滤。"""
+    case = {
+        "case_code": "TEST-FACTS",
+        "input_payload": {"query": "推荐礼物"},
+        "fixture_seed": {
+            "persons": [
+                {
+                    "nickname": "林姐",
+                    "facts": [
+                        {"content": "爱喝白茶"},
+                        {"content": "已确认禁忌", "status": "confirmed"},
+                        {"content": "作废偏好", "status": "revoked"},
+                    ],
+                }
+            ]
+        },
+    }
+    prompt = harness_suite._build_live_user_prompt(case, [])
+    assert "爱喝白茶" in prompt
+    assert "已确认禁忌" in prompt
+    assert "作废偏好" not in prompt

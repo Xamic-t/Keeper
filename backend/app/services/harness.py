@@ -305,6 +305,10 @@ class _Runtime:
         self._start_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._stable = False
+        self._cancel_requested = False
+        self._turn_active = False
+        self._turn_ended = asyncio.Event()
+        self._turn_ended.set()
 
     # ---- 进程生命周期 ----
 
@@ -404,32 +408,66 @@ class _Runtime:
                 future.set_exception(HarnessError("Harness 进程已退出"))
         self._pending.clear()
 
-    async def _cancel_active_turn(self, *, grace_s: float = 1.5) -> bool:
+    def _rotate_session_id(self) -> str:
+        """切换 session_id 前先回收旧会话落盘文件（D-10），避免泄漏。"""
+        old_session_id = self.session_id
+        next_session_id = f"keeper-{self.user_id}-{int(time.time() * 1000)}"
+        if next_session_id == old_session_id:
+            next_session_id = f"{next_session_id}-1"
+        self.session_id = next_session_id
+        removed = _cleanup_session_files(old_session_id)
+        if removed:
+            logger.info(
+                "harness session files cleaned user_id=%s count=%s",
+                self.user_id,
+                removed,
+            )
+        return old_session_id
+
+    async def _cancel_active_turn(
+        self,
+        *,
+        grace_s: float = 1.5,
+        _from_turn: bool = False,
+    ) -> bool:
         """优雅中止当前运行中的轮次：优先 SIGUSR2 原地取消，超时回退 _stop 防止进程泄漏。"""
         if not self.running:
             return False
+        self._cancel_requested = True
         proc = self.proc
+        timeout = max(0.1, grace_s)
         if proc is not None and hasattr(signal, "SIGUSR2"):
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.send_signal(signal.SIGUSR2)
-            deadline = time.monotonic() + max(0.1, grace_s)
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
+            # 当 turn() 正在消费 self._events 时，外部取消不抢读队列也不中途改 session_id，
+            # 统一等待 turn() 收到 turn/end 后自己清理并轮换会话。
+            if self._turn_active and not _from_turn:
                 try:
-                    msg = await asyncio.wait_for(self._events.get(), timeout=remaining)
-                except TimeoutError:
-                    break
-                if (
-                    msg.get("method") == "session.event"
-                    and (msg.get("params") or {}).get("sessionId") == self.session_id
-                    and ((msg.get("params") or {}).get("event") or {}).get("type") == "turn/end"
-                ):
-                    self._drain_events()
-                    self.session_id = f"keeper-{self.user_id}-{int(time.time() * 1000)}"
+                    await asyncio.wait_for(self._turn_ended.wait(), timeout=timeout)
                     logger.info("harness.turn_cancelled user_id=%s mode=signal", self.user_id)
                     return True
+                except TimeoutError:
+                    pass
+            else:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        msg = await asyncio.wait_for(self._events.get(), timeout=remaining)
+                    except TimeoutError:
+                        break
+                    if (
+                        msg.get("method") == "session.event"
+                        and (msg.get("params") or {}).get("sessionId") == self.session_id
+                        and ((msg.get("params") or {}).get("event") or {}).get("type")
+                        == "turn/end"
+                    ):
+                        self._drain_events()
+                        self._rotate_session_id()
+                        logger.info("harness.turn_cancelled user_id=%s mode=signal", self.user_id)
+                        return True
         await self._stop()
         logger.info("harness.turn_cancelled user_id=%s mode=stop", self.user_id)
         return True
@@ -516,23 +554,13 @@ class _Runtime:
             startup_ms = 0 if was_warm else max(0, int((time.monotonic() - start_t0) * 1000))
             turn_started = time.monotonic()
             self.last_used = turn_started
+            self._cancel_requested = False
+            self._turn_active = True
+            self._turn_ended.clear()
             self._drain_events()
+            turn_session_id = self.session_id
 
-            accepted = await self._request(
-                "session/prompt",
-                {
-                    "sessionId": self.session_id,
-                    "contentBlocks": [{"type": "text", "text": text}],
-                },
-            )
-            if "error" in accepted:
-                # 会话被 dsh 侧拒绝（比如 id 撞了）：换一个 id 重来一次
-                logger.warning(
-                    "harness prompt rejected user_id=%s error=%s",
-                    self.user_id,
-                    str(accepted["error"].get("message"))[:120],
-                )
-                self.session_id = f"keeper-{self.user_id}-{int(time.time() * 1000)}"
+            try:
                 accepted = await self._request(
                     "session/prompt",
                     {
@@ -541,36 +569,60 @@ class _Runtime:
                     },
                 )
                 if "error" in accepted:
-                    raise HarnessError("Harness 没有接这一轮")
+                    # 会话被 dsh 侧拒绝（比如 id 撞了）：换一个 id 重来一次
+                    logger.warning(
+                        "harness prompt rejected user_id=%s error=%s",
+                        self.user_id,
+                        str(accepted["error"].get("message"))[:120],
+                    )
+                    self._rotate_session_id()
+                    turn_session_id = self.session_id
+                    accepted = await self._request(
+                        "session/prompt",
+                        {
+                            "sessionId": self.session_id,
+                            "contentBlocks": [{"type": "text", "text": text}],
+                        },
+                    )
+                    if "error" in accepted:
+                        raise HarnessError("Harness 没有接这一轮")
 
-            deadline = time.monotonic() + settings.harness_timeout_s
-            call_names: dict[str, str] = {}
-            call_args: dict[str, dict[str, Any]] = {}
-            call_arg_keys: dict[str, list[str]] = {}
-            call_steps: dict[str, int] = {}
-            # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
-            call_times: dict[str, float] = {}
-            usage_acc: dict[str, int] = {}
-            breaker = turn_budget.ToolCircuitBreaker()
-            current_step = 0
-            llm_steps = 0
-            step_started: float | None = None
-            first_step_ms: int | None = None
-            first_token_ms: int | None = None
-            tool_count = 0
-            stop_reason = "completed"
-            answer = ""
-            streamed_parts: list[str] = []
-            last_token_step: int | None = None
+                deadline = time.monotonic() + settings.harness_timeout_s
+                call_names: dict[str, str] = {}
+                call_args: dict[str, dict[str, Any]] = {}
+                call_arg_keys: dict[str, list[str]] = {}
+                call_steps: dict[str, int] = {}
+                # callId -> 工具调用开始时刻，用来给 tool/result 算耗时（docs/40 M5）
+                call_times: dict[str, float] = {}
+                usage_acc: dict[str, int] = {}
+                breaker = turn_budget.ToolCircuitBreaker()
+                current_step = 0
+                llm_steps = 0
+                step_started: float | None = None
+                first_step_ms: int | None = None
+                first_token_ms: int | None = None
+                tool_count = 0
+                stop_reason = "completed"
+                answer = ""
+                streamed_parts: list[str] = []
+                last_token_step: int | None = None
 
-            try:
-                while True:
+                if self._cancel_requested:
+                    stop_reason = "aborted"
+                    await self._cancel_active_turn(_from_turn=True)
+                while not self._cancel_requested:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
+                        if self._cancel_requested:
+                            stop_reason = "aborted"
+                            break
                         raise HarnessError("Harness 这一轮超时了")
                     try:
                         message = await asyncio.wait_for(self._events.get(), timeout=remaining)
                     except TimeoutError as exc:
+                        if self._cancel_requested:
+                            stop_reason = "aborted"
+                            break
                         raise HarnessError("Harness 这一轮超时了") from exc
 
                     method = message.get("method")
@@ -741,14 +793,27 @@ class _Runtime:
                         if text_now:
                             answer = text_now
                     elif kind == "turn/end":
-                        stop_reason = _extract_stop_reason(data)
+                        stop_reason = (
+                            "aborted" if self._cancel_requested else _extract_stop_reason(data)
+                        )
                         break
             except (asyncio.CancelledError, GeneratorExit):
+                self._turn_active = False
                 with contextlib.suppress(Exception):
-                    await asyncio.shield(self._cancel_active_turn())
+                    await asyncio.shield(self._cancel_active_turn(_from_turn=True))
                 raise
+            finally:
+                cancelled = self._cancel_requested or stop_reason == "aborted"
+                if cancelled and self.running and self.session_id == turn_session_id:
+                    self._drain_events()
+                    self._rotate_session_id()
+                self._turn_active = False
+                self._turn_ended.set()
 
-            if not answer and streamed_parts:
+            cancelled = self._cancel_requested or stop_reason == "aborted"
+            if cancelled:
+                stop_reason = "aborted"
+            if not answer and streamed_parts and not cancelled:
                 answer = "".join(streamed_parts).strip()
 
             total_ms = max(0, int((time.monotonic() - turn_started) * 1000))
@@ -771,7 +836,7 @@ class _Runtime:
                 "stop_reason=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s "
                 "cache_read_tokens=%s reasoning_tokens=%s answer_chars=%s",
                 self.user_id,
-                self.session_id,
+                turn_session_id,
                 telemetry["warm"],
                 telemetry["startup_ms"],
                 telemetry["llm_steps"],
@@ -788,6 +853,9 @@ class _Runtime:
                 telemetry["answer_chars"],
             )
             yield {"type": "telemetry", **telemetry}
+            if cancelled:
+                # 已主动中止：不抛 HarnessError，不杀常驻进程，也不降级内置对话
+                return
             if not answer:
                 raise HarnessError("Harness 没有给出回复")
             yield {"type": "final", "text": answer}

@@ -25,10 +25,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import local_today
+from app.core.clock import BUSINESS_TZ, local_today
 from app.core.errors import AppError, ErrorCode
 from app.db import scoped_session
 from app.models.chat import ChatMessage
@@ -1462,20 +1462,33 @@ async def get_person_brief(
         .scalars()
         .all()
     )
-    ledger_count_12m = int(
-        (
-            await session.execute(
-                select(func.count())
-                .select_from(Ledger)
-                .where(
-                    Ledger.person_id == person_id,
-                    Ledger.status == "confirmed",
-                    Ledger.occurred_at >= since_12m,
-                )
+    ledger_agg = (
+        await session.execute(
+            select(
+                func.count().label("count_12m"),
+                func.coalesce(
+                    func.sum(case((Ledger.direction == "in", Ledger.amount), else_=Decimal("0"))),
+                    Decimal("0"),
+                ).label("total_in"),
+                func.coalesce(
+                    func.sum(case((Ledger.direction == "out", Ledger.amount), else_=Decimal("0"))),
+                    Decimal("0"),
+                ).label("total_out"),
+                func.coalesce(
+                    func.sum(case((Ledger.settled_at.is_(None), 1), else_=0)),
+                    0,
+                ).label("unsettled"),
+            ).where(
+                Ledger.person_id == person_id,
+                Ledger.status == "confirmed",
+                Ledger.occurred_at >= since_12m,
             )
-        ).scalar_one()
-        or 0
-    )
+        )
+    ).one()
+    ledger_count_12m = int(ledger_agg.count_12m or 0)
+    ledger_total_in_12m = Decimal(ledger_agg.total_in or 0)
+    ledger_total_out_12m = Decimal(ledger_agg.total_out or 0)
+    ledger_unsettled_12m = int(ledger_agg.unsettled or 0)
     interactions_12m = int(
         (
             await session.execute(
@@ -1495,7 +1508,12 @@ async def get_person_brief(
     last_at = rel.last_interaction_at
     days_since_last: int | None = None
     if last_at is not None:
-        days_since_last = max(0, (today - last_at.date()).days)
+        last_local = (
+            last_at.astimezone(BUSINESS_TZ)
+            if last_at.tzinfo is not None
+            else last_at.replace(tzinfo=UTC).astimezone(BUSINESS_TZ)
+        )
+        days_since_last = max(0, (today - last_local.date()).days)
 
     persona_tags = [str(tag) for tag in (detail.person.persona_tags or [])]
     return {
@@ -1536,10 +1554,10 @@ async def get_person_brief(
             for fact in all_facts[: max(1, min(fact_limit, 50))]
         ],
         "ledger_12m": {
-            "total_in": str(rel.total_in),
-            "total_out": str(rel.total_out),
+            "total_in": str(ledger_total_in_12m),
+            "total_out": str(ledger_total_out_12m),
             "count_12m": ledger_count_12m,
-            "unsettled": sum(1 for row in ledger_rows if row.settled_at is None),
+            "unsettled": ledger_unsettled_12m,
             "recent": [
                 {
                     "direction": row.direction,

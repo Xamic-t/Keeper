@@ -317,7 +317,7 @@ def _build_live_user_prompt(
                 entry["confirmed_facts"] = [
                     f
                     for f in p["facts"]
-                    if not (isinstance(f, dict) and f.get("status") != "confirmed")
+                    if isinstance(f, dict) and f.get("status", "confirmed") == "confirmed"
                 ]
             clean_persons.append(entry)
         context_blocks.append(f"联系人档案：{json.dumps(clean_persons, ensure_ascii=False)}")
