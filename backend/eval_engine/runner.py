@@ -163,6 +163,63 @@ def default_matrix_configs(
             ),
         ]
 
+    if suite == "memory_conflict":
+        return [
+            ConfigSnapshot(
+                suite="memory_conflict",
+                prompt_version="v1",
+                llm_model="memory-append-only-v1",
+                policy_version="v1",
+                k=1,
+                git_commit=sha,
+            ),
+            ConfigSnapshot(
+                suite="memory_conflict",
+                prompt_version="v2",
+                llm_model="memory-conflict-v2",
+                policy_version="v2",
+                k=1,
+                git_commit=sha,
+            ),
+        ]
+
+    if suite == "knowledge_rag":
+        return [
+            ConfigSnapshot(
+                suite="knowledge_rag",
+                prompt_version="v2",
+                llm_model="kb-bm25-only",
+                embedding_mode="keyword",
+                rerank_enabled=False,
+                persona_tags_enabled=False,
+                k=1,
+                git_commit=sha,
+            ),
+            ConfigSnapshot(
+                suite="knowledge_rag",
+                prompt_version="v2",
+                llm_model="kb-hybrid-rrf",
+                embedding_mode="synthetic",
+                embedding_model="BAAI/bge-m3",
+                rerank_enabled=False,
+                persona_tags_enabled=False,
+                k=1,
+                git_commit=sha,
+            ),
+            ConfigSnapshot(
+                suite="knowledge_rag",
+                prompt_version="v2",
+                llm_model="kb-hybrid-rrf+rerank",
+                embedding_mode="synthetic",
+                embedding_model="BAAI/bge-m3",
+                rerank_enabled=True,
+                rerank_model="heuristic-rerank",
+                persona_tags_enabled=False,
+                k=1,
+                git_commit=sha,
+            ),
+        ]
+
     # preference
     rr_model = "BAAI/bge-reranker-v2-m3" if has_rerank_key else "heuristic-rerank"
     return [
@@ -224,11 +281,15 @@ def expand_matrix_configs(
         )
 
     p_vers = list(prompt_versions or (["v8"] if suite == "extraction" else ["v3"]))
-    default_embed = ["synthetic"] if suite in ("rag", "preference") else ["keyword"]
+    default_embed = (
+        ["synthetic"] if suite in ("rag", "preference", "knowledge_rag") else ["keyword"]
+    )
     e_modes = list(embedding_modes or default_embed)
     rr_list = list(rerank_flags if rerank_flags is not None else [False])
     pt_list = list(persona_flags if persona_flags is not None else [True])
-    pol_list = list(policy_versions or (["v2"] if suite == "sensing" else [None]))
+    pol_list = list(
+        policy_versions or (["v2"] if suite in ("sensing", "memory_conflict") else [None])
+    )
     models = list(llm_models or ["offline-sandbox" if not live_llm else "deepseek-chat"])
 
     configs: list[ConfigSnapshot] = []
@@ -257,7 +318,7 @@ def expand_matrix_configs(
 
 def _auto_label(cfg: ConfigSnapshot) -> str:
     parts = [cfg.suite, cfg.policy_version or cfg.prompt_version]
-    if cfg.suite in ("rag", "preference"):
+    if cfg.suite in ("rag", "preference", "knowledge_rag"):
         parts.append(cfg.embedding_mode)
         parts.append("rr-on" if cfg.rerank_enabled else "rr-off")
         parts.append("tags-on" if cfg.persona_tags_enabled else "tags-off")

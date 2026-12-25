@@ -7,7 +7,19 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, Column, Date, DateTime, Index, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    Index,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlmodel import Field, SQLModel
 
 
@@ -28,6 +40,15 @@ class TenantQuota(SQLModel, table=True):
         CheckConstraint("daily_asr_limit >= 0", name="ck_tq_daily_asr"),
         CheckConstraint("monthly_asr_limit >= 0", name="ck_tq_monthly_asr"),
         CheckConstraint("monthly_asr_minutes_limit >= 0", name="ck_tq_monthly_asr_min"),
+        CheckConstraint("daily_token_limit >= 0", name="ck_tq_daily_token"),
+        CheckConstraint("monthly_token_limit >= 0", name="ck_tq_monthly_token"),
+        CheckConstraint("daily_vision_limit >= 0", name="ck_tq_daily_vision"),
+        CheckConstraint("monthly_asr_seconds_limit >= 0", name="ck_tq_monthly_asr_sec"),
+        CheckConstraint("kb_max_bytes >= 0", name="ck_tq_kb_max_bytes"),
+        CheckConstraint(
+            "soft_warn_ratio > 0 AND soft_warn_ratio <= 1.0",
+            name="ck_tq_soft_warn_ratio",
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -45,6 +66,31 @@ class TenantQuota(SQLModel, table=True):
     monthly_asr_limit: int = Field(default=500, sa_column_kwargs={"server_default": text("500")})
     monthly_asr_minutes_limit: int = Field(
         default=120, sa_column_kwargs={"server_default": text("120")}
+    )
+    # v1.2.0（迁移 0037）：实时计量、Token/视觉/语音/知识库配额与热熔断开关
+    daily_token_limit: int = Field(
+        default=500_000,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("500000")),
+    )
+    monthly_token_limit: int = Field(
+        default=10_000_000,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("10000000")),
+    )
+    daily_vision_limit: int = Field(default=100, sa_column_kwargs={"server_default": text("100")})
+    monthly_asr_seconds_limit: int = Field(
+        default=7200, sa_column_kwargs={"server_default": text("7200")}
+    )
+    kb_max_bytes: int = Field(
+        default=52_428_800,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("52428800")),
+    )
+    soft_warn_ratio: float = Field(
+        default=0.8,
+        sa_column=Column(Float, nullable=False, server_default=text("0.8")),
+    )
+    hard_stop_enabled: bool = Field(
+        default=True,
+        sa_column=Column(Boolean, nullable=False, server_default=text("true")),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
