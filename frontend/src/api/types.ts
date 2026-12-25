@@ -179,7 +179,10 @@ export interface CalendarItem {
   person_id: number | null
   event_id: number | null
   lunar: boolean
+  rrule?: string | null
 }
+
+export type TodoPatchScope = 'single' | 'all'
 
 export interface TodoOut {
   id: number
@@ -190,11 +193,17 @@ export interface TodoOut {
   source_id: number | null
   ai_reason: string | null
   due_date: string | null
+  due_time?: string | null
+  rrule?: string | null
+  lunar?: boolean
+  recur_end_on?: string | null
+  parent_todo_id?: number | null
   status: string
   done_at: string | null
   created_at: string
   remind_policy: RemindPolicy
   remind_offsets: number[]
+  next_todo?: TodoOut | null
 }
 
 export interface TaskItem {
@@ -204,6 +213,11 @@ export interface TaskItem {
   person_id: number | null
   source_id: number | null
   due: string | null
+  due_time?: string | null
+  rrule?: string | null
+  lunar?: boolean
+  recur_end_on?: string | null
+  parent_todo_id?: number | null
   priority: number
   /** 提醒没推出去（没配通道 / 通道失败）：内容在，但用户没收到推送 */
   unsent?: boolean
@@ -231,6 +245,8 @@ export interface TodoTemplateOut {
   detail: string | null
   position: number
   is_active: boolean
+  rrule?: string
+  person_id?: number | null
   created_at: string
 }
 

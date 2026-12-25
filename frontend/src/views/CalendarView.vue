@@ -1,9 +1,18 @@
 <script setup lang="ts">
 /**
- * 日历页：保留 FullCalendar v6 DOM 结构与拖拽改期（ARCHITECTURE §7.6.1 / §23.8 红线），
- * 仅通过 --fc-* 变量和 eventContent 插槽换皮，并附带所选日期日程栏。
+ * 日历页（Keeper v1.1.2）：
+ * - 三视图切换：月（FullCalendar dayGridMonth，保留 .fc-daygrid / .fc-event 与拖拽红线）/ 周（自定义 7 日视图）/ 日程（按日时间轴）
+ * - 任意日期格「+」打开统一 ScheduleEditSheet（预填该日）
+ * - 重复待办拖拽改期弹出「仅修改这一次 / 修改所有重复项」scope 确认框
+ * - 侧边日程栏支持直接勾选完成（立即呈现 next_todo）、编辑、删除，全走 useScheduleStore() 零 reload 三端同步
  */
-import type { CalendarOptions, DatesSetArg, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core'
+import type {
+  CalendarOptions,
+  DatesSetArg,
+  EventClickArg,
+  EventDropArg,
+  EventInput,
+} from '@fullcalendar/core'
 import zhCn from '@fullcalendar/core/locales/zh-cn'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { type DateClickArg } from '@fullcalendar/interaction'
@@ -12,15 +21,19 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { PersonListItem } from '@/api/types'
+import type { PersonListItem, TodoOut, TodoPatchScope } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
+import ScheduleEditSheet, { type EditingEventTarget } from '@/components/ScheduleEditSheet.vue'
+import { formatRruleZh } from '@/lib/recurrence'
 import { useCalendarStore, type CalendarEvent, type Tone } from '@/stores/calendar'
+import { useScheduleStore } from '@/stores/schedule'
 import {
   KBadge,
   KButton,
+  KCheck,
   KEmpty,
-  KInput,
-  KSelect,
+  KIcon,
+  KSegmented,
   KSheet,
   KSpinner,
   SectionHeader,
@@ -28,15 +41,29 @@ import {
   useToast,
 } from '@/ui'
 
+type CalendarMode = 'month' | 'week' | 'agenda'
+
+const VIEW_OPTIONS = [
+  { label: '月', value: 'month' },
+  { label: '周', value: 'week' },
+  { label: '日程', value: 'agenda' },
+]
+
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
 const route = useRoute()
 const router = useRouter()
 const store = useCalendarStore()
+const schedule = useScheduleStore()
 const toast = useToast()
 const confirm = useConfirm()
 const calendarRef = ref<InstanceType<typeof FullCalendar> | null>(null)
 const persons = ref<PersonListItem[]>([])
 
-const coarsePointer = window.matchMedia('(pointer: coarse)').matches
+const coarsePointer =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(pointer: coarse)').matches
+    : false
 
 const LUNAR_DAYS = [
   '',
@@ -82,6 +109,22 @@ const lunarFmt = (() => {
 
 const lunarCache = new Map<string, string>()
 
+function dayOf(value: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
+}
+
+function parseIsoDate(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y, (m || 1) - 1, d || 1)
+}
+
+function addDays(iso: string, delta: number): string {
+  const d = parseIsoDate(iso)
+  d.setDate(d.getDate() + delta)
+  return dayOf(d)
+}
+
 /** 用浏览器原生农历历法生成月历小字（初一显示月份如「腊月」，其余显示「初二」…「三十」）。 */
 function lunarLabelFor(date: Date): string {
   if (!lunarFmt) return ''
@@ -100,11 +143,6 @@ function lunarLabelFor(date: Date): string {
   }
 }
 
-function dayOf(value: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-}
-
 function parseQueryDate(raw: unknown): string | null {
   const text = Array.isArray(raw) ? raw[0] : raw
   if (typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text)) return text
@@ -114,11 +152,20 @@ function parseQueryDate(raw: unknown): string | null {
 const todayIso = dayOf(new Date())
 const initialQueryDate = parseQueryDate(route.query.date)
 const selectedDate = ref(initialQueryDate ?? todayIso)
+const viewMode = ref<CalendarMode>('month')
 
-const personOptions = computed(() => [
-  { label: '不关联特定人', value: 0 },
-  ...persons.value.map((p) => ({ label: p.nickname, value: p.id })),
-])
+// 周视图锚点（当周周一）
+function startOfWeekMonday(iso: string): string {
+  const d = parseIsoDate(iso)
+  const day = d.getDay() // 0=Sun..6=Sat
+  const diff = day === 0 ? -6 : 1 - day
+  d.setDate(d.getDate() + diff)
+  return dayOf(d)
+}
+
+const weekStartIso = ref(startOfWeekMonday(selectedDate.value))
+const agendaStartIso = ref(todayIso)
+const agendaSpanDays = 30
 
 async function loadPersons() {
   try {
@@ -141,7 +188,28 @@ function pillClass(kind: string, tone: Tone, day: string): string {
   return seal ? 'cal-pill cal-pill-solid cal-pill-seal' : 'cal-pill cal-pill-solid cal-pill-ink'
 }
 
-// ── 数据加载 ─────────────────────────────────────────────
+function sortEventsForDay(list: CalendarEvent[]): CalendarEvent[] {
+  return [...list].sort((a, b) => {
+    const ta = a.extendedProps.dueTime ?? ''
+    const tb = b.extendedProps.dueTime ?? ''
+    if (ta && tb) return ta.localeCompare(tb)
+    if (ta && !tb) return 1
+    if (!ta && tb) return -1
+    if (a.extendedProps.kind !== b.extendedProps.kind) {
+      return a.extendedProps.kind === 'event' ? -1 : 1
+    }
+    return a.title.localeCompare(b.title)
+  })
+}
+
+// ── 范围加载 ─────────────────────────────────────────────
+function ensureRangeLoaded(from: string, to: string) {
+  if (store.range.from && store.range.to && from >= store.range.from && to <= store.range.to) {
+    return
+  }
+  void store.load({ from, to })
+}
+
 function handleDatesSet(arg: DatesSetArg) {
   const from = dayOf(arg.view.activeStart)
   const end = arg.view.activeEnd
@@ -154,73 +222,170 @@ function handleDateClick(arg: DateClickArg) {
   selectedDate.value = arg.dateStr
 }
 
-// ── 拖拽改期 ─────────────────────────────────────────────
-async function handleEventDrop(info: EventDropArg) {
-  const { kind, rawId } = info.event.extendedProps as CalendarEvent['extendedProps']
-  const start = info.event.start
-  const oldStart = info.oldEvent.start
-  if (!start || !oldStart) {
-    info.revert()
-    return
+watch(viewMode, (mode) => {
+  if (mode === 'week') {
+    weekStartIso.value = startOfWeekMonday(selectedDate.value)
+    ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
+  } else if (mode === 'agenda') {
+    ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
   }
+})
 
-  try {
-    if (kind === 'todo') {
-      await store.patchTodoDue(rawId, dayOf(start))
-    } else {
-      await store.patchEventDate(rawId, dayOf(oldStart), dayOf(start))
+// ── 周视图导航与计算 ─────────────────────────────────────
+const weekDays = computed(() =>
+  Array.from({ length: 7 }, (_, i) => {
+    const iso = addDays(weekStartIso.value, i)
+    const date = parseIsoDate(iso)
+    const dayEvents = sortEventsForDay(store.events.filter((ev) => ev.start === iso))
+    return {
+      iso,
+      date,
+      dayNum: date.getDate(),
+      monthNum: date.getMonth() + 1,
+      weekday: WEEKDAY_NAMES[date.getDay()],
+      lunar: lunarLabelFor(date),
+      isToday: iso === todayIso,
+      isSelected: iso === selectedDate.value,
+      events: dayEvents,
     }
-    toast.success(`已改到 ${dayOf(start)}`)
-  } catch (err) {
-    info.revert()
-    toast.error(err instanceof Error ? err.message : '改期失败，已还原')
-  }
+  }),
+)
+
+const weekTitle = computed(() => {
+  const start = parseIsoDate(weekStartIso.value)
+  const end = parseIsoDate(addDays(weekStartIso.value, 6))
+  const s = `${start.getFullYear()} 年 ${start.getMonth() + 1} 月 ${start.getDate()} 日`
+  const e =
+    start.getMonth() === end.getMonth()
+      ? `${end.getDate()} 日`
+      : `${end.getMonth() + 1} 月 ${end.getDate()} 日`
+  return `${s} – ${e}`
+})
+
+function shiftWeek(deltaWeeks: number) {
+  weekStartIso.value = addDays(weekStartIso.value, deltaWeeks * 7)
+  ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
 }
 
-// ── 点击条目 ─────────────────────────────────────────────
+function jumpWeekToday() {
+  selectedDate.value = todayIso
+  weekStartIso.value = startOfWeekMonday(todayIso)
+  ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
+}
+
+// ── 日程视图（Agenda）计算 ────────────────────────────────
+const agendaEndIso = computed(() => addDays(agendaStartIso.value, agendaSpanDays))
+
+const agendaRangeTitle = computed(() => {
+  const s = parseIsoDate(agendaStartIso.value)
+  const e = parseIsoDate(agendaEndIso.value)
+  return `${s.getMonth() + 1} 月 ${s.getDate()} 日 – ${e.getMonth() + 1} 月 ${e.getDate()} 日`
+})
+
+const agendaGroups = computed(() => {
+  const map = new Map<string, CalendarEvent[]>()
+  for (const ev of store.events) {
+    if (ev.start < agendaStartIso.value || ev.start > agendaEndIso.value) continue
+    const bucket = map.get(ev.start)
+    if (bucket) bucket.push(ev)
+    else map.set(ev.start, [ev])
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([iso, list]) => {
+      const date = parseIsoDate(iso)
+      return {
+        iso,
+        label: `${date.getMonth() + 1} 月 ${date.getDate()} 日`,
+        weekday: WEEKDAY_NAMES[date.getDay()],
+        lunar: lunarLabelFor(date),
+        isToday: iso === todayIso,
+        events: sortEventsForDay(list),
+      }
+    })
+})
+
+function shiftAgenda(deltaDays: number) {
+  agendaStartIso.value = addDays(agendaStartIso.value, deltaDays)
+  ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
+}
+
+function jumpAgendaToday() {
+  agendaStartIso.value = todayIso
+  ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
+}
+
+// ── 统一编辑抽屉（ScheduleEditSheet） ─────────────────────
 const sheetOpen = ref(false)
-const sheetDeadline = ref('')
-const sheetSaving = ref(false)
-const sheetTarget = ref<{ id: number; title: string; due: string | null } | null>(null)
+const sheetInitialKind = ref<'todo' | 'event'>('event')
+const sheetInitialDate = ref<string | null>(todayIso)
+const sheetEditingTodo = ref<TodoOut | null>(null)
+const sheetEditingEvent = ref<EditingEventTarget | null>(null)
+const sheetTestId = ref('calendar-create-modal')
 
-function handleEventClick(arg: EventClickArg) {
-  const props = arg.event.extendedProps as CalendarEvent['extendedProps']
-  if (arg.event.start) selectedDate.value = dayOf(arg.event.start)
-
-  if (props.kind === 'todo') {
-    sheetTarget.value = {
-      id: props.rawId,
-      title: arg.event.title,
-      due: arg.event.start ? dayOf(arg.event.start) : null,
-    }
-    sheetDeadline.value = arg.event.start ? dayOf(arg.event.start) : ''
-    sheetOpen.value = true
-    return
-  }
-
-  if (props.canDelete) {
-    eventTarget.value = { id: props.rawId, title: arg.event.title }
-    return
-  }
-
-  if (props.personId) {
-    void router.push(`/persons/${props.personId}`)
-    return
-  }
-  toast.info(`${arg.event.title} · ${props.hint}`)
+function openCreate(kind: 'todo' | 'event' = 'event', date?: string) {
+  sheetEditingTodo.value = null
+  sheetEditingEvent.value = null
+  sheetInitialKind.value = kind
+  sheetInitialDate.value = date ?? (selectedDate.value || todayIso)
+  sheetTestId.value = 'calendar-create-modal'
+  if (!persons.value.length) void loadPersons()
+  sheetOpen.value = true
 }
 
-function openAgendaItem(ev: CalendarEvent) {
+function openCreateForDate(dayStr: string) {
+  selectedDate.value = dayStr
+  openCreate('todo', dayStr)
+}
+
+function openEditCalendarEvent(ev: CalendarEvent) {
   if (ev.extendedProps.kind === 'todo') {
-    sheetTarget.value = { id: ev.extendedProps.rawId, title: ev.title, due: ev.start }
-    sheetDeadline.value = ev.start
+    const full = schedule.findTodo(ev.extendedProps.rawId)
+    if (full) {
+      sheetEditingTodo.value = full
+    } else {
+      sheetEditingTodo.value = {
+        id: ev.extendedProps.rawId,
+        person_id: ev.extendedProps.personId,
+        title: ev.title,
+        detail: null,
+        source: 'manual',
+        source_id: null,
+        ai_reason: null,
+        due_date: ev.start,
+        due_time: ev.extendedProps.dueTime,
+        rrule: ev.extendedProps.rrule,
+        lunar: ev.extendedProps.lunar,
+        recur_end_on: ev.extendedProps.recurEndOn,
+        status: 'open',
+        done_at: null,
+        created_at: '',
+        remind_policy: 'once',
+        remind_offsets: [0],
+      }
+    }
+    sheetEditingEvent.value = null
+    sheetTestId.value = 'schedule-edit-sheet'
     sheetOpen.value = true
     return
   }
+
   if (ev.extendedProps.canDelete) {
-    eventTarget.value = { id: ev.extendedProps.rawId, title: ev.title }
+    sheetEditingTodo.value = null
+    sheetEditingEvent.value = {
+      id: ev.extendedProps.rawId,
+      title: ev.title,
+      occurs_on: ev.start,
+      type: ev.extendedProps.eventType ?? 'custom',
+      person_id: ev.extendedProps.personId,
+      rrule: ev.extendedProps.rrule,
+      lunar: ev.extendedProps.lunar,
+    }
+    sheetTestId.value = 'calendar-event-modal'
+    sheetOpen.value = true
     return
   }
+
   if (ev.extendedProps.personId) {
     void router.push(`/persons/${ev.extendedProps.personId}`)
     return
@@ -228,101 +393,145 @@ function openAgendaItem(ev: CalendarEvent) {
   toast.info(`${ev.title} · ${ev.extendedProps.hint}`)
 }
 
-// ── 新建 / 删除事件 ──────────────────────────────────────
-const createOpen = ref(false)
-const createForm = reactive({ title: '', occurs_on: '', type: 'custom', person_id: 0 })
-const eventTarget = ref<{ id: number; title: string } | null>(null)
-const eventBusy = ref(false)
-
-const EVENT_TYPES = [
-  { value: 'custom', label: '自定义' },
-  { value: 'payment_due', label: '结款' },
-]
-
-function openCreate() {
-  createForm.title = ''
-  createForm.occurs_on = selectedDate.value || todayIso
-  createForm.type = 'custom'
-  createForm.person_id = 0
-  if (!persons.value.length) void loadPersons()
-  createOpen.value = true
+function handleEventClick(arg: EventClickArg) {
+  const props = arg.event.extendedProps as CalendarEvent['extendedProps']
+  const startDay = arg.event.start ? dayOf(arg.event.start) : selectedDate.value
+  selectedDate.value = startDay
+  openEditCalendarEvent({
+    id: arg.event.id,
+    title: arg.event.title,
+    start: startDay,
+    allDay: true,
+    backgroundColor: 'transparent',
+    borderColor: 'transparent',
+    editable: arg.event.startEditable,
+    extendedProps: props,
+  })
 }
 
-async function saveCreate() {
-  if (!createForm.title.trim()) {
-    toast.warning('先写个标题')
-    return
-  }
-  if (!createForm.occurs_on) {
-    toast.warning('先选个日期')
-    return
-  }
-  eventBusy.value = true
+// ── 侧栏 / 周视图 / 日程视图快捷勾选完成 & 删除 ───────────
+const busyKeys = ref<Set<string>>(new Set())
+
+async function completeTodoDirect(todoId: number) {
+  const key = `todo-${todoId}`
+  if (busyKeys.value.has(key)) return
+  const nextBusy = new Set(busyKeys.value)
+  nextBusy.add(key)
+  busyKeys.value = nextBusy
   try {
-    await store.createEvent({
-      title: createForm.title.trim(),
-      occurs_on: createForm.occurs_on,
-      type: createForm.type,
-      person_id: createForm.person_id > 0 ? createForm.person_id : null,
-    })
-    createOpen.value = false
-    toast.success('已加上')
+    const updated = await schedule.completeTodo(todoId, true)
+    if (updated.next_todo?.due_date) {
+      toast.success(`已完成 · 已生成下次（${updated.next_todo.due_date}）`)
+    } else {
+      toast.success('已完成')
+    }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '没加上')
+    toast.error(err instanceof Error ? err.message : '操作失败')
   } finally {
-    eventBusy.value = false
+    const cleaned = new Set(busyKeys.value)
+    cleaned.delete(key)
+    busyKeys.value = cleaned
   }
 }
 
-async function deleteEvent() {
-  const target = eventTarget.value
-  if (!target) return
+async function deleteCalendarItemDirect(ev: CalendarEvent) {
+  if (!ev.extendedProps.canDelete) return
+  const isTodo = ev.extendedProps.kind === 'todo'
   const ok = await confirm({
-    title: '删除事件',
-    content: `删掉「${target.title}」？`,
-    confirmText: '确认',
+    title: isTodo ? '删掉这条待办？' : '删除事件',
+    content: `删掉「${ev.title}」？`,
+    confirmText: isTodo ? '确定删除' : '确认',
     cancelText: '取消',
     danger: true,
   })
   if (!ok) return
-  eventBusy.value = true
   try {
-    await store.deleteEvent(target.id)
-    eventTarget.value = null
+    if (isTodo) {
+      await schedule.deleteTodo(ev.extendedProps.rawId)
+    } else {
+      await schedule.deleteEvent(ev.extendedProps.rawId)
+    }
     toast.success('已删除')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没删掉')
-  } finally {
-    eventBusy.value = false
   }
 }
 
-function closeSheet() {
-  sheetOpen.value = false
-  sheetTarget.value = null
+// ── 拖拽改期（重复待办弹 scope 确认框） ───────────────────
+interface PendingRecurringDrop {
+  info: EventDropArg
+  todoId: number
+  title: string
+  newDay: string
 }
 
-async function saveSheet(clear = false) {
-  const target = sheetTarget.value
-  if (!target) return
-  const nextDay = clear ? null : sheetDeadline.value || null
-  if (!clear && !nextDay) {
-    toast.warning('先选个日期')
+const pendingRecurringDrop = ref<PendingRecurringDrop | null>(null)
+const dropScopeBusy = ref(false)
+
+async function handleEventDrop(info: EventDropArg) {
+  const props = info.event.extendedProps as CalendarEvent['extendedProps']
+  const start = info.event.start
+  const oldStart = info.oldEvent.start
+  if (!start || !oldStart) {
+    info.revert()
     return
   }
-  sheetSaving.value = true
+
+  const nextDay = dayOf(start)
+  if (props.kind === 'todo') {
+    const full = schedule.findTodo(props.rawId)
+    const isRecurring = props.isRecurring || Boolean(full?.rrule || full?.parent_todo_id)
+    if (isRecurring) {
+      pendingRecurringDrop.value = {
+        info,
+        todoId: props.rawId,
+        title: info.event.title,
+        newDay: nextDay,
+      }
+      return
+    }
+  }
+
   try {
-    await store.patchTodoDue(target.id, nextDay)
-    toast.success(nextDay ? `已改到 ${nextDay}` : '日期已清掉')
-    closeSheet()
+    if (props.kind === 'todo') {
+      await store.patchTodoDue(props.rawId, nextDay)
+    } else {
+      await store.patchEventDate(props.rawId, dayOf(oldStart), nextDay)
+    }
+    toast.success(`已改到 ${nextDay}`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    sheetSaving.value = false
+    info.revert()
+    toast.error(err instanceof Error ? err.message : '改期失败，已还原')
   }
 }
 
-// ── FullCalendar 配置 ────────────────────────────────────
+async function confirmRecurringDrop(scope: TodoPatchScope) {
+  const pending = pendingRecurringDrop.value
+  if (!pending || dropScopeBusy.value) return
+  dropScopeBusy.value = true
+  try {
+    await store.patchTodoDue(pending.todoId, pending.newDay, scope)
+    pendingRecurringDrop.value = null
+    toast.success(
+      scope === 'all' ? `已将重复系列改到 ${pending.newDay}` : `已将本次改到 ${pending.newDay}`,
+    )
+  } catch (err) {
+    pending.info.revert()
+    pendingRecurringDrop.value = null
+    toast.error(err instanceof Error ? err.message : '改期失败，已还原')
+  } finally {
+    dropScopeBusy.value = false
+  }
+}
+
+function cancelRecurringDrop() {
+  const pending = pendingRecurringDrop.value
+  if (!pending) return
+  pending.info.revert()
+  pendingRecurringDrop.value = null
+}
+
+// ── FullCalendar 配置（月视图红线 DOM 不改） ──────────────
 const calendarOptions = reactive<CalendarOptions>({
   plugins: [dayGridPlugin, interactionPlugin],
   initialView: 'dayGridMonth',
@@ -350,7 +559,7 @@ watch(
 )
 
 const selectedAgenda = computed(() =>
-  store.events.filter((ev) => ev.start === selectedDate.value),
+  sortEventsForDay(store.events.filter((ev) => ev.start === selectedDate.value)),
 )
 
 const selectedDateLabel = computed(() => {
@@ -367,6 +576,7 @@ watch(
     const next = parseQueryDate(raw)
     if (!next) return
     selectedDate.value = next
+    weekStartIso.value = startOfWeekMonday(next)
     calendarRef.value?.getApi().gotoDate(next)
   },
 )
@@ -383,7 +593,15 @@ onMounted(() => {
       subtitle="生日、结款、待办截止、节日节气。农历自动换算。"
     >
       <template #action>
-        <KButton variant="line" size="sm" @click="openCreate">新建</KButton>
+        <div class="flex items-center gap-2">
+          <KSegmented
+            :model-value="viewMode"
+            :options="VIEW_OPTIONS"
+            data-testid="calendar-view-switcher"
+            @update:model-value="(v) => { viewMode = v as CalendarMode }"
+          />
+          <KButton variant="line" size="sm" @click="openCreate('event')">新建</KButton>
+        </div>
       </template>
     </PageHeader>
 
@@ -394,7 +612,7 @@ onMounted(() => {
       </span>
       <KBadge v-if="store.overdueCount" tone="seal">{{ store.overdueCount }} 条逾期</KBadge>
       <KBadge v-if="store.undatedCount" tone="mute">{{ store.undatedCount }} 条待办未设日期</KBadge>
-      <KBadge v-if="coarsePointer" tone="mute">点圆点或日期查看日程</KBadge>
+      <KBadge v-if="coarsePointer && viewMode === 'month'" tone="mute">点圆点或日期查看日程</KBadge>
     </div>
 
     <div
@@ -405,22 +623,34 @@ onMounted(() => {
       {{ errorText }}
     </div>
 
+    <!-- 1. 月视图（保留 FullCalendar v6 DOM 结构） -->
     <div
-      class="space-y-6 @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_280px] @[900px]/app:items-start @[900px]/app:gap-10 @[900px]/app:space-y-0"
+      v-if="viewMode === 'month'"
+      class="space-y-6 @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-10 @[900px]/app:space-y-0"
     >
-      <!-- FullCalendar 网格（DOM 结构不改） -->
       <div class="min-w-0">
         <FullCalendar ref="calendarRef" :options="calendarOptions">
           <template #dayCellContent="arg">
-            <div class="flex flex-col items-end leading-tight">
-              <span class="fc-daygrid-day-number !p-0">{{ arg.dayNumberText.replace(/日$/, '') }}</span>
-              <span
-                v-if="lunarLabelFor(arg.date)"
-                class="mt-0.5 text-[10px] font-normal text-ink-3"
-                data-testid="calendar-lunar-day"
+            <div class="group flex w-full items-start justify-between gap-1 leading-tight">
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-3 opacity-0 transition-opacity hover:bg-bg-2 hover:text-ink focus:opacity-100 group-hover:opacity-100 sm:opacity-35"
+                :aria-label="`在 ${dayOf(arg.date)} 新建`"
+                data-testid="calendar-cell-add"
+                @click.stop="openCreateForDate(dayOf(arg.date))"
               >
-                {{ lunarLabelFor(arg.date) }}
-              </span>
+                <KIcon name="plus" :size="12" :stroke-width="2.1" />
+              </button>
+              <div class="flex flex-col items-end">
+                <span class="fc-daygrid-day-number !p-0">{{ arg.dayNumberText.replace(/日$/, '') }}</span>
+                <span
+                  v-if="lunarLabelFor(arg.date)"
+                  class="mt-0.5 text-[10px] font-normal text-ink-3"
+                  data-testid="calendar-lunar-day"
+                >
+                  {{ lunarLabelFor(arg.date) }}
+                </span>
+              </div>
             </div>
           </template>
           <template #eventContent="arg">
@@ -448,143 +678,334 @@ onMounted(() => {
               "
               :title="`${arg.event.title} · ${arg.event.extendedProps.hint}`"
             >
-              {{ arg.event.title }}
+              <span
+                v-if="arg.event.extendedProps.dueTime"
+                class="num mr-1 opacity-75"
+              >{{ arg.event.extendedProps.dueTime }}</span>{{ arg.event.title }}
             </div>
           </template>
         </FullCalendar>
       </div>
 
-      <!-- 当天日程栏 -->
-      <aside class="min-w-0">
-        <SectionHeader :title="selectedDateLabel" :count="selectedAgenda.length || ''" />
-        <div v-if="selectedAgenda.length" class="divide-y divide-line">
-          <button
+      <!-- 当天日程侧栏：直接勾选完成 / 编辑 / 删除 -->
+      <aside class="min-w-0" data-testid="calendar-side-panel">
+        <SectionHeader :title="selectedDateLabel" :count="selectedAgenda.length || ''">
+          <template #action>
+            <KButton
+              variant="text"
+              size="sm"
+              data-testid="calendar-side-add"
+              @click="openCreateForDate(selectedDate)"
+            >
+              <KIcon name="plus" :size="13" />
+              <span>添加</span>
+            </KButton>
+          </template>
+        </SectionHeader>
+
+        <div v-if="selectedAgenda.length" class="divide-y divide-line border-t border-b border-line">
+          <div
             v-for="ev in selectedAgenda"
             :key="ev.id"
-            type="button"
-            class="flex w-full items-center gap-3 py-3 text-left transition-colors hover:bg-line/50"
-            @click="openAgendaItem(ev)"
+            class="flex items-start gap-2.5 py-3"
+            data-testid="calendar-side-item"
           >
-            <span
-              class="w-1 self-stretch rounded-full"
-              :class="
-                isSealEvent(ev.extendedProps.tone, ev.start) ? 'bg-seal' : 'bg-line-2'
-              "
+            <KCheck
+              v-if="ev.extendedProps.kind === 'todo'"
+              :model-value="false"
+              :disabled="busyKeys.has(ev.id)"
+              :aria-label="`完成：${ev.title}`"
+              :data-testid="`calendar-side-check-${ev.extendedProps.rawId}`"
+              @update:model-value="completeTodoDirect(ev.extendedProps.rawId)"
             />
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-[14.5px] font-medium text-ink">{{ ev.title }}</div>
-              <div class="text-[12px] text-ink-3">{{ ev.extendedProps.hint }}</div>
+            <span
+              v-else
+              class="mt-1.5 h-3.5 w-1 shrink-0 rounded-full"
+              :class="isSealEvent(ev.extendedProps.tone, ev.start) ? 'bg-seal' : 'bg-line-2'"
+            />
+
+            <button
+              type="button"
+              class="min-w-0 flex-1 text-left"
+              @click="openEditCalendarEvent(ev)"
+            >
+              <div class="truncate text-[14.5px] font-medium text-ink">
+                {{ ev.title }}
+              </div>
+              <div class="num mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
+                <span>{{ ev.extendedProps.hint }}</span>
+              </div>
+            </button>
+
+            <div class="flex shrink-0 items-center gap-0.5">
+              <KBadge v-if="ev.start === todayIso" tone="seal">今天</KBadge>
+              <button
+                v-if="ev.extendedProps.canDelete"
+                type="button"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-3 hover:bg-bg-2 hover:text-ink"
+                :aria-label="`编辑：${ev.title}`"
+                @click="openEditCalendarEvent(ev)"
+              >
+                <KIcon name="edit" :size="14" />
+              </button>
+              <button
+                v-if="ev.extendedProps.canDelete"
+                type="button"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-ink-3 hover:bg-seal-soft hover:text-seal"
+                :aria-label="`删除：${ev.title}`"
+                @click="deleteCalendarItemDirect(ev)"
+              >
+                <KIcon name="trash" :size="14" />
+              </button>
             </div>
-            <KBadge v-if="ev.start === todayIso" tone="seal">今天</KBadge>
-          </button>
+          </div>
         </div>
         <KEmpty v-else title="这天没有安排" />
         <p class="mt-3 hidden text-[12px] text-ink-3 @[900px]/app:block">
-          桌面可直接把待办或自定义事件拖到另一天改期。
+          桌面可直接把待办或自定义事件拖到另一天改期；点格子左上角「+」快速新增。
         </p>
       </aside>
     </div>
 
-    <!-- 点开待办：改日期 -->
-    <KSheet
-      :open="sheetOpen && Boolean(sheetTarget)"
-      :title="sheetTarget?.title ?? ''"
-      description="改一下这条待办的截止日"
-      center
-      @update:open="(v) => { if (!v) closeSheet() }"
-    >
-      <div class="space-y-4">
-        <KInput v-model="sheetDeadline" label="截止日" type="date" tabular />
-        <div class="text-[12.5px]">
-          <RouterLink :to="{ name: 'today' }" class="text-ink-2 underline underline-offset-4 hover:text-ink">
-            去「今日」看全部待办
-          </RouterLink>
+    <!-- 2. 周视图（轻量自定义 7 日视图） -->
+    <section v-else-if="viewMode === 'week'" class="space-y-4" data-testid="calendar-week-view">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <KButton variant="line" size="sm" @click="shiftWeek(-1)">上一周</KButton>
+          <KButton variant="line" size="sm" @click="jumpWeekToday">今天</KButton>
+          <KButton variant="line" size="sm" @click="shiftWeek(1)">下一周</KButton>
+        </div>
+        <h2 class="num font-serif text-[18px] font-bold text-ink">{{ weekTitle }}</h2>
+      </div>
+
+      <div
+        class="grid grid-cols-1 divide-y divide-line border border-line bg-surface @[760px]/app:grid-cols-7 @[760px]/app:divide-x @[760px]/app:divide-y-0"
+      >
+        <div
+          v-for="day in weekDays"
+          :key="day.iso"
+          class="flex min-h-[120px] flex-col @[760px]/app:min-h-[320px]"
+          :class="day.isToday ? 'bg-seal-soft/35' : ''"
+        >
+          <div
+            class="flex items-center justify-between border-b border-line px-2.5 py-2"
+            :class="day.isSelected ? 'bg-bg-2/70' : ''"
+          >
+            <button
+              type="button"
+              class="flex items-baseline gap-1.5 text-left"
+              @click="selectedDate = day.iso"
+            >
+              <span
+                class="text-[12px] font-medium"
+                :class="day.isToday ? 'text-seal' : 'text-ink-3'"
+              >
+                {{ day.weekday }}
+              </span>
+              <span
+                class="num text-[15px] font-semibold"
+                :class="day.isToday ? 'text-seal' : 'text-ink'"
+              >
+                {{ day.monthNum }}/{{ day.dayNum }}
+              </span>
+              <span v-if="day.lunar" class="text-[10.5px] text-ink-3">{{ day.lunar }}</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-ink-3 hover:bg-bg-2 hover:text-ink"
+              :aria-label="`在 ${day.iso} 新建`"
+              data-testid="week-cell-add"
+              @click="openCreateForDate(day.iso)"
+            >
+              <KIcon name="plus" :size="13" />
+            </button>
+          </div>
+
+          <div class="flex-1 divide-y divide-line/60 p-1.5">
+            <div
+              v-for="ev in day.events"
+              :key="ev.id"
+              class="flex items-start gap-1.5 py-1.5"
+            >
+              <KCheck
+                v-if="ev.extendedProps.kind === 'todo'"
+                :model-value="false"
+                :disabled="busyKeys.has(ev.id)"
+                :aria-label="`完成：${ev.title}`"
+                @update:model-value="completeTodoDirect(ev.extendedProps.rawId)"
+              />
+              <span
+                v-else
+                class="mt-1.5 h-2.5 w-1 shrink-0 rounded-full"
+                :class="isSealEvent(ev.extendedProps.tone, ev.start) ? 'bg-seal' : 'bg-line-2'"
+              />
+              <button
+                type="button"
+                class="min-w-0 flex-1 text-left"
+                @click="openEditCalendarEvent(ev)"
+              >
+                <div class="truncate text-[13px] font-medium text-ink">{{ ev.title }}</div>
+                <div class="num truncate text-[11px] text-ink-3">
+                  <span v-if="ev.extendedProps.dueTime" class="mr-1">{{ ev.extendedProps.dueTime }}</span>
+                  <span v-if="ev.extendedProps.rrule">{{ formatRruleZh(ev.extendedProps.rrule, { lunar: ev.extendedProps.lunar }) }}</span>
+                  <span v-else>{{ ev.extendedProps.hint }}</span>
+                </div>
+              </button>
+            </div>
+            <div
+              v-if="!day.events.length"
+              class="py-3 text-center text-[11.5px] text-ink-3/70"
+            >
+              —
+            </div>
+          </div>
         </div>
       </div>
-      <template #footer>
-        <KButton variant="text" :disabled="sheetSaving" @click="saveSheet(true)">清掉日期</KButton>
-        <KButton variant="line" class="flex-1" @click="closeSheet">关闭</KButton>
-        <KButton
-          variant="primary"
-          class="flex-1"
-          :loading="sheetSaving"
-          @click="saveSheet(false)"
-        >
-          保存
-        </KButton>
-      </template>
-    </KSheet>
+    </section>
 
-    <!-- 新建事件 -->
-    <KSheet
-      :open="createOpen"
-      title="新建一个日子"
-      center
-      data-testid="calendar-create-modal"
-      @update:open="(v) => { if (!v) createOpen = false }"
-    >
-      <div class="space-y-4">
-        <KInput
-          v-model="createForm.title"
-          label="标题"
-          placeholder="比如：给王姐送茶"
-          maxlength="100"
-          data-testid="calendar-event-title-input"
-        />
-        <KInput v-model="createForm.occurs_on" label="日期" type="date" tabular />
-        <KSelect
-          :model-value="createForm.type"
-          label="类型"
-          :options="EVENT_TYPES"
-          @update:model-value="(v) => { createForm.type = String(v ?? 'custom') }"
-        />
-        <KSelect
-          v-if="persons.length"
-          :model-value="createForm.person_id"
-          label="关联联系人（可选）"
-          :options="personOptions"
-          data-testid="calendar-event-person-select"
-          @update:model-value="(v) => { createForm.person_id = Number(v ?? 0) }"
-        />
+    <!-- 3. 日程视图（按日时间轴 Agenda） -->
+    <section v-else class="space-y-4" data-testid="calendar-agenda-view">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <KButton variant="line" size="sm" @click="shiftAgenda(-30)">前 30 天</KButton>
+          <KButton variant="line" size="sm" @click="jumpAgendaToday">今天起</KButton>
+          <KButton variant="line" size="sm" @click="shiftAgenda(30)">后 30 天</KButton>
+        </div>
+        <h2 class="num font-serif text-[18px] font-bold text-ink">{{ agendaRangeTitle }}</h2>
       </div>
-      <template #footer>
-        <KButton variant="line" class="flex-1" :disabled="eventBusy" @click="createOpen = false">
-          取消
-        </KButton>
-        <KButton
-          variant="primary"
-          class="flex-1"
-          :loading="eventBusy"
-          @click="saveCreate"
-        >
-          保存
-        </KButton>
-      </template>
-    </KSheet>
 
-    <!-- 点开自己建的事件：可删 -->
-    <KSheet
-      :open="Boolean(eventTarget)"
-      :title="eventTarget?.title ?? ''"
-      description="自己建的事件可以删掉"
+      <div v-if="agendaGroups.length" class="space-y-5">
+        <div
+          v-for="group in agendaGroups"
+          :key="group.iso"
+          class="border-t border-line pt-3"
+        >
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <div class="flex items-baseline gap-2">
+              <span
+                class="num font-serif text-[16px] font-bold"
+                :class="group.isToday ? 'text-seal' : 'text-ink'"
+              >
+                {{ group.label }}
+              </span>
+              <span class="text-[12.5px] text-ink-3">{{ group.weekday }}</span>
+              <span v-if="group.lunar" class="text-[12px] text-ink-3">{{ group.lunar }}</span>
+              <KBadge v-if="group.isToday" tone="seal">今天</KBadge>
+            </div>
+            <KButton
+              variant="text"
+              size="sm"
+              @click="openCreateForDate(group.iso)"
+            >
+              <KIcon name="plus" :size="13" />
+              <span>添加</span>
+            </KButton>
+          </div>
+
+          <div class="divide-y divide-line border-t border-b border-line bg-surface">
+            <div
+              v-for="ev in group.events"
+              :key="ev.id"
+              class="flex items-center gap-3 px-3.5 py-3"
+            >
+              <KCheck
+                v-if="ev.extendedProps.kind === 'todo'"
+                :model-value="false"
+                :disabled="busyKeys.has(ev.id)"
+                :aria-label="`完成：${ev.title}`"
+                @update:model-value="completeTodoDirect(ev.extendedProps.rawId)"
+              />
+              <span
+                v-else
+                class="h-4 w-1 shrink-0 rounded-full"
+                :class="isSealEvent(ev.extendedProps.tone, ev.start) ? 'bg-seal' : 'bg-line-2'"
+              />
+              <span
+                v-if="ev.extendedProps.dueTime"
+                class="num w-12 shrink-0 text-[13px] font-medium text-ink-2"
+              >
+                {{ ev.extendedProps.dueTime }}
+              </span>
+              <button
+                type="button"
+                class="min-w-0 flex-1 text-left"
+                @click="openEditCalendarEvent(ev)"
+              >
+                <div class="truncate text-[14.5px] font-medium text-ink">{{ ev.title }}</div>
+                <div class="num mt-0.5 text-[12px] text-ink-3">{{ ev.extendedProps.hint }}</div>
+              </button>
+              <div v-if="ev.extendedProps.canDelete" class="flex shrink-0 items-center gap-1">
+                <KButton variant="text" size="sm" @click="openEditCalendarEvent(ev)">编辑</KButton>
+                <KButton
+                  variant="text"
+                  size="sm"
+                  class="!text-seal"
+                  @click="deleteCalendarItemDirect(ev)"
+                >
+                  删除
+                </KButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="border-t border-b border-line py-10">
+        <KEmpty title="这段时间没有安排" description="点右上角「新建」或切换时间范围看看。" />
+      </div>
+    </section>
+
+    <!-- 统一新建 / 编辑抽屉 -->
+    <ScheduleEditSheet
+      v-model:open="sheetOpen"
+      :initial-kind="sheetInitialKind"
+      :initial-date="sheetInitialDate"
+      :editing-todo="sheetEditingTodo"
+      :editing-event="sheetEditingEvent"
+      :persons="persons"
+      :sheet-test-id="sheetTestId"
       center
-      data-testid="calendar-event-modal"
-      @update:open="(v) => { if (!v) eventTarget = null }"
+    />
+
+    <!-- 重复待办拖拽改期确认框 -->
+    <KSheet
+      :open="Boolean(pendingRecurringDrop)"
+      title="修改重复待办日期"
+      :description="
+        pendingRecurringDrop
+          ? `「${pendingRecurringDrop.title}」是一条重复待办，要改到 ${pendingRecurringDrop.newDay}：`
+          : ''
+      "
+      center
+      data-testid="recurring-drop-modal"
+      @update:open="(v) => { if (!v) cancelRecurringDrop() }"
     >
-      <p class="text-[13.5px] text-ink-2">
-        如需调整日期，可以直接在桌面网格上拖动这条日程。
-      </p>
-      <template #footer>
+      <div class="space-y-2.5">
         <KButton
           variant="line"
-          class="flex-1 !text-seal"
-          :disabled="eventBusy"
-          @click="deleteEvent"
+          class="w-full !justify-between"
+          :loading="dropScopeBusy"
+          :disabled="dropScopeBusy"
+          data-testid="recurring-drop-single"
+          @click="confirmRecurringDrop('single')"
         >
-          删除
+          <span>仅修改这一次</span>
+          <span class="text-[12px] text-ink-3">后续重复节奏不变</span>
         </KButton>
-        <KButton variant="primary" class="flex-1" @click="eventTarget = null">
-          关闭
+        <KButton
+          variant="line"
+          class="w-full !justify-between"
+          :loading="dropScopeBusy"
+          :disabled="dropScopeBusy"
+          data-testid="recurring-drop-all"
+          @click="confirmRecurringDrop('all')"
+        >
+          <span>修改所有重复项</span>
+          <span class="text-[12px] text-ink-3">后续重复将按新日期顺延</span>
+        </KButton>
+      </div>
+      <template #footer>
+        <KButton variant="text" class="flex-1" :disabled="dropScopeBusy" @click="cancelRecurringDrop">
+          取消
         </KButton>
       </template>
     </KSheet>

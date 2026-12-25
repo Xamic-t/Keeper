@@ -2,20 +2,21 @@
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { api } from '@/api/client'
-import type { PerceptionDecisionOut, RawInputOut, TaskItem, TodayView } from '@/api/types'
+import type { PerceptionDecisionOut, RawInputOut, TaskItem, TodoOut } from '@/api/types'
 import { v110Api } from '@/api/v110'
 import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
 import BadCaseReportModal from '@/components/BadCaseReportModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ScheduleEditSheet from '@/components/ScheduleEditSheet.vue'
 import CooldownInquiryCard from '@/components/perception/CooldownInquiryCard.vue'
 import PerceptionTierCard from '@/components/perception/PerceptionTierCard.vue'
 import SilentWatchDrawer from '@/components/perception/SilentWatchDrawer.vue'
+import { formatRruleZh } from '@/lib/recurrence'
+import { localTodayString, useScheduleStore } from '@/stores/schedule'
 import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
 import { KButton, KCheck, KEmpty, KIcon, KSkeleton, useToast } from '@/ui'
 
-const TodoEditDrawer = defineAsyncComponent(() => import('@/components/TodoEditDrawer.vue'))
 const TodoTemplatesSheet = defineAsyncComponent(
   () => import('@/components/TodoTemplatesSheet.vue'),
 )
@@ -24,18 +25,18 @@ const router = useRouter()
 const toast = useToast()
 const todayBadge = useTodayBadgeStore()
 const todayStore = useTodayStore()
+const schedule = useScheduleStore()
 
-const view = ref<TodayView | null>(todayStore.view)
+const view = computed(() => todayStore.view)
 const perceptionItems = ref<PerceptionDecisionOut[]>([])
 const silentWatchCount = ref(0)
 const perceptionBusyId = ref<number | null>(null)
 const latestAutoBatch = ref<{ logId: number; count: number } | null>(null)
 
 const drawerOpen = ref(false)
-const drawerMounted = ref(false)
 const templatesOpen = ref(false)
 const templatesMounted = ref(false)
-const editingTask = ref<TaskItem | null>(null)
+const editingTodo = ref<TodoOut | TaskItem | null>(null)
 const loading = ref(todayStore.view === null)
 const error = ref('')
 
@@ -46,8 +47,6 @@ const badCaseTarget = ref({
   rawOutput: '',
 })
 
-/** 本地乐观更新：勾掉不整页重拉，防跳动 */
-const doneKeys = ref<Set<string>>(new Set())
 const inFlightKeys = ref<Set<string>>(new Set())
 const showDone = ref(false)
 const ONBOARDING_DISMISS_KEY = 'keeper-onboarding-dismissed'
@@ -61,6 +60,8 @@ function dismissOnboarding() {
   onboardingDismissed.value = true
   window.localStorage.setItem(ONBOARDING_DISMISS_KEY, '1')
 }
+
+const todayIso = localTodayString()
 
 const todayOverline = computed(() => {
   const now = new Date()
@@ -85,16 +86,46 @@ function keyOf(task: { type: string; source_id: number | null }) {
   return `${task.type}-${task.source_id}`
 }
 
+function isTaskDone(task: TaskItem): boolean {
+  if (!task.source_id) return false
+  if (task.type === 'todo') return schedule.completedTodoIds.has(task.source_id)
+  return schedule.completedReminderIds.has(task.source_id)
+}
+
+/** 融合 scheduleStore 最新详情（due_time / rrule / lunar 等 v1.1.2 字段） */
+function enrichedTask(task: TaskItem): TaskItem {
+  if (task.type !== 'todo' || !task.source_id) return task
+  const full = schedule.findTodo(task.source_id)
+  if (!full) return task
+  return {
+    ...task,
+    title: full.title,
+    due: full.due_date,
+    due_time: full.due_time ?? task.due_time ?? null,
+    rrule: full.rrule ?? task.rrule ?? null,
+    lunar: full.lunar ?? task.lunar ?? false,
+    recur_end_on: full.recur_end_on ?? task.recur_end_on ?? null,
+    parent_todo_id: full.parent_todo_id ?? task.parent_todo_id ?? null,
+    detail: full.detail,
+    remind_policy: full.remind_policy,
+    remind_offsets: full.remind_offsets,
+  }
+}
+
 const openReminders = computed(() =>
-  (view.value?.tasks ?? []).filter(
-    (t) => t.type === 'reminder' && !doneKeys.value.has(keyOf(t)),
-  ),
+  (view.value?.tasks ?? []).filter((t) => t.type === 'reminder' && !isTaskDone(t)),
 )
+
 const openTodos = computed(() =>
-  (view.value?.tasks ?? []).filter((t) => t.type === 'todo' && !doneKeys.value.has(keyOf(t))),
+  (view.value?.tasks ?? [])
+    .filter((t) => t.type === 'todo' && !isTaskDone(t))
+    .map(enrichedTask),
 )
+
 const doneTodos = computed(() =>
-  (view.value?.tasks ?? []).filter((t) => t.type === 'todo' && doneKeys.value.has(keyOf(t))),
+  (view.value?.tasks ?? [])
+    .filter((t) => t.type === 'todo' && isTaskDone(t))
+    .map(enrichedTask),
 )
 
 const summaryLine = computed(() => {
@@ -125,8 +156,6 @@ async function loadToday(opts?: { silent?: boolean }) {
   if (showLoader) loading.value = true
   try {
     const data = await todayStore.fetchToday()
-    view.value = data
-    doneKeys.value = new Set()
     todayBadge.syncFromToday(data)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '今日数据没取到，刷新试试'
@@ -201,15 +230,17 @@ async function handlePerceptionIgnore(item: PerceptionDecisionOut) {
 async function handlePerceptionToTodo(item: PerceptionDecisionOut) {
   perceptionBusyId.value = item.person_id
   try {
-    await api.post('/todos', {
-      title: item.headline || `联系${item.nickname}`,
-      person_id: item.person_id,
-      detail: item.script || item.suggestion || undefined,
-    })
+    await schedule.createTodo(
+      {
+        title: item.headline || `联系${item.nickname}`,
+        person_id: item.person_id,
+        detail: item.script || item.suggestion || undefined,
+      },
+      { personNickname: item.nickname },
+    )
     await v110Api.respondPerception(item.person_id, 'to_todo')
     removePerceptionLocal(item.person_id)
     toast.success('已转为待办')
-    void loadToday({ silent: true })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '转待办失败')
   } finally {
@@ -219,14 +250,16 @@ async function handlePerceptionToTodo(item: PerceptionDecisionOut) {
 
 async function handleInquiryToTodo(payload: { personId: number; nickname: string; title: string }) {
   try {
-    await api.post('/todos', {
-      title: payload.title,
-      person_id: payload.personId,
-    })
+    await schedule.createTodo(
+      {
+        title: payload.title,
+        person_id: payload.personId,
+      },
+      { personNickname: payload.nickname },
+    )
     await v110Api.respondPerception(payload.personId, 'to_todo')
     removePerceptionLocal(payload.personId)
     toast.success('已转为待办')
-    void loadToday({ silent: true })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '转待办失败')
   }
@@ -274,28 +307,26 @@ async function toggleDone(task: TaskItem) {
   const key = keyOf(task)
   if (inFlightKeys.value.has(key)) return
 
-  const wasDone = doneKeys.value.has(key)
+  const wasDone = isTaskDone(task)
   if (wasDone && task.type !== 'todo') return
 
-  const prevDone = new Set(doneKeys.value)
-  const optimistic = new Set(doneKeys.value)
-  if (wasDone) optimistic.delete(key)
-  else optimistic.add(key)
-  doneKeys.value = optimistic
   inFlightKeys.value = new Set(inFlightKeys.value).add(key)
 
   try {
-    if (wasDone) {
-      await api.patch(`/todos/${task.source_id}`, { status: 'open' })
-    } else if (task.type === 'todo') {
-      await api.patch(`/todos/${task.source_id}`, { status: 'done' })
-      toast.success('已完成')
+    if (task.type === 'todo') {
+      const updated = await schedule.completeTodo(task.source_id, !wasDone)
+      if (!wasDone) {
+        if (updated.next_todo?.due_date) {
+          toast.success(`已完成 · 已生成下次（${updated.next_todo.due_date}）`)
+        } else {
+          toast.success('已完成')
+        }
+      }
     } else {
-      await api.post(`/reminders/${task.source_id}/done`)
+      await schedule.completeReminder(task.source_id)
       toast.success('已处理')
     }
   } catch (err) {
-    doneKeys.value = prevDone
     toast.error(err instanceof Error ? err.message : '操作失败')
   } finally {
     const nextFlight = new Set(inFlightKeys.value)
@@ -305,8 +336,7 @@ async function toggleDone(task: TaskItem) {
 }
 
 function openCreate() {
-  editingTask.value = null
-  drawerMounted.value = true
+  editingTodo.value = null
   drawerOpen.value = true
 }
 
@@ -317,13 +347,13 @@ function openTemplates() {
 
 function openEdit(task: TaskItem) {
   if (task.type !== 'todo') return
-  editingTask.value = task
-  drawerMounted.value = true
+  editingTodo.value = schedule.findTodo(task.source_id) ?? task
   drawerOpen.value = true
 }
 
 onMounted(() => {
   void loadToday()
+  void schedule.loadTodos().catch(() => undefined)
   void loadPerception()
   void loadLatestAutoBatch()
 })
@@ -514,14 +544,22 @@ onMounted(() => {
             今日待办
             <span v-if="openTodos.length" class="num ml-1">{{ openTodos.length }}</span>
           </span>
-          <RouterLink
-            v-if="!openReminders.length"
-            :to="{ name: 'calendar' }"
-            class="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-[var(--accent)]"
-          >
-            <span>查看日历</span>
-            <KIcon name="chev" :size="13" />
-          </RouterLink>
+          <div class="flex items-center gap-3">
+            <RouterLink
+              :to="{ name: 'todos' }"
+              class="text-[12.5px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              全部待办
+            </RouterLink>
+            <RouterLink
+              v-if="!openReminders.length"
+              :to="{ name: 'calendar' }"
+              class="inline-flex items-center gap-0.5 text-[12.5px] font-medium text-[var(--accent)]"
+            >
+              <span>查看日历</span>
+              <KIcon name="chev" :size="13" />
+            </RouterLink>
+          </div>
         </div>
 
         <div
@@ -548,7 +586,7 @@ onMounted(() => {
                 {{ task.title }}
               </div>
               <div
-                v-if="task.subtitle || dueInfo(task.due)"
+                v-if="task.subtitle || dueInfo(task.due) || task.due_time || task.rrule"
                 class="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-[var(--text-tertiary)]"
               >
                 <span v-if="task.subtitle">{{ task.subtitle }}</span>
@@ -557,6 +595,10 @@ onMounted(() => {
                   :class="dueInfo(task.due)?.urgent ? 'font-medium text-[var(--semantic-urgent)]' : ''"
                 >
                   {{ dueInfo(task.due)?.text }}
+                </span>
+                <span v-if="task.due_time">{{ task.due_time }}</span>
+                <span v-if="task.rrule">
+                  {{ formatRruleZh(task.rrule, { lunar: task.lunar, recur_end_on: task.recur_end_on }) }}
                 </span>
               </div>
             </div>
@@ -609,17 +651,17 @@ onMounted(() => {
       <SilentWatchDrawer :count="silentWatchCount" @unwatched="handleUnwatched" />
     </div>
 
-    <TodoEditDrawer
-      v-if="drawerMounted"
-      v-model:show="drawerOpen"
-      :task="editingTask"
-      @saved="loadToday({ silent: true })"
+    <!-- 统一新建 / 编辑抽屉（写入自动三端同步，无需 reload） -->
+    <ScheduleEditSheet
+      v-model:open="drawerOpen"
+      initial-kind="todo"
+      :initial-date="todayIso"
+      :editing-todo="editingTodo"
     />
 
     <TodoTemplatesSheet
       v-if="templatesMounted"
       v-model:open="templatesOpen"
-      @changed="loadToday({ silent: true })"
     />
 
     <BadCaseReportModal

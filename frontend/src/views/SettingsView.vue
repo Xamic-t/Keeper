@@ -9,13 +9,14 @@ import type {
   SupportAccessStatusOut,
   SyncDeviceCreatedOut,
   SyncDeviceOut,
-  TodoTemplateOut,
 } from '@/api/types'
 import { v110Api } from '@/api/v110'
 import { v111Api } from '@/api/v111'
 import PageHeader from '@/components/PageHeader.vue'
 import { demoEnabled, disableDemo } from '@/demo/flag'
+import { SCENARIO_PACKS, type ScenarioPack } from '@/lib/scenarioPacks'
 import { useAuthStore } from '@/stores/auth'
+import { useScheduleStore } from '@/stores/schedule'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 import {
   KBadge,
@@ -38,6 +39,7 @@ const TodoTemplatesSheet = defineAsyncComponent(
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const schedule = useScheduleStore()
 const theme = useThemeStore()
 const toast = useToast()
 const confirm = useConfirm()
@@ -157,20 +159,27 @@ const PLAN_LABELS: Record<string, string> = {
   unlimited: '管理员（无上限）',
 }
 
-// ── 每日待办模板 ─────────────────────────────────────────
-const templates = ref<TodoTemplateOut[]>([])
-const newTemplateTitle = ref('')
+// ── 行业日常场景包（一键套用；完整常驻待办管理已整合进今日/日历新建流） ──
+const applyingPack = ref<string | null>(null)
 
-async function loadTemplates() {
-  if (demoMode) {
-    templates.value = []
-    return
+async function applyScenarioPack(pack: ScenarioPack) {
+  if (demoMode || applyingPack.value) return
+  applyingPack.value = pack.key
+  error.value = ''
+  try {
+    const res = await schedule.applyScenarioPack(pack)
+    if (res.added > 0) {
+      toast.success(`已套用「${pack.name}」${res.added} 条常驻待办`)
+    } else {
+      toast.info(`「${pack.name}」的条目已全部在列表中`)
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '套用场景包失败'
+    error.value = msg
+    toast.error(msg)
+  } finally {
+    applyingPack.value = null
   }
-  const items = await guard(
-    () => api.get<TodoTemplateOut[]>('/todo-templates'),
-    '模板没取到',
-  )
-  if (items) templates.value = items
 }
 
 // ── 电脑同步助手设备配对（Batch M5） ──────────────────────
@@ -270,35 +279,6 @@ async function copyText(val: string, label: string) {
   } catch {
     toast.info(`请手动选中复制${label}`)
   }
-}
-
-async function addTemplate() {
-  const title = newTemplateTitle.value.trim()
-  if (!title) {
-    error.value = '模板标题不能空着'
-    return
-  }
-  const created = await guard(
-    () => api.post('/todo-templates', { title }),
-    '模板没加上',
-  )
-  if (created === null) return
-  newTemplateTitle.value = ''
-  toast.success('已添加模板')
-  await loadTemplates()
-}
-
-async function setTemplateActive(item: TodoTemplateOut, value: boolean) {
-  const done = await guard(
-    () => api.patch(`/todo-templates/${item.id}`, { is_active: value }),
-    '没改成功',
-  )
-  if (done !== null) await loadTemplates()
-}
-
-async function deactivateTemplate(id: number) {
-  const done = await guard(() => api.delete(`/todo-templates/${id}`), '停用失败')
-  if (done !== null) await loadTemplates()
 }
 
 async function toggleKeepOriginal(value: boolean) {
@@ -444,7 +424,6 @@ const supportAccessEnabled = computed({
 onMounted(() => {
   void load()
   void loadQuota()
-  void loadTemplates()
   void loadSyncDevices()
   void loadSupportAccess()
   applyFontSize(fontSize.value)
@@ -630,61 +609,48 @@ const keepOriginal = computed({
 
         <!-- 提醒与推送 -->
         <section v-else-if="group === 'remind'" class="space-y-9">
-          <div>
-            <SectionHeader title="每日待办模板" :count="templates.length">
+          <div data-testid="settings-scenario-packs">
+            <SectionHeader title="行业日常场景包">
               <template #action>
-                <KButton
-                  variant="text"
-                  size="sm"
-                  data-testid="settings-open-templates-sheet"
-                  @click="() => { templatesSheetMounted = true; templatesSheetOpen = true }"
-                >
-                  编辑 / 导入场景包
-                </KButton>
-              </template>
-            </SectionHeader>
-            <p class="mt-2.5 text-[13px] text-ink-3">
-              每天自动加到「今日」清单里的固定动作；点击右上角可修改标题备注或一键导入行业日常包。
-            </p>
-            <div v-if="templates.length" class="mt-3 divide-y divide-line">
-              <div
-                v-for="item in templates"
-                :key="item.id"
-                class="flex items-center justify-between gap-3 py-3 text-[14.5px]"
-              >
-                <span :class="item.is_active ? 'text-ink' : 'text-ink-3 line-through'">
-                  {{ item.title }}
-                </span>
-                <div class="flex shrink-0 items-center gap-3">
-                  <KSwitch
-                    :model-value="item.is_active"
-                    :aria-label="`启用模板：${item.title}`"
-                    @update:model-value="setTemplateActive(item, $event)"
-                  />
+                <div class="flex items-center gap-1">
                   <KButton
-                    v-if="item.is_active"
                     variant="text"
                     size="sm"
-                    @click="deactivateTemplate(item.id)"
+                    data-testid="settings-open-templates-sheet"
+                    @click="() => { templatesSheetMounted = true; templatesSheetOpen = true }"
                   >
-                    停用
+                    管理常驻待办
                   </KButton>
                 </div>
+              </template>
+            </SectionHeader>
+            <p class="mt-2 text-[13px] leading-relaxed text-ink-3">
+              单条常驻待办可直接在「今日」或「日历」新建时勾选开启；这里提供按行业一键套用的常用组合。
+            </p>
+            <div class="mt-3 divide-y divide-line border-t border-b border-line">
+              <div
+                v-for="pack in SCENARIO_PACKS"
+                :key="pack.key"
+                class="flex items-center justify-between gap-3 py-3"
+              >
+                <div class="min-w-0">
+                  <div class="text-[14px] font-medium text-ink">{{ pack.name }}</div>
+                  <div class="mt-0.5 text-[12px] text-ink-3">
+                    {{ pack.hint }} · {{ pack.items.length }} 条
+                  </div>
+                </div>
+                <KButton
+                  variant="line"
+                  size="sm"
+                  class="shrink-0"
+                  :loading="applyingPack === pack.key"
+                  :disabled="applyingPack !== null || demoMode"
+                  :data-testid="`settings-apply-pack-${pack.key}`"
+                  @click="applyScenarioPack(pack)"
+                >
+                  一键套用
+                </KButton>
               </div>
-            </div>
-            <div class="mt-4 flex gap-2">
-              <div class="min-w-0 flex-1">
-                <KInput
-                  v-model="newTemplateTitle"
-                  placeholder="加一条每天固定要做的事"
-                  maxlength="200"
-                  data-testid="template-title"
-                  @keydown.enter="addTemplate"
-                />
-              </div>
-              <KButton variant="line" class="h-11" data-testid="template-add" @click="addTemplate">
-                添加
-              </KButton>
             </div>
           </div>
 
@@ -1158,7 +1124,6 @@ const keepOriginal = computed({
     <TodoTemplatesSheet
       v-if="templatesSheetMounted"
       v-model:open="templatesSheetOpen"
-      @changed="loadTemplates"
     />
   </div>
 </template>
