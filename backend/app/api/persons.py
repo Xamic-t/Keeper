@@ -26,6 +26,7 @@ from app.deps import (
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import circle_promotion as promotion_service
+from app.services import data_export as data_export_service
 from app.services import person as person_service
 from app.services import person_import as person_import_service
 from app.services import person_tag as person_tag_service
@@ -865,12 +866,19 @@ async def get_timeline(
 
 @router.get(
     "/{person_id}/export",
-    response_model=DataResponse[dict],
-    summary="单人导出",
+    summary="单人私域记忆档案导出（Markdown / JSON）",
 )
 async def export_person(
     person_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> dict[str, Any]:
-    """把这个人的全部数据导成 JSON（自己看 / 迁移用）。"""
-    return ok(await person_service.export_person(session, person_id))
+    export_format: Annotated[Literal["md", "json"], Query(alias="format")] = "md",
+) -> Response:
+    """导出单人完整私域记忆档案（支持 md / json），以附件形式下载。"""
+    bundle = await data_export_service.export_person_dossier(
+        session, person_id, fmt=export_format
+    )
+    return Response(
+        content=bundle.content.encode("utf-8"),
+        media_type=bundle.media_type,
+        headers={"Content-Disposition": bundle.content_disposition},
+    )

@@ -104,6 +104,10 @@ DELETE /api/persons/19
 | `circle_promotion.list_promotion_candidates` | 扫描泛客池升格提示候选（三大信号 + 30 天冷却） | `GET /api/persons/promotion-candidates` |
 | `circle_promotion.dismiss_promotion` | 暂不关注某泛客升格提示（写 30 天冷却与最高收款额） | `POST /api/persons/{id}/promotion-dismiss` |
 | `delete_person` | 级联删 + 删文件 | `DELETE /api/persons/{id}` |
+| `data_export.neutralize_csv_cell` | 对 CSV/表格单元格做公式注入中和（拦截 `= + - @ \t \r \n`） | `data_export.render_csv_table` / 导出渲染器 |
+| `data_export.render_csv_table` | 将表头与多行数据渲染为防公式注入的 RFC 4180 CSV 文本 | `data_export` 表格导出与单测 |
+| `data_export.export_person_dossier` | 导出单人完整私域记忆档案（Markdown / JSON 附件，严格 RLS） | `GET /api/persons/{person_id}/export` |
+| `data_export.export_user_backup` | 导出当前用户全量个人业务数据备份（JSON / Markdown，可选确定性脱敏） | `GET /api/settings/export-data` |
 
 ---
 
@@ -314,6 +318,7 @@ DELETE /api/persons/19
 | `update_person` | PATCH `/api/persons/{id}` | `ok(person)` | 200 |
 | `update_relationship` | PATCH `/api/persons/{id}/relationship` | `ok(rel)` | 200 |
 | `delete_person` | DELETE `/api/persons/{id}` | 空 | **204** |
+| `export_person` | GET `/api/persons/{person_id}/export?format=md\|json` | 附件下载（`text/markdown` 或 `application/json`） | 200 / 404 |
 
 **请求/响应模型**（放 `api/persons.py` 顶部，见 `ARCHITECTURE` 11.3.1）：
 
@@ -388,3 +393,55 @@ service 再写 `session.begin()` 会抛 `A transaction is already begun`。
 - **OUTPUT**：归一化后的 `list[str]`（merge 额外返回 `added: list[str]`）。
 - **HAPPY**：重复/带空白/大小写重复标签自动合并为单条；`GET /api/persons?persona_tag=宝妈` 精确筛选。
 - **EDGE**：空值、纯空格自动丢弃；超长截断至 20 字；超量截断至 12 个；越权更新返回 404。
+
+---
+
+## v1.1.1 增补 · 合法个人档案导出与全量便携备份（`services/data_export.py`）
+
+### `data_export.neutralize_csv_cell(value: Any) -> str`
+
+1) **WHAT** —— 对将要写入 CSV 或表格单元格的值做公式注入中和，防止被电子表格软件当作公式执行。
+2) **WHO** —— `data_export.render_csv_table`、Markdown 表格单元格渲染器与导出单测。
+3) **INPUT** —— 任意单元格值 `value`（`None` 转空串，其余转 `str`）。
+4) **OUTPUT** —— 若首字符或去前导空白后的首字符属于 `=`, `+`, `-`, `@`, `\t`, `\r`, `\n`，在原字符串前加单引号 `'`；否则原样返回。
+5) **HAPPY** —— 普通中文/英文/数字直接透传；`=SUM(A1:A2)`、`+cmd|...`、`-1+1`、`@SUM(1)`、`\t=1`、`\r=1` 均被前置 `'` 中和。
+6) **EDGE** —— `None` 返回 `""`；带前导空格的 `"  =1+1"` 同样被中和为 `"'  =1+1"`。
+
+### `data_export.render_csv_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str`
+
+1) **WHAT** —— 使用标准 `csv.writer` 将表头和行数据序列化为防公式注入的 CSV 文本。
+2) **WHO** —— `data_export` 内部表格渲染与单测调用。
+3) **INPUT** —— `headers`（列名序列）、`rows`（二维单元格序列）。
+4) **OUTPUT** —— UTF-8 文本格式的 CSV 字符串（全部表头与单元格均经过 `neutralize_csv_cell`）。
+5) **HAPPY** —— 正确转义逗号/引号/换行，并确保无任何单元格以危险公式字符开头。
+6) **EDGE** —— 空 `rows` 仅输出表头行；单元格为 `None` 时输出空字段。
+
+### `data_export.export_person_dossier(session, person_id: int, fmt: str = "md") -> ExportBundle`
+
+1) **WHAT** —— 聚合单人完整私域记忆档案（身份、人群标签 `persona_tags`、人设/派生标签、关系状态、分层活跃事实、禁忌/红线、往来账与互动、日历事件、近期沟通摘要、偏好软建议与关联待办），渲染为 Markdown 或 JSON 可下载附件。
+2) **WHO** —— `GET /api/persons/{person_id}/export`。
+3) **INPUT** —— `session`（带 RLS）、`person_id`（正整数）、`fmt`（`"md"` 或 `"json"`，默认 `"md"`）。
+4) **OUTPUT** —— `ExportBundle(content, media_type, filename, content_disposition)`；`content` 为完整 Markdown 或 JSON 文本，`content_disposition` 符合 RFC 5987（ASCII 回退 + UTF-8 文件名）。
+5) **HAPPY** ——
+   - 严格依赖数据库 RLS（不写 `where user_id`），查 `Person` + `Relationship`；
+   - 拉取活跃确认事实（按 `meta`/`behavior`/`attitude`/未分层归类）、禁忌红线（合并 `relationships.taboo` 与 `category='taboo'` 事实）、确认往来与收付汇总、确认事件、近期 `raw_inputs` / `chat_segments` 沟通摘要、活跃软建议与关联待办；
+   - Markdown 表格单元格均经公式注入中和与竖线转义；日志仅记录 `person_id` 与格式，绝不输出 PII。
+6) **EDGE** ——
+   - 人不存在或属于其他用户（RLS 过滤不可见）→ 统一抛 `AppError(NOT_FOUND, 404)`；
+   - 非法 `fmt` → 抛 `AppError(VALIDATION_ERROR, 400)`；
+   - 昵称含路径遍历/特殊符号/非 ASCII 字符 → 文件名安全清洗，HTTP 头不因非 latin-1 报错。
+
+### `data_export.export_user_backup(session, fmt: str = "json", redact: bool = False) -> ExportBundle`
+
+1) **WHAT** —— 导出当前用户全部业务表的可迁移个人数据备份（联系人、关系、事实、标签、往来、事件、待办、待办模板、产品库、自定义字段、偏好软建议、近期沟通材料与对话片段），支持可选确定性脱敏。
+2) **WHO** —— `GET /api/settings/export-data`。
+3) **INPUT** —— `session`（带 RLS）、`fmt`（`"json"` 或 `"md"`，默认 `"json"`）、`redact`（默认 `False`）。
+4) **OUTPUT** —— `ExportBundle(content, media_type, filename, content_disposition)`；严格不包含密码哈希、推送通道密钥、同步令牌哈希或本地磁盘绝对路径。
+5) **HAPPY** ——
+   - 严格依赖 RLS（不写 `where user_id`）全量读取当前用户业务数据；
+   - `redact=True` 时，先收集通讯录全部昵称与别名，共用同一确定性 `name_map` 调用 `app.services.redactor.redact_text`，稳定剥离实名/别名（`[PERSON_N]`）、手机号（`[PHONE]`）、微信号（`[WECHAT]`）、邮箱（`[EMAIL]`）、地址（`[ADDRESS]`）、身份证/长数字（`[ID_NUM]`）与金额（`[AMOUNT]`），并对 `contact`/`platform_ids` 中的微信/电话等结构化键做兜底脱敏；
+   - Markdown 输出中的表格单元格均做公式注入中和。
+6) **EDGE** ——
+   - 空账号（0 联系人）→ 正常返回结构完整的空备份（不 404）；
+   - 非法 `fmt` → 抛 `AppError(VALIDATION_ERROR, 400)`；
+   - 跨用户隔离：在用户 B 的 RLS session 下绝不包含用户 A 的任何记录。
