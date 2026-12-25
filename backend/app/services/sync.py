@@ -29,15 +29,18 @@ from app.models.person import Person
 from app.models.relationship import Relationship
 from app.models.sync_device import SyncDevice
 from app.services import auth as auth_service
+from app.services import chat_export_parser, job_queue, storage
 from app.services import denoise as denoise_service
 from app.services import extract as extract_service
 from app.services import person as person_service
+from app.services import quota as quota_service
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_SCOPES = {"core_only", "all"}
 ALLOWED_PLATFORMS = {"wechat", "wecom"}
 MAX_BATCH_MESSAGES = 200
+MAX_QUICK_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 _SYNC_TOKEN_RE = re.compile(r"^ks_([1-9]\d{0,9})_([0-9a-f]{32,64})$")
 
 
@@ -65,6 +68,15 @@ class SyncIngestResult:
     pending_created: int
     skipped: int
     raw_input_id: int | None = None
+
+
+@dataclass(slots=True)
+class QuickIngestResult:
+    raw_input_id: int | None
+    raw_input_ids: list[int]
+    status: str
+    message_count: int
+    queued_targets: list[int]
 
 
 def _hash_token(raw_token: str) -> str:
@@ -417,3 +429,197 @@ async def ingest_sync_messages(
         res.pending_created,
     )
     return res
+
+
+async def ingest_quick(
+    session: AsyncSession,
+    user_id: int,
+    device: SyncDevice,
+    *,
+    text: str | None = None,
+    file_bytes: bytes | None = None,
+    filename: str | None = None,
+    person_id: int | None = None,
+    self_names: list[str] | None = None,
+    source: str | None = None,
+) -> QuickIngestResult:
+    """快捷同步投喂：支持桌面热键/剪贴板与 iOS 快捷指令发来的文本、聊记文件或截图（≤10MB）。"""
+    if person_id is not None and await session.get(Person, person_id) is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    cleaned_text = (text or "").strip()
+    has_text = bool(cleaned_text)
+    has_file = file_bytes is not None and len(file_bytes) > 0
+    if not has_text and not has_file:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "请提供文本内容或上传文件/截图", status_code=400)
+
+    if file_bytes is not None and len(file_bytes) > MAX_QUICK_FILE_BYTES:
+        raise AppError(
+            ErrorCode.FILE_TOO_LARGE,
+            "单次上传文件不能超过 10MB",
+            status_code=413,
+            detail={"max_mb": 10},
+        )
+
+    source_tag = re.sub(r"[^a-zA-Z0-9_-]", "", (source or "quick").strip())[:32] or "quick"
+    image_suffix: str | None = None
+    image_bytes: bytes | None = None
+    text_chunks: list[chat_export_parser.ChatChunk] = []
+    message_count = 0
+    latest_ts: datetime | None = None
+
+    if has_file and file_bytes is not None:
+        sniffed = storage.sniff_image_suffix(file_bytes)
+        if sniffed is not None:
+            image_suffix = sniffed
+            image_bytes = file_bytes
+        else:
+            parsed_file = chat_export_parser.parse_chat_export(
+                chat_export_parser.decode_export_content(file_bytes),
+                filename=filename,
+                self_names=self_names,
+            )
+            file_chunks = chat_export_parser.chunk_messages(parsed_file.messages)
+            text_chunks.extend(file_chunks)
+            message_count += len(parsed_file.messages)
+
+    if has_text:
+        parsed_text = chat_export_parser.parse_chat_export(
+            chat_export_parser.decode_export_content(cleaned_text),
+            self_names=self_names,
+        )
+        t_chunks = chat_export_parser.chunk_messages(parsed_text.messages)
+        text_chunks.extend(t_chunks)
+        message_count += len(parsed_text.messages)
+
+    for chunk in text_chunks:
+        if chunk.latest_said_at is not None and (
+            latest_ts is None or chunk.latest_said_at > latest_ts
+        ):
+            latest_ts = chunk.latest_said_at
+
+    # 检查截图去重（RLS 自动限当前用户）
+    duplicate_img: RawInput | None = None
+    img_hash: str | None = None
+    if image_bytes is not None:
+        img_hash = storage.compute_hash(image_bytes)
+        duplicate_img = (
+            await session.execute(
+                select(RawInput).where(RawInput.file_hash == img_hash).limit(1)
+            )
+        ).scalar_one_or_none()
+
+    new_item_count = len(text_chunks) + (
+        1 if (image_bytes is not None and duplicate_img is None) else 0
+    )
+    if new_item_count > 0:
+        await quota_service.check_and_consume(
+            session, user_id=user_id, kind="extract", amount=new_item_count
+        )
+
+    raw_input_ids: list[int] = []
+    queued_targets: list[int] = []
+    written_paths: list[str] = []
+    overall_status = "pending"
+
+    try:
+        if image_bytes is not None and image_suffix is not None:
+            if duplicate_img is not None and duplicate_img.id is not None:
+                raw_input_ids.append(duplicate_img.id)
+                if not text_chunks:
+                    overall_status = duplicate_img.status
+            else:
+                img_row = RawInput(
+                    user_id=user_id,
+                    person_id=person_id,
+                    kind="screenshot",
+                    source_channel="pc_sync",
+                    file_hash=img_hash,
+                    original_filename=(filename or f"{source_tag}.{image_suffix}").strip()[:255]
+                    or None,
+                    status="pending",
+                )
+                session.add(img_row)
+                await session.flush()
+                assert img_row.id is not None
+                saved_path = storage.save_upload(user_id, img_row.id, image_bytes, image_suffix)
+                img_row.file_path = saved_path
+                written_paths.append(saved_path)
+                raw_input_ids.append(img_row.id)
+                queued_targets.append(img_row.id)
+
+        base_name = (filename or f"quick-{source_tag}.txt").strip()[:220]
+        for idx, chunk in enumerate(text_chunks, start=1):
+            display_name = (
+                f"{base_name} ({idx}/{len(text_chunks)})"[:255]
+                if len(text_chunks) > 1
+                else base_name[:255]
+            )
+            txt_row = RawInput(
+                user_id=user_id,
+                person_id=person_id,
+                kind="text",
+                source_channel="pc_sync",
+                original_filename=display_name or None,
+                raw_text=chunk.text,
+                status="pending",
+            )
+            session.add(txt_row)
+            await session.flush()
+            assert txt_row.id is not None
+            raw_input_ids.append(txt_row.id)
+            queued_targets.append(txt_row.id)
+
+        if person_id is not None and (latest_ts is not None or queued_targets):
+            await person_service.advance_last_interaction(
+                session, person_id, latest_ts or datetime.now(UTC)
+            )
+
+        prev = dict(device.last_stats or {})
+        device.last_sync_at = datetime.now(UTC)
+        device.last_stats = {
+            "scanned": int(prev.get("scanned", 0)) + max(1, len(raw_input_ids)),
+            "duplicated": int(prev.get("duplicated", 0)) + (1 if duplicate_img is not None else 0),
+            "denoised": int(prev.get("denoised", 0)),
+            "pending_created": int(prev.get("pending_created", 0)),
+            "skipped": int(prev.get("skipped", 0)),
+        }
+        session.add(device)
+        await session.commit()
+    except OSError as exc:
+        await session.rollback()
+        for path in written_paths:
+            storage.delete_file(path)
+        logger.warning(
+            "sync quick save failed device_id=%s error=%s", device.id, type(exc).__name__
+        )
+        raise AppError(ErrorCode.INTERNAL_ERROR, "文件写入失败", status_code=500) from exc
+    except Exception:
+        await session.rollback()
+        for path in written_paths:
+            storage.delete_file(path)
+        raise
+
+    if queued_targets:
+        await job_queue.enqueue_extraction_targets(
+            session,
+            user_id=user_id,
+            targets=queued_targets,
+            forced_person_id=person_id,
+        )
+
+    logger.info(
+        "sync quick ingested device_id=%s person_id=%s raw_count=%d messages=%d queued=%d",
+        device.id,
+        person_id,
+        len(raw_input_ids),
+        message_count,
+        len(queued_targets),
+    )
+    return QuickIngestResult(
+        raw_input_id=raw_input_ids[0] if raw_input_ids else None,
+        raw_input_ids=raw_input_ids,
+        status=overall_status,
+        message_count=message_count,
+        queued_targets=queued_targets,
+    )

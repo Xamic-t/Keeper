@@ -11,7 +11,7 @@
 **一句话**：为独立桌面只读小助手提供设备配对、一键远程吊销、最小字段联系人白名单以及幂等单聊文本推送网关，做到云端绝对干净、权限严格收敛。
 
 四条红线：
-1. **最小权限绝对隔离**：`X-Sync-Token` 只能调用 `GET /api/sync/whitelist` 与 `POST /api/sync/messages`，打任何业务接口（`/api/persons`、`/api/facts`、`/api/ledger`）必须 401。
+1. **最小权限绝对隔离**：`X-Sync-Token` 只能调用 `GET /api/sync/whitelist`、`POST /api/sync/messages` 与 `POST /api/sync/ingest-quick`，打任何业务接口（`/api/persons`、`/api/facts`、`/api/ledger`）必须 401。
 2. **明文令牌只现一次**：数据库只存 SHA-256 哈希与展示前缀，日志严禁打印任何明文令牌或聊天原文。
 3. **远程吊销即时生效**：设置 `revoked_at` 后该令牌下一次请求立刻 401。
 4. **严格指纹幂等**：同批次 `fingerprint` 重复推送绝不产生重复 `raw_inputs` 或重复待确认卡片。
@@ -29,6 +29,7 @@
 | `sync.revoke_device` | 远程吊销设备（置 `revoked_at=now()`，越权或不存在 404） | `DELETE /api/sync/devices/{device_id}` |
 | `sync.get_whitelist` | 返回最小字段同步白名单（`person_id/nickname/aliases/platform_ids/circle`，零事实/往来） | `GET /api/sync/whitelist` |
 | `sync.ingest_sync_messages` | 指纹幂等接收单聊批次、匹配联系人与圈层、推进互动时间并走 M2 降噪抽取 | `POST /api/sync/messages` |
+| `sync.ingest_quick` | 快捷同步投喂：支持文本/微信复制文本/聊记文件或截图（≤10MB），落 `raw_inputs` 并入队抽取 | `POST /api/sync/ingest-quick` |
 
 ---
 
@@ -96,3 +97,16 @@
    - 走 M2 两级降噪与 `extract.run_extract`（一级纯水话落 `denoise_status='denoised'`、归档可检索、待确认 +0）
    - 更新 `device.last_sync_at` 与 `device.last_stats`
 6) **EDGE** —— `messages` 为空或超 200 条抛 400；并发撞唯一约束 `uq_raw_user_sync_fp` 捕获 `IntegrityError` 视作 `duplicated=1`；日志只记 `device_id`/`person_id`/`raw_input_id`，绝不记聊天原文或人名。
+
+#### `sync.ingest_quick(session, user_id: int, device: SyncDevice, *, text: str | None = None, file_bytes: bytes | None = None, filename: str | None = None, person_id: int | None = None, self_names: list[str] | None = None, source: str | None = None) -> QuickIngestResult`
+1) **WHAT** —— 接收桌面热键/剪贴板或 iOS 快捷指令发来的纯文本、微信多选复制文本、聊天导出文件或截图（≤10MB），校验归属与配额后落 `raw_inputs(source_channel='pc_sync')`、入队后台抽取并更新设备统计。
+2) **WHO** —— `POST /api/sync/ingest-quick`（仅 `X-Sync-Token` 鉴权，无 Cookie/CSRF）。
+3) **INPUT** —— RLS `session`、`user_id`、`device`、可选 `text`、可选 `file_bytes`/`filename`（≤10MB）、可选 `person_id`/`self_names`/`source`。
+4) **OUTPUT** —— `QuickIngestResult(raw_input_id, raw_input_ids, status, message_count, queued_targets)`。
+5) **HAPPY** ——
+   - 校验 `person_id`（若提供且 RLS 下查不到则 404）；
+   - 若传截图（jpg/png/webp 魔数命中）：sha256 查重 → 未重复则扣配额、落盘写 `RawInput(kind='screenshot', source_channel='pc_sync')`；
+   - 若传文本或文本聊天导出文件：走 `chat_export_parser` 解析分块，扣配额并落 `RawInput(kind='text', source_channel='pc_sync')`，记录 `message_count` 与最晚 `said_at`；
+   - 若已归属联系人，推进 `last_interaction_at`；
+   - 通过 `job_queue.enqueue_extraction_targets` 入队待抽 `raw_input_ids`，更新 `device.last_sync_at`/`last_stats` 并提交。
+6) **EDGE** —— `text` 与文件皆为空 → 400 `VALIDATION_ERROR`；文件 >10MB 或文本 >100,000 字 → 413 `FILE_TOO_LARGE`；非法二进制文件 → 400 `VALIDATION_ERROR`；提交失败清理孤儿截图；日志仅记 `device_id`/`person_id`/`raw_input_ids`，不记人名、原文或令牌。

@@ -3,7 +3,7 @@
 上传立即返回 202，抽取在 BackgroundTasks 里跑（specs/03-ingest.md 第 2 节）。
 """
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -15,19 +15,20 @@ from fastapi import (
     File,
     Form,
     Query,
+    Request,
     UploadFile,
     status,
 )
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.response import DataResponse, ok
 from app.deps import CurrentUser, get_current_user, get_session, require_csrf
+from app.services import chat_export_parser, job_queue
 from app.services import ingest as ingest_service
-from app.services import job_queue
 
 router = APIRouter(tags=["ingest"])
 
@@ -92,6 +93,143 @@ class TextIngestIn(BaseModel):
 
 class AssignIn(BaseModel):
     person_id: int = Field(description="把这批材料指给这个人")
+
+
+class ChatExportJsonIn(BaseModel):
+    content: str = Field(min_length=1)
+    person_id: int | None = None
+    self_names: list[str] | str | None = None
+    filename: str | None = Field(default=None, max_length=255)
+    source_format: str | None = Field(default=None, max_length=32)
+
+    @field_validator("person_id", mode="before")
+    @classmethod
+    def _empty_person_id_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class ChatExportOut(BaseModel):
+    raw_input_ids: list[int]
+    chunk_count: int
+    message_count: int
+    speakers: list[str]
+    extraction_ids: list[int]
+    auto_written: int
+    pending_confirmations: int
+    status: str
+
+
+class ChatExportResponse(BaseModel):
+    data: ChatExportOut
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _ParsedChatExportRequest:
+    content: str | bytes
+    filename: str | None
+    source_format: str | None
+    person_id: int | None
+    self_names: list[str]
+
+
+def _parse_optional_int(raw: Any, field_name: str) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = int(text)
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"{field_name} 必须是整数",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+    if val <= 0:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"{field_name} 必须是正整数",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return val
+
+
+async def _parse_chat_export_request(request: Request) -> _ParsedChatExportRequest:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        filename: str | None = None
+        content: str | bytes
+        if upload is not None and hasattr(upload, "read"):
+            raw_bytes = await upload.read(chat_export_parser.MAX_EXPORT_BYTES + 1)
+            if len(raw_bytes) > chat_export_parser.MAX_EXPORT_BYTES:
+                raise AppError(
+                    ErrorCode.FILE_TOO_LARGE,
+                    "聊天记录文件不能超过 5MB",
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail={"max_mb": 5},
+                )
+            content = raw_bytes
+            filename = getattr(upload, "filename", None) or (
+                str(form.get("filename")) if form.get("filename") else None
+            )
+        elif form.get("content") is not None:
+            content = str(form.get("content"))
+            filename = str(form.get("filename")) if form.get("filename") else None
+        else:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                "请上传聊天记录文件（file）或提供文本内容（content）",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        person_id = _parse_optional_int(form.get("person_id"), "person_id")
+        self_names = chat_export_parser.parse_self_names(
+            [str(v) for v in form.getlist("self_names")]
+        )
+        raw_fmt = form.get("source_format")
+        source_format = str(raw_fmt).strip() if raw_fmt else None
+        return _ParsedChatExportRequest(
+            content=content,
+            filename=filename,
+            source_format=source_format,
+            person_id=person_id,
+            self_names=self_names,
+        )
+
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "请求体必须是合法 JSON",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+    if not isinstance(body, dict):
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "请求体必须是 JSON 对象",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        parsed = ChatExportJsonIn.model_validate(body)
+    except ValidationError as exc:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "参数校验失败",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+    return _ParsedChatExportRequest(
+        content=parsed.content,
+        filename=parsed.filename,
+        source_format=parsed.source_format,
+        person_id=parsed.person_id,
+        self_names=chat_export_parser.parse_self_names(parsed.self_names),
+    )
 
 
 @router.post(
@@ -199,6 +337,31 @@ async def upload_audio(
         )
         background.add_task(job_queue.drain_user_queue, user.id)
     return ok(IngestData(items=[IngestItemOut(**asdict(result))], queued=len(targets)))
+
+
+@router.post(
+    "/ingest/chat-export",
+    response_model=ChatExportResponse,
+    summary="导入合法导出的聊天记录（JSON 或文件上传）",
+    dependencies=[Depends(require_csrf)],
+)
+async def upload_chat_export(
+    request: Request,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """接收 .txt/.json/.csv/.html 或微信多选复制文本，解析分块并走降噪抽取自动落库。"""
+    parsed_req = await _parse_chat_export_request(request)
+    res = await chat_export_parser.ingest_chat_export(
+        session,
+        user.id,
+        content=parsed_req.content,
+        filename=parsed_req.filename,
+        source_format=parsed_req.source_format,
+        person_id=parsed_req.person_id,
+        self_names=parsed_req.self_names,
+    )
+    return ok(ChatExportOut(**asdict(res)), meta={})
 
 
 class TodayIngestSummary(BaseModel):
