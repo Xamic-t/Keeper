@@ -47,6 +47,15 @@ const indReady = ref(false)
 const indAnimated = ref(false)
 
 let resizeObserver: ResizeObserver | null = null
+let rafId: number | null = null
+let disposed = false
+
+function cancelAnimRaf() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
+  }
+  rafId = null
+}
 
 const indicatorStyle = computed(() => {
   if (!indReady.value || indW.value <= 0) {
@@ -69,6 +78,7 @@ const indicatorStyle = computed(() => {
 })
 
 function measureIndicator() {
+  if (disposed) return
   const listEl = indicatorElRef.value?.parentElement
   if (!listEl) return
 
@@ -85,7 +95,9 @@ function measureIndicator() {
     listEl.querySelector<HTMLElement>('[aria-selected="true"]') ??
     listEl.querySelector<HTMLElement>('[data-active="true"]')
   if (!activeEl || activeEl.offsetWidth <= 0) {
+    cancelAnimRaf()
     indReady.value = false
+    indAnimated.value = false
     return
   }
 
@@ -96,9 +108,14 @@ function measureIndicator() {
 
   if (!indReady.value) {
     indReady.value = true
+    indAnimated.value = false
+    cancelAnimRaf()
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        indAnimated.value = true
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        if (!disposed && indReady.value) {
+          indAnimated.value = true
+        }
       })
     } else {
       indAnimated.value = true
@@ -122,6 +139,7 @@ watch(
 
 onMounted(() => {
   void nextTick(() => {
+    if (disposed) return
     measureIndicator()
     const listEl = indicatorElRef.value?.parentElement
     if (listEl && typeof ResizeObserver !== 'undefined') {
@@ -132,6 +150,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  cancelAnimRaf()
   resizeObserver?.disconnect()
   resizeObserver = null
 })

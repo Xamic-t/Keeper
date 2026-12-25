@@ -71,7 +71,7 @@
 }
 
 .k-check-root[data-state='checked'] {
-  animation: k-check-pop var(--duration-bounce) var(--ease-spring-bounce) both;
+  animation: k-check-pop var(--duration-bounce) var(--ease-spring-bounce) backwards;
 }
 
 .k-check-path {
@@ -166,7 +166,7 @@
 }
 
 .k-sheet-elastic.k-sheet-overlay[data-state='open'] {
-  animation: k-sheet-overlay-enter 200ms var(--ease-apple) both;
+  animation: k-sheet-overlay-enter 200ms var(--ease-apple) backwards;
 }
 
 .k-sheet-elastic.k-sheet-overlay[data-state='closed'] {
@@ -175,7 +175,7 @@
 
 .k-sheet-elastic.k-sheet-drawer[data-state='open'],
 .k-sheet-elastic.k-sheet-center[data-state='open'] {
-  animation: k-sheet-up-enter var(--duration-gentle) var(--ease-spring-gentle) both;
+  animation: k-sheet-up-enter var(--duration-gentle) var(--ease-spring-gentle) backwards;
 }
 
 .k-sheet-elastic.k-sheet-drawer[data-state='closed'],
@@ -185,7 +185,7 @@
 
 @media (min-width: 900px) {
   .k-sheet-elastic.k-sheet-drawer[data-state='open'] {
-    animation: k-sheet-right-enter var(--duration-gentle) var(--ease-spring-gentle) both;
+    animation: k-sheet-right-enter var(--duration-gentle) var(--ease-spring-gentle) backwards;
   }
 
   .k-sheet-elastic.k-sheet-drawer[data-state='closed'] {
@@ -193,7 +193,7 @@
   }
 
   .k-sheet-elastic.k-sheet-center[data-state='open'] {
-    animation: k-sheet-center-enter var(--duration-snappy) var(--ease-spring-snappy) both;
+    animation: k-sheet-center-enter var(--duration-snappy) var(--ease-spring-snappy) backwards;
   }
 
   .k-sheet-elastic.k-sheet-center[data-state='closed'] {
@@ -406,6 +406,7 @@
   .k-tactile:active,
   .k-check-root:active {
     transform: none !important;
+    scale: none !important;
   }
 
   .k-check-path {

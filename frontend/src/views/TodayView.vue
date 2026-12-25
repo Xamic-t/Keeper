@@ -370,6 +370,13 @@ function onBeforeListLeave(el: Element) {
   htmlEl.style.width = `${width}px`
 }
 
+function onCleanListLeave(el: Element) {
+  const htmlEl = el as HTMLElement
+  htmlEl.style.top = ''
+  htmlEl.style.left = ''
+  htmlEl.style.width = ''
+}
+
 onMounted(() => {
   void loadToday()
   void schedule.loadTodos().catch(() => undefined)
@@ -523,6 +530,8 @@ onMounted(() => {
           tag="div"
           class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
           @before-leave="onBeforeListLeave"
+          @after-leave="onCleanListLeave"
+          @leave-cancelled="onCleanListLeave"
         >
           <div
             v-for="task in openReminders"
@@ -593,6 +602,8 @@ onMounted(() => {
           data-testid="today-open-todos-list"
           class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
           @before-leave="onBeforeListLeave"
+          @after-leave="onCleanListLeave"
+          @leave-cancelled="onCleanListLeave"
         >
           <div
             v-for="task in openTodos"
@@ -653,30 +664,33 @@ onMounted(() => {
             <span class="num">已完成 {{ doneTodos.length }}</span>
           </button>
           <Transition name="k-collapse">
-            <TransitionGroup
-              v-if="showDone"
-              name="k-flip-list"
-              tag="div"
-              data-testid="today-done-todos-list"
-              class="k-flip-list-container mt-1 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] opacity-70 shadow-[var(--shadow-card)]"
-              @before-leave="onBeforeListLeave"
-            >
-              <div
-                v-for="task in doneTodos"
-                :key="keyOf(task)"
-                class="flex items-center gap-3 px-4 py-3"
+            <div v-if="showDone" class="mt-1">
+              <TransitionGroup
+                name="k-flip-list"
+                tag="div"
+                data-testid="today-done-todos-list"
+                class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] opacity-70 shadow-[var(--shadow-card)]"
+                @before-leave="onBeforeListLeave"
+                @after-leave="onCleanListLeave"
+                @leave-cancelled="onCleanListLeave"
               >
-                <KCheck
-                  :model-value="true"
-                  :disabled="inFlightKeys.has(keyOf(task))"
-                  :aria-label="`取消完成：${task.title}`"
-                  @update:model-value="toggleDone(task)"
-                />
-                <span class="text-[14.5px] text-[var(--text-tertiary)] line-through">
-                  {{ task.title }}
-                </span>
-              </div>
-            </TransitionGroup>
+                <div
+                  v-for="task in doneTodos"
+                  :key="keyOf(task)"
+                  class="flex items-center gap-3 px-4 py-3"
+                >
+                  <KCheck
+                    :model-value="true"
+                    :disabled="inFlightKeys.has(keyOf(task))"
+                    :aria-label="`取消完成：${task.title}`"
+                    @update:model-value="toggleDone(task)"
+                  />
+                  <span class="text-[14.5px] text-[var(--text-tertiary)] line-through">
+                    {{ task.title }}
+                  </span>
+                </div>
+              </TransitionGroup>
+            </div>
           </Transition>
         </div>
       </section>

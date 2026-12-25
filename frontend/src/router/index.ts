@@ -48,38 +48,103 @@ export function shouldUseViewTransition(
     : undefined,
 ): boolean {
   if (!doc || typeof doc.startViewTransition !== 'function') return false
+  if (doc.visibilityState === 'hidden') return false
   if (prefersReducedMotion()) return false
   if (from.matched.length === 0) return false
   if (to.path === from.path) return false
   return true
 }
 
+const VIEW_TRANSITION_SAFETY_TIMEOUT_MS = 2000
+
+interface ActiveViewTransition {
+  token: number
+  to: RouteLocationNormalized
+  vt: ViewTransitionLike | null
+  finishUpdate: (() => void) | null
+  safeResolve: () => void
+  safetyTimer: ReturnType<typeof setTimeout> | null
+  cancelled: boolean
+}
+
 /**
  * 为 Vue Router 挂载原生 View Transitions API 路由过渡；
- * 浏览器不支持、开启 prefers-reduced-motion、或转场抛错时零阻塞优雅降级。
+ * 浏览器不支持、标签页隐藏、开启 prefers-reduced-motion、快速连续跳转或转场抛错时零阻塞优雅降级。
  */
 export function setupViewTransitions(
   targetRouter: Router,
   doc: DocumentWithViewTransition | undefined = typeof document !== 'undefined'
     ? (document as DocumentWithViewTransition)
     : undefined,
+  options?: { safetyTimeoutMs?: number },
 ) {
-  let finishUpdate: (() => void) | null = null
+  const safetyTimeoutMs = options?.safetyTimeoutMs ?? VIEW_TRANSITION_SAFETY_TIMEOUT_MS
+  let activeToken = 0
+  let activeVt: { token: number; vt: ViewTransitionLike } | null = null
+  let pendingEntry: ActiveViewTransition | null = null
 
-  function releasePending() {
-    if (finishUpdate) {
-      const done = finishUpdate
-      finishUpdate = null
+  function clearEntryTimer(entry: ActiveViewTransition) {
+    if (entry.safetyTimer !== null) {
+      clearTimeout(entry.safetyTimer)
+      entry.safetyTimer = null
+    }
+  }
+
+  function skipViewTransition(vt: ViewTransitionLike | null | undefined) {
+    try {
+      vt?.skipTransition?.()
+    } catch {
+      // ignore skipTransition errors
+    }
+  }
+
+  function finishPendingUpdate(entry: ActiveViewTransition) {
+    clearEntryTimer(entry)
+    if (entry.finishUpdate) {
+      const done = entry.finishUpdate
+      entry.finishUpdate = null
       done()
+    }
+    entry.safeResolve()
+    if (pendingEntry === entry) {
+      pendingEntry = null
+    }
+  }
+
+  function cancelPendingEntry(entry: ActiveViewTransition, clearDirection: boolean) {
+    entry.cancelled = true
+    finishPendingUpdate(entry)
+    skipViewTransition(entry.vt)
+    if (activeVt?.token === entry.token) {
+      activeVt = null
+    }
+    if (clearDirection && activeToken === entry.token && doc?.documentElement) {
+      delete doc.documentElement.dataset.vtDirection
+    }
+  }
+
+  function cancelPreviousTransition(clearDirection: boolean) {
+    if (pendingEntry) {
+      cancelPendingEntry(pendingEntry, clearDirection)
+    }
+    if (activeVt) {
+      const prev = activeVt
+      activeVt = null
+      skipViewTransition(prev.vt)
+      if (clearDirection && activeToken === prev.token && doc?.documentElement) {
+        delete doc.documentElement.dataset.vtDirection
+      }
     }
   }
 
   targetRouter.beforeResolve((to, from) => {
-    releasePending()
-    if (!shouldUseViewTransition(to, from, doc) || !doc?.startViewTransition) {
+    const canTransition = shouldUseViewTransition(to, from, doc) && Boolean(doc?.startViewTransition)
+    cancelPreviousTransition(!canTransition)
+    if (!canTransition || !doc?.startViewTransition) {
       return true
     }
 
+    const token = ++activeToken
     const direction = resolveTransitionDirection(to, from)
     if (doc.documentElement) {
       doc.documentElement.dataset.vtDirection = direction
@@ -94,41 +159,88 @@ export function setupViewTransitions(
         }
       }
 
+      const entry: ActiveViewTransition = {
+        token,
+        to,
+        vt: null,
+        finishUpdate: null,
+        safeResolve,
+        safetyTimer: null,
+        cancelled: false,
+      }
+      pendingEntry = entry
+
+      entry.safetyTimer = setTimeout(() => {
+        if (pendingEntry === entry) {
+          cancelPendingEntry(entry, true)
+        }
+      }, safetyTimeoutMs)
+
       try {
         const vt = doc.startViewTransition!(
           () =>
             new Promise<void>((done) => {
-              finishUpdate = done
+              if (entry.cancelled || activeToken !== token || pendingEntry !== entry) {
+                done()
+                safeResolve()
+                return
+              }
+              entry.finishUpdate = done
               safeResolve()
             }),
         )
+        entry.vt = vt
+        if (entry.cancelled || activeToken !== token) {
+          skipViewTransition(vt)
+        } else {
+          activeVt = { token, vt }
+        }
+
         vt.ready?.catch(() => {
-          releasePending()
-          safeResolve()
-        })
-        vt.finished?.finally(() => {
-          if (doc.documentElement?.dataset.vtDirection === direction) {
-            delete doc.documentElement.dataset.vtDirection
+          if (pendingEntry === entry) {
+            cancelPendingEntry(entry, true)
+          } else {
+            safeResolve()
           }
         })
+
+        vt.finished
+          ?.catch(() => undefined)
+          .finally(() => {
+            if (activeToken === token && doc.documentElement) {
+              delete doc.documentElement.dataset.vtDirection
+            }
+            if (activeVt?.token === token) {
+              activeVt = null
+            }
+            if (pendingEntry === entry) {
+              finishPendingUpdate(entry)
+            }
+          })
       } catch {
-        if (doc.documentElement) {
-          delete doc.documentElement.dataset.vtDirection
-        }
-        releasePending()
-        safeResolve()
+        cancelPendingEntry(entry, true)
       }
     })
   })
 
-  targetRouter.afterEach(async () => {
-    if (!finishUpdate) return
+  targetRouter.afterEach(async (to, _from, failure) => {
+    const entry = pendingEntry
+    if (!entry || entry.to !== to) return
+    if (failure) {
+      cancelPendingEntry(entry, true)
+      return
+    }
+    const token = entry.token
     await nextTick()
-    releasePending()
+    if (pendingEntry === entry && activeToken === token && !entry.cancelled) {
+      finishPendingUpdate(entry)
+    }
   })
 
-  targetRouter.onError(() => {
-    releasePending()
+  targetRouter.onError((_err, to) => {
+    if (pendingEntry && (!to || pendingEntry.to === to)) {
+      cancelPendingEntry(pendingEntry, true)
+    }
   })
 }
 

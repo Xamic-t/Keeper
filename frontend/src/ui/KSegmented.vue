@@ -41,6 +41,15 @@ const pillReady = ref(false)
 const pillAnimated = ref(false)
 
 let resizeObserver: ResizeObserver | null = null
+let rafId: number | null = null
+let disposed = false
+
+function cancelAnimRaf() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
+  }
+  rafId = null
+}
 
 const pillStyle = computed(() => {
   if (!pillReady.value || pillWidth.value <= 0) {
@@ -54,22 +63,30 @@ const pillStyle = computed(() => {
 })
 
 function measurePill() {
+  if (disposed) return
   const rootEl = pillElRef.value?.parentElement
   if (!rootEl) return
   const activeEl =
     rootEl.querySelector<HTMLElement>('[data-state="on"]') ??
     rootEl.querySelector<HTMLElement>('[aria-pressed="true"]')
   if (!activeEl || activeEl.offsetWidth <= 0) {
+    cancelAnimRaf()
     pillReady.value = false
+    pillAnimated.value = false
     return
   }
   pillX.value = activeEl.offsetLeft
   pillWidth.value = activeEl.offsetWidth
   if (!pillReady.value) {
     pillReady.value = true
+    pillAnimated.value = false
+    cancelAnimRaf()
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        pillAnimated.value = true
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        if (!disposed && pillReady.value) {
+          pillAnimated.value = true
+        }
       })
     } else {
       pillAnimated.value = true
@@ -93,6 +110,7 @@ watch(
 
 onMounted(() => {
   void nextTick(() => {
+    if (disposed) return
     measurePill()
     const rootEl = pillElRef.value?.parentElement
     if (rootEl && typeof ResizeObserver !== 'undefined') {
@@ -103,6 +121,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  cancelAnimRaf()
   resizeObserver?.disconnect()
   resizeObserver = null
 })

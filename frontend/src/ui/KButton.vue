@@ -28,7 +28,7 @@ const isDisabled = computed(() => props.disabled || props.loading)
 
 const classes = computed(() => {
   const base =
-    'k-tactile relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium active:scale-[0.97] disabled:opacity-45 disabled:active:scale-100'
+    'k-tactile relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium disabled:opacity-45'
   const sizeCls =
     props.size === 'sm'
       ? "h-8 rounded-[8px] px-3 text-[13px] before:absolute before:-inset-y-2 before:-inset-x-1 before:content-[''] sm:before:hidden"

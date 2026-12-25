@@ -65,6 +65,16 @@ const desktopPill = ref({ y: 0, h: 0, ready: false, animated: false })
 const mobilePill = ref({ x: 0, w: 0, ready: false, animated: false })
 
 let navResizeObserver: ResizeObserver | null = null
+let desktopRafId: number | null = null
+let mobileRafId: number | null = null
+let disposed = false
+
+function cancelRaf(id: number | null): null {
+  if (id !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(id)
+  }
+  return null
+}
 
 const desktopPillStyle = computed(() => {
   if (!desktopPill.value.ready || desktopPill.value.h <= 0) {
@@ -89,6 +99,7 @@ const mobilePillStyle = computed(() => {
 })
 
 function measureNavPills() {
+  if (disposed) return
   const dNav = desktopNavRef.value
   if (dNav) {
     const active = dNav.querySelector<HTMLElement>('[aria-current="page"]')
@@ -99,18 +110,24 @@ function measureNavPills() {
         y: active.offsetTop,
         h: active.offsetHeight,
         ready: true,
+        animated: wasReady ? desktopPill.value.animated : false,
       }
       if (!wasReady) {
+        desktopRafId = cancelRaf(desktopRafId)
         if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => {
-            desktopPill.value = { ...desktopPill.value, animated: true }
+          desktopRafId = requestAnimationFrame(() => {
+            desktopRafId = null
+            if (!disposed && desktopPill.value.ready) {
+              desktopPill.value = { ...desktopPill.value, animated: true }
+            }
           })
         } else {
           desktopPill.value = { ...desktopPill.value, animated: true }
         }
       }
     } else {
-      desktopPill.value = { ...desktopPill.value, ready: false }
+      desktopRafId = cancelRaf(desktopRafId)
+      desktopPill.value = { ...desktopPill.value, ready: false, animated: false }
     }
   }
 
@@ -125,18 +142,24 @@ function measureNavPills() {
         x: active.offsetLeft + inset,
         w: Math.max(0, active.offsetWidth - inset * 2),
         ready: true,
+        animated: wasReady ? mobilePill.value.animated : false,
       }
       if (!wasReady) {
+        mobileRafId = cancelRaf(mobileRafId)
         if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => {
-            mobilePill.value = { ...mobilePill.value, animated: true }
+          mobileRafId = requestAnimationFrame(() => {
+            mobileRafId = null
+            if (!disposed && mobilePill.value.ready) {
+              mobilePill.value = { ...mobilePill.value, animated: true }
+            }
           })
         } else {
           mobilePill.value = { ...mobilePill.value, animated: true }
         }
       }
     } else {
-      mobilePill.value = { ...mobilePill.value, ready: false }
+      mobileRafId = cancelRaf(mobileRafId)
+      mobilePill.value = { ...mobilePill.value, ready: false, animated: false }
     }
   }
 }
@@ -198,6 +221,7 @@ onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
   window.addEventListener('keeper:open-search', openSearch)
   void nextTick(() => {
+    if (disposed) return
     measureNavPills()
     if (typeof ResizeObserver !== 'undefined') {
       navResizeObserver = new ResizeObserver(() => measureNavPills())
@@ -214,6 +238,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  desktopRafId = cancelRaf(desktopRafId)
+  mobileRafId = cancelRaf(mobileRafId)
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('keeper:open-search', openSearch)
   navResizeObserver?.disconnect()

@@ -240,6 +240,7 @@ const previewTriggerRef = ref<HTMLElement | null>(null)
 const previewPos = ref({ left: 0, top: 0 })
 const previewSide = ref<PopoverSide>('right')
 let previewOpenTimer: ReturnType<typeof setTimeout> | null = null
+let pendingPreview: { ev: CalendarEvent; triggerEl: HTMLElement } | null = null
 
 function clearPreviewTimer() {
   if (previewOpenTimer !== null) {
@@ -248,11 +249,31 @@ function clearPreviewTimer() {
   }
 }
 
+function showPreviewNow(ev: CalendarEvent, triggerEl: HTMLElement) {
+  if (!triggerEl.isConnected) return
+  previewTriggerRef.value = triggerEl
+  positionPreviewForElement(triggerEl)
+  previewEvent.value = ev
+}
+
 function closePreview() {
+  pendingPreview = null
   clearPreviewTimer()
   safeTriangle.stopTracking()
   previewEvent.value = null
   previewTriggerRef.value = null
+}
+
+function handleSafeTriangleClose() {
+  const next = pendingPreview
+  pendingPreview = null
+  if (next && next.triggerEl.isConnected) {
+    clearPreviewTimer()
+    safeTriangle.stopTracking()
+    showPreviewNow(next.ev, next.triggerEl)
+    return
+  }
+  closePreview()
 }
 
 const safeTriangle = useSafeTriangle({
@@ -261,7 +282,7 @@ const safeTriangle = useSafeTriangle({
   side: previewSide,
   padding: 10,
   graceMs: 320,
-  onClose: closePreview,
+  onClose: handleSafeTriangleClose,
 })
 
 function positionPreviewForElement(el: HTMLElement) {
@@ -292,17 +313,32 @@ function positionPreviewForElement(el: HTMLElement) {
 
 function openPreview(ev: CalendarEvent, triggerEl: HTMLElement) {
   if (coarsePointer) return
+  if (!triggerEl.isConnected) return
+
+  if (previewEvent.value && previewEvent.value.id === ev.id) {
+    pendingPreview = null
+    clearPreviewTimer()
+    safeTriangle.stopTracking()
+    previewTriggerRef.value = triggerEl
+    return
+  }
+
+  // 鼠标正沿 Safe Triangle 斜向移动至当前预览浮层时，暂缓路过的相邻事件切换
+  if (previewEvent.value && safeTriangle.isInSafeZone.value) {
+    pendingPreview = { ev, triggerEl }
+    return
+  }
+
+  pendingPreview = null
   clearPreviewTimer()
   safeTriangle.stopTracking()
-  const show = () => {
-    previewTriggerRef.value = triggerEl
-    positionPreviewForElement(triggerEl)
-    previewEvent.value = ev
-  }
   if (previewEvent.value) {
-    show()
+    showPreviewNow(ev, triggerEl)
   } else {
-    previewOpenTimer = setTimeout(show, 110)
+    previewOpenTimer = setTimeout(() => {
+      previewOpenTimer = null
+      showPreviewNow(ev, triggerEl)
+    }, 110)
   }
 }
 
@@ -336,9 +372,24 @@ function handleFullCalendarPillEnter(
 }
 
 function handlePreviewTriggerLeave(mouseEvent: MouseEvent) {
+  const leavingEl = mouseEvent.currentTarget as HTMLElement | null
+  if (pendingPreview && leavingEl && pendingPreview.triggerEl === leavingEl) {
+    pendingPreview = null
+  }
+  if (!previewEvent.value) {
+    clearPreviewTimer()
+    return
+  }
+  if (leavingEl && previewTriggerRef.value && leavingEl !== previewTriggerRef.value) {
+    return
+  }
   clearPreviewTimer()
-  if (!previewEvent.value) return
   safeTriangle.handleTriggerLeave(mouseEvent)
+}
+
+function handlePreviewPopoverEnter() {
+  pendingPreview = null
+  safeTriangle.handleTargetEnter()
 }
 
 function onPreviewKeydown(event: KeyboardEvent) {
@@ -684,6 +735,7 @@ const calendarOptions = reactive<CalendarOptions>({
   events: [],
   datesSet: handleDatesSet,
   dateClick: handleDateClick,
+  eventDragStart: closePreview,
   eventDrop: handleEventDrop,
   eventClick: handleEventClick,
 })
@@ -1180,7 +1232,7 @@ onUnmounted(() => {
         data-testid="calendar-preview-popover"
         :style="{ left: `${previewPos.left}px`, top: `${previewPos.top}px` }"
         class="k-popover-spring fixed z-[55] w-[264px] rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-        @mouseenter="safeTriangle.handleTargetEnter"
+        @mouseenter="handlePreviewPopoverEnter"
         @mouseleave="safeTriangle.handleTargetLeave"
       >
         <div class="flex items-start justify-between gap-2">
