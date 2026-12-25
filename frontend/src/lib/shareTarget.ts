@@ -10,6 +10,7 @@ import { CHAT_EXPORT_EXTENSIONS, parseChatExportPreview } from '@/lib/wechatChat
 
 export const SHARE_TARGET_CACHE = 'keeper-share-target-v1'
 export const SHARE_META_KEY = '/__share_meta__'
+export const SHARE_TARGET_TTL_MS = 120_000
 
 export interface StoredShareFileMeta {
   cacheKey: string
@@ -98,8 +99,18 @@ export function classifySharedPayload(payload: IncomingSharePayload): Classified
   return { images, audios, chatExportFile, wechatText, quickText }
 }
 
-/** 读取并立即销毁 Service Worker 暂存的共享载荷。 */
-export async function consumePendingSharePayload(): Promise<IncomingSharePayload | null> {
+/** 主动销毁 Service Worker 暂存的共享载荷（登出 / 401 时必须调用以防跨账号泄漏）。 */
+export async function clearPendingSharePayload(): Promise<void> {
+  if (typeof caches === 'undefined') return
+  try {
+    await caches.delete(SHARE_TARGET_CACHE)
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+/** 读取并立即销毁 Service Worker 暂存的共享载荷（超过 TTL 自动作废并清除）。 */
+export async function consumePendingSharePayload(now = Date.now()): Promise<IncomingSharePayload | null> {
   if (typeof caches === 'undefined') return null
   try {
     const hasCache = await caches.has(SHARE_TARGET_CACHE)
@@ -111,6 +122,15 @@ export async function consumePendingSharePayload(): Promise<IncomingSharePayload
       return null
     }
     const meta = (await metaResp.json()) as StoredShareMeta
+    const receivedAt = typeof meta?.receivedAt === 'number' ? meta.receivedAt : Number.NaN
+    if (
+      !Number.isFinite(receivedAt) ||
+      now - receivedAt > SHARE_TARGET_TTL_MS ||
+      receivedAt - now > SHARE_TARGET_TTL_MS
+    ) {
+      await caches.delete(SHARE_TARGET_CACHE)
+      return null
+    }
     const files: File[] = []
     for (const item of meta.files ?? []) {
       const fileResp = await cache.match(item.cacheKey)

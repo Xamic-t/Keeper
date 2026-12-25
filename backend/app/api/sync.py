@@ -9,6 +9,7 @@
   · 所有路由函数严格 ≤ 30 行、零直接 session 查询。
 """
 
+import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import datetime
@@ -119,7 +120,7 @@ class SyncMessagesOut(BaseModel):
 
 class SyncQuickIngestJsonIn(BaseModel):
     text: str = Field(min_length=1)
-    person_id: int | None = None
+    person_id: int | None = Field(default=None, gt=0)
     self_names: list[str] | str | None = None
     source: str | None = Field(default=None, max_length=64)
 
@@ -176,6 +177,38 @@ def _parse_optional_person_id(raw: Any) -> int | None:
     return val
 
 
+_MAX_QUICK_JSON_BODY_BYTES = chat_export_parser.MAX_EXPORT_BYTES + 65536
+
+
+async def _read_bounded_json_body(request: Request, max_bytes: int) -> bytes:
+    raw_len = request.headers.get("content-length")
+    if raw_len is not None:
+        try:
+            if int(raw_len) > max_bytes:
+                raise AppError(
+                    ErrorCode.FILE_TOO_LARGE,
+                    "单次提交内容不能超过 5MB",
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail={"max_mb": 5},
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise AppError(
+                ErrorCode.FILE_TOO_LARGE,
+                "单次提交内容不能超过 5MB",
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail={"max_mb": 5},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _parse_quick_ingest_request(request: Request) -> _ParsedQuickIngestRequest:
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type:
@@ -210,9 +243,10 @@ async def _parse_quick_ingest_request(request: Request) -> _ParsedQuickIngestReq
             source=source,
         )
 
+    raw_body = await _read_bounded_json_body(request, _MAX_QUICK_JSON_BODY_BYTES)
     try:
-        body = await request.json()
-    except Exception as exc:  # noqa: BLE001
+        body = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
             "请求体必须是合法 JSON",

@@ -403,8 +403,10 @@ def _match_wechat_header(line: str) -> tuple[str, str] | None:
     m_ts_first = _TS_FIRST_HEADER_RE.match(stripped)
     if m_ts_first:
         speaker = m_ts_first.group("speaker").strip()
+        raw_ts = m_ts_first.group("ts").strip()
         if speaker and not _SPEAKER_FORBIDDEN_PUNCT.search(speaker):
-            return speaker, m_ts_first.group("ts").strip()
+            if _parse_timestamp(raw_ts) is not None:
+                return speaker, raw_ts
 
     m_wx = _WECHAT_HEADER_RE.match(stripped)
     if m_wx:
@@ -481,15 +483,9 @@ def _parse_text_or_wechat(
             if parsed_ts is not None:
                 current_date = parsed_ts.astimezone(BUSINESS_TZ).date()
             content = bracket.group("content").strip()
-            if content:
-                messages.append(
-                    ParsedMessage(
-                        speaker=speaker,
-                        role=_classify_role(speaker, self_set),
-                        content=content,
-                        said_at=parsed_ts,
-                    )
-                )
+            cur_speaker = speaker
+            cur_ts = parsed_ts
+            cur_lines = [content] if content else []
             continue
 
         if cur_speaker is not None:
@@ -874,7 +870,7 @@ def _detect_format(text: str, *, filename: str | None, source_format: str | None
 
 
 def parse_chat_export(
-    text: str,
+    text: str | bytes,
     *,
     filename: str | None = None,
     source_format: str | None = None,
@@ -979,6 +975,7 @@ def chunk_messages(
         added = len(line) + (1 if buf_lines else 0)
         if buf_lines and (buf_chars + added > char_cap or len(buf_msgs) >= msg_cap):
             _emit()
+            added = len(line)
 
         buf_lines.append(line)
         buf_msgs.append(msg)
@@ -1005,9 +1002,8 @@ async def ingest_chat_export(
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
-    text = decode_export_content(content)
     parsed = parse_chat_export(
-        text,
+        content,
         filename=filename,
         source_format=source_format,
         self_names=self_names,

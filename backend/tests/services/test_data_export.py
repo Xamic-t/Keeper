@@ -410,3 +410,91 @@ async def test_export_user_backup_redact_and_rls_isolation(
     assert b_data["counts"]["persons"] == 0
     assert b_data["persons"] == []
     assert "林明远" not in b_backup.content
+
+
+def test_backup_redaction_masks_sensitive_lists_nested_dicts_and_tags() -> None:
+    """P1-2 回归：redact=True 脱敏敏感列表/嵌套字典与 persona_tags/product.name/pref.label。"""
+    sample_backup = {
+        "persons": [
+            {
+                "id": 1,
+                "nickname": "林明远",
+                "aliases": ["林总"],
+                "persona_tags": ["林明远核心圈", "老茶客"],
+                "platform_ids": {"wechat": ["wx_alice_01", "wx_alice_02"]},
+                "contact": {
+                    "phone": ["13800138000", "13900139000"],
+                    "extras": [
+                        {
+                            "wechat": "wx_nested_secret",
+                            "email": ["alice@example.com"],
+                            "address": "上海市静安区南京西路88号",
+                            "note": "联系林总本人",
+                        }
+                    ],
+                },
+                "profile": {
+                    "id_card": ["11010119880520123X"],
+                    "nested_list": [[{"wechat": ["wx_deep_01"]}]],
+                },
+                "note": "",
+                "summary": "",
+                "relationship": {"taboo": []},
+                "person_tags": [],
+                "derived_tags": [],
+            }
+        ],
+        "facts": [],
+        "ledger": [],
+        "events": [],
+        "todos": [],
+        "todo_templates": [],
+        "products": [
+            {
+                "id": 1,
+                "name": "林明远定制大红袍",
+                "selling_points": "送林总专用",
+                "target_audience": "高端客户",
+            }
+        ],
+        "inferred_preferences": [
+            {
+                "id": 1,
+                "label": "林明远偏爱老白茶",
+                "reason": "林总常提",
+                "cluster_summary": "白茶",
+            }
+        ],
+        "raw_inputs": [],
+        "chat_segments": [],
+    }
+
+    redacted = data_export._apply_backup_redaction(sample_backup)
+    serialized = json.dumps(redacted, ensure_ascii=False)
+
+    for leaked in (
+        "wx_alice_01",
+        "wx_alice_02",
+        "13800138000",
+        "13900139000",
+        "wx_nested_secret",
+        "alice@example.com",
+        "上海市静安区南京西路88号",
+        "11010119880520123X",
+        "wx_deep_01",
+        "林明远",
+        "林总",
+    ):
+        assert leaked not in serialized, f"PII leaked in redacted backup: {leaked}"
+
+    p0 = redacted["persons"][0]
+    assert p0["platform_ids"]["wechat"] == ["[WECHAT]", "[WECHAT]"]
+    assert p0["contact"]["phone"] == ["[PHONE]", "[PHONE]"]
+    assert p0["contact"]["extras"][0]["wechat"] == "[WECHAT]"
+    assert p0["contact"]["extras"][0]["email"] == ["[EMAIL]"]
+    assert p0["contact"]["extras"][0]["address"] == "[ADDRESS]"
+    assert p0["profile"]["id_card"] == ["[ID_NUM]"]
+    assert p0["profile"]["nested_list"][0][0]["wechat"] == ["[WECHAT]"]
+    assert "[PERSON_1]" in p0["persona_tags"][0]
+    assert "[PERSON_1]" in redacted["products"][0]["name"]
+    assert "[PERSON_1]" in redacted["inferred_preferences"][0]["label"]

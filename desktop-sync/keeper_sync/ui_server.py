@@ -210,6 +210,10 @@ loadState();
 """
 
 
+_MAX_DEFAULT_BODY_BYTES = 65536
+_MAX_CLIPBOARD_BODY_BYTES = 512 * 1024
+
+
 def start_ui_server(
     engine: SyncEngine,
     *,
@@ -247,11 +251,32 @@ def start_ui_server(
             self._send_json({"error": "not_found"}, code=404)
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            body_raw = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._send_json({"error": "invalid_content_length"}, code=400)
+                return
+            if length < 0:
+                self._send_json({"error": "invalid_content_length"}, code=400)
+                return
+
+            max_body = (
+                _MAX_CLIPBOARD_BODY_BYTES
+                if self.path == "/api/sync-clipboard"
+                else _MAX_DEFAULT_BODY_BYTES
+            )
+            if length > max_body:
+                self._send_json({"error": "payload_too_large"}, code=413)
+                return
+
+            body_raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 body = json.loads(body_raw.decode("utf-8")) if body_raw else {}
-            except ValueError:
+            except (UnicodeDecodeError, ValueError):
+                self._send_json({"error": "invalid_json"}, code=400)
+                return
+            if not isinstance(body, dict):
                 self._send_json({"error": "invalid_json"}, code=400)
                 return
 
@@ -277,9 +302,22 @@ def start_ui_server(
             if self.path == "/api/sync-clipboard":
                 override_text = body.get("text")
                 person_id = body.get("person_id")
+                parsed_person_id: int | None = None
+                if person_id is not None and person_id != "":
+                    if isinstance(person_id, bool):
+                        self._send_json({"error": "invalid_person_id"}, code=400)
+                        return
+                    try:
+                        parsed_person_id = int(person_id)
+                    except (TypeError, ValueError):
+                        self._send_json({"error": "invalid_person_id"}, code=400)
+                        return
+                    if parsed_person_id <= 0:
+                        self._send_json({"error": "invalid_person_id"}, code=400)
+                        return
                 res = active_catcher.capture_and_push(
                     text=str(override_text) if override_text is not None else None,
-                    person_id=int(person_id) if person_id is not None else None,
+                    person_id=parsed_person_id,
                 )
                 self._send_json(res.to_dict())
                 return

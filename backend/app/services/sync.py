@@ -475,7 +475,7 @@ async def ingest_quick(
             image_bytes = file_bytes
         else:
             parsed_file = chat_export_parser.parse_chat_export(
-                chat_export_parser.decode_export_content(file_bytes),
+                file_bytes,
                 filename=filename,
                 self_names=self_names,
             )
@@ -485,7 +485,7 @@ async def ingest_quick(
 
     if has_text:
         parsed_text = chat_export_parser.parse_chat_export(
-            chat_export_parser.decode_export_content(cleaned_text),
+            cleaned_text,
             self_names=self_names,
         )
         t_chunks = chat_export_parser.chunk_messages(parsed_text.messages)
@@ -509,108 +509,142 @@ async def ingest_quick(
             )
         ).scalar_one_or_none()
 
-    new_item_count = len(text_chunks) + (
-        1 if (image_bytes is not None and duplicate_img is None) else 0
-    )
-    if new_item_count > 0:
-        await quota_service.check_and_consume(
-            session, user_id=user_id, kind="extract", amount=new_item_count
-        )
+    device_id = device.id
+    prev_stats = dict(device.last_stats or {})
+    text_base_name = (
+        (filename if image_bytes is None else None) or f"quick-{source_tag}.txt"
+    ).strip()[:220]
 
     raw_input_ids: list[int] = []
     queued_targets: list[int] = []
-    written_paths: list[str] = []
     overall_status = "pending"
 
-    try:
-        if image_bytes is not None and image_suffix is not None:
-            if duplicate_img is not None and duplicate_img.id is not None:
-                raw_input_ids.append(duplicate_img.id)
-                if not text_chunks:
-                    overall_status = duplicate_img.status
-            else:
-                img_row = RawInput(
+    for attempt in range(2):
+        raw_input_ids = []
+        queued_targets = []
+        written_paths: list[str] = []
+        overall_status = "pending"
+        new_item_count = len(text_chunks) + (
+            1 if (image_bytes is not None and duplicate_img is None) else 0
+        )
+
+        try:
+            if new_item_count > 0:
+                await quota_service.check_and_consume(
+                    session, user_id=user_id, kind="extract", amount=new_item_count
+                )
+
+            if image_bytes is not None and image_suffix is not None:
+                if duplicate_img is not None and duplicate_img.id is not None:
+                    raw_input_ids.append(duplicate_img.id)
+                    if not text_chunks:
+                        overall_status = duplicate_img.status
+                else:
+                    img_row = RawInput(
+                        user_id=user_id,
+                        person_id=person_id,
+                        kind="screenshot",
+                        source_channel="pc_sync",
+                        file_hash=img_hash,
+                        original_filename=(filename or f"{source_tag}.{image_suffix}").strip()[
+                            :255
+                        ]
+                        or None,
+                        status="pending",
+                    )
+                    session.add(img_row)
+                    await session.flush()
+                    assert img_row.id is not None
+                    saved_path = storage.save_upload(user_id, img_row.id, image_bytes, image_suffix)
+                    img_row.file_path = saved_path
+                    written_paths.append(saved_path)
+                    raw_input_ids.append(img_row.id)
+                    queued_targets.append(img_row.id)
+
+            for idx, chunk in enumerate(text_chunks, start=1):
+                display_name = (
+                    f"{text_base_name} ({idx}/{len(text_chunks)})"[:255]
+                    if len(text_chunks) > 1
+                    else text_base_name[:255]
+                )
+                txt_row = RawInput(
                     user_id=user_id,
                     person_id=person_id,
-                    kind="screenshot",
+                    kind="text",
                     source_channel="pc_sync",
-                    file_hash=img_hash,
-                    original_filename=(filename or f"{source_tag}.{image_suffix}").strip()[:255]
-                    or None,
+                    original_filename=display_name or None,
+                    raw_text=chunk.text,
                     status="pending",
                 )
-                session.add(img_row)
+                session.add(txt_row)
                 await session.flush()
-                assert img_row.id is not None
-                saved_path = storage.save_upload(user_id, img_row.id, image_bytes, image_suffix)
-                img_row.file_path = saved_path
-                written_paths.append(saved_path)
-                raw_input_ids.append(img_row.id)
-                queued_targets.append(img_row.id)
+                assert txt_row.id is not None
+                raw_input_ids.append(txt_row.id)
+                queued_targets.append(txt_row.id)
 
-        base_name = (filename or f"quick-{source_tag}.txt").strip()[:220]
-        for idx, chunk in enumerate(text_chunks, start=1):
-            display_name = (
-                f"{base_name} ({idx}/{len(text_chunks)})"[:255]
-                if len(text_chunks) > 1
-                else base_name[:255]
+            if person_id is not None and (latest_ts is not None or queued_targets):
+                await person_service.advance_last_interaction(
+                    session, person_id, latest_ts or datetime.now(UTC)
+                )
+
+            target_device = (
+                await session.get(SyncDevice, device_id)
+                if attempt > 0 and device_id is not None
+                else device
+            ) or device
+            target_device.last_sync_at = datetime.now(UTC)
+            target_device.last_stats = {
+                "scanned": int(prev_stats.get("scanned", 0)) + max(1, len(raw_input_ids)),
+                "duplicated": int(prev_stats.get("duplicated", 0))
+                + (1 if duplicate_img is not None else 0),
+                "denoised": int(prev_stats.get("denoised", 0)),
+                "pending_created": int(prev_stats.get("pending_created", 0)),
+                "skipped": int(prev_stats.get("skipped", 0)),
+            }
+            session.add(target_device)
+
+            if queued_targets:
+                await job_queue.enqueue_extraction_targets(
+                    session,
+                    user_id=user_id,
+                    targets=queued_targets,
+                    forced_person_id=person_id,
+                    commit=False,
+                )
+
+            await session.commit()
+            break
+        except IntegrityError:
+            await session.rollback()
+            for path in written_paths:
+                storage.delete_file(path)
+            if attempt == 0 and img_hash is not None and duplicate_img is None:
+                existing_img = (
+                    await session.execute(
+                        select(RawInput).where(RawInput.file_hash == img_hash).limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_img is not None:
+                    duplicate_img = existing_img
+                    continue
+            raise
+        except OSError as exc:
+            await session.rollback()
+            for path in written_paths:
+                storage.delete_file(path)
+            logger.warning(
+                "sync quick save failed device_id=%s error=%s", device_id, type(exc).__name__
             )
-            txt_row = RawInput(
-                user_id=user_id,
-                person_id=person_id,
-                kind="text",
-                source_channel="pc_sync",
-                original_filename=display_name or None,
-                raw_text=chunk.text,
-                status="pending",
-            )
-            session.add(txt_row)
-            await session.flush()
-            assert txt_row.id is not None
-            raw_input_ids.append(txt_row.id)
-            queued_targets.append(txt_row.id)
-
-        if person_id is not None and (latest_ts is not None or queued_targets):
-            await person_service.advance_last_interaction(
-                session, person_id, latest_ts or datetime.now(UTC)
-            )
-
-        prev = dict(device.last_stats or {})
-        device.last_sync_at = datetime.now(UTC)
-        device.last_stats = {
-            "scanned": int(prev.get("scanned", 0)) + max(1, len(raw_input_ids)),
-            "duplicated": int(prev.get("duplicated", 0)) + (1 if duplicate_img is not None else 0),
-            "denoised": int(prev.get("denoised", 0)),
-            "pending_created": int(prev.get("pending_created", 0)),
-            "skipped": int(prev.get("skipped", 0)),
-        }
-        session.add(device)
-        await session.commit()
-    except OSError as exc:
-        await session.rollback()
-        for path in written_paths:
-            storage.delete_file(path)
-        logger.warning(
-            "sync quick save failed device_id=%s error=%s", device.id, type(exc).__name__
-        )
-        raise AppError(ErrorCode.INTERNAL_ERROR, "文件写入失败", status_code=500) from exc
-    except Exception:
-        await session.rollback()
-        for path in written_paths:
-            storage.delete_file(path)
-        raise
-
-    if queued_targets:
-        await job_queue.enqueue_extraction_targets(
-            session,
-            user_id=user_id,
-            targets=queued_targets,
-            forced_person_id=person_id,
-        )
+            raise AppError(ErrorCode.INTERNAL_ERROR, "文件写入失败", status_code=500) from exc
+        except Exception:
+            await session.rollback()
+            for path in written_paths:
+                storage.delete_file(path)
+            raise
 
     logger.info(
         "sync quick ingested device_id=%s person_id=%s raw_count=%d messages=%d queued=%d",
-        device.id,
+        device_id,
         person_id,
         len(raw_input_ids),
         message_count,

@@ -362,9 +362,93 @@ async def test_asgi_chat_export_and_quick_ingest_request_parsing(
             )
             assert r6.status_code == 413
             assert r6.json()["error"]["code"] == "FILE_TOO_LARGE"
+
+            # 7. P1-4 回归：chat-export 与 ingest-quick 超大 JSON 请求体 -> 413 FILE_TOO_LARGE
+            oversized_json = (
+                '{"content":"' + ("a" * (parser.MAX_EXPORT_BYTES + 70000)) + '"}'
+            ).encode("utf-8")
+            r7 = await http.post(
+                "/api/ingest/chat-export",
+                content=oversized_json,
+                headers={"content-type": "application/json"},
+            )
+            assert r7.status_code == 413
+            assert r7.json()["error"]["code"] == "FILE_TOO_LARGE"
+
+            oversized_quick_json = (
+                '{"text":"' + ("a" * (parser.MAX_EXPORT_BYTES + 70000)) + '"}'
+            ).encode("utf-8")
+            r8 = await http.post(
+                "/api/sync/ingest-quick",
+                content=oversized_quick_json,
+                headers={"content-type": "application/json"},
+            )
+            assert r8.status_code == 413
+            assert r8.json()["error"]["code"] == "FILE_TOO_LARGE"
+
+            # 8. P2-3 回归：JSON person_id <= 0 统一返回 400 VALIDATION_ERROR（与 multipart 一致）
+            for bad_pid in (0, -1):
+                r_exp_bad = await http.post(
+                    "/api/ingest/chat-export",
+                    json={"content": "王姐 14:30\n喜欢白茶", "person_id": bad_pid},
+                )
+                assert r_exp_bad.status_code == 400
+                assert r_exp_bad.json()["error"]["code"] == "VALIDATION_ERROR"
+
+                r_q_bad = await http.post(
+                    "/api/sync/ingest-quick",
+                    json={"text": "王姐 14:30\n喜欢白茶", "person_id": bad_pid},
+                )
+                assert r_q_bad.status_code == 400
+                assert r_q_bad.json()["error"]["code"] == "VALIDATION_ERROR"
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(prev_overrides)
+
+
+def test_parse_multiline_bracket_messages_and_ts_first_validation_and_chunk_boundary() -> None:
+    """P1-3 & P2-4 回归：多行方括号消息保留、非法日期不误判、chunk 无 +1 偏差。"""
+    # P1-3: 多行 [ts] speaker: content 续行不丢失
+    bracket_text = (
+        "[2026-04-12 14:30:05] 王姐: 第一行内容\n"
+        "第二行补充：对坚果严重过敏\n"
+        "第三行：喜欢老白茶\n"
+        "[14:31] 小美: 收到\n"
+        "明天给您寄样品\n"
+    )
+    parsed = parser.parse_chat_export(bracket_text, self_names=["小美"])
+    assert parsed.source_format == "wechat_text"
+    assert len(parsed.messages) == 2
+    assert parsed.messages[0].speaker == "王姐"
+    assert (
+        parsed.messages[0].content
+        == "第一行内容\n第二行补充：对坚果严重过敏\n第三行：喜欢老白茶"
+    )
+    assert parsed.messages[1].speaker == "小美"
+    assert parsed.messages[1].role == "me"
+    assert parsed.messages[1].content == "收到\n明天给您寄样品"
+
+    # P2-4(a): _TS_FIRST_HEADER_RE 拒绝非法日期时间（如 2026-99-99 99:99）
+    assert parser._match_wechat_header("2026-99-99 99:99 张三") is None
+    assert parser._match_wechat_header("2026-04-12 14:30:05 张三") == (
+        "张三",
+        "2026-04-12 14:30:05",
+    )
+
+    # P2-4(b): chunk_messages 在 _emit() 后首行不带前导换行 +1 偏移
+    # char_cap 最小 200：构造 3 条消息，每条格式化后恰好 100 字
+    # `王姐: ` = 4 字符 -> 96 字符正文 => line 长度 = 100
+    # 第 1 条 (100) + \n + 第 2 条 (100) = 201 > 200 -> emit chunk 1
+    # 若存在 +1 偏差，chunk 2 的 buf_chars 会被记成 101，导致 101 + 1 + 98 = 200 刚好或 99 误拆！
+    msg_a = parser.ParsedMessage(speaker="王姐", role="other", content="a" * 96)
+    msg_b = parser.ParsedMessage(speaker="王姐", role="other", content="b" * 96)
+    msg_c = parser.ParsedMessage(speaker="王姐", role="other", content="c" * 95)  # line len = 99
+    # chunk 1: msg_a (100)
+    # chunk 2: msg_b (100) + \n (1) + msg_c (99) == 200（正好等于上限，绝不应被误拆成 3 块）
+    chunks = parser.chunk_messages([msg_a, msg_b, msg_c], max_chars=200)
+    assert len(chunks) == 2
+    assert len(chunks[1].messages) == 2
+    assert len(chunks[1].text) == 200
 
 
 # ── 数据库集成单测（含降噪、直写 confirmed、RLS 隔离） ────────────────────────

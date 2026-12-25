@@ -9,10 +9,18 @@
 
 const SHARE_TARGET_CACHE = 'keeper-share-target-v1'
 const SHARE_META_KEY = '/__share_meta__'
+const MAX_SHARE_FILES = 10
+const MAX_SHARE_FILE_BYTES = 10 * 1024 * 1024
+const MAX_SHARE_TOTAL_BYTES = 20 * 1024 * 1024
+const MAX_SHARE_TEXT_CHARS = 120_000
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
-  if (event.request.method !== 'POST' || url.pathname !== '/share-target') {
+  if (
+    event.request.method !== 'POST' ||
+    url.origin !== self.location.origin ||
+    url.pathname !== '/share-target'
+  ) {
     return
   }
 
@@ -20,9 +28,9 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       try {
         const formData = await event.request.formData()
-        const title = String(formData.get('title') ?? '')
-        const text = String(formData.get('text') ?? '')
-        const sharedUrl = String(formData.get('url') ?? '')
+        const title = String(formData.get('title') ?? '').slice(0, 2000)
+        const text = String(formData.get('text') ?? '').slice(0, MAX_SHARE_TEXT_CHARS)
+        const sharedUrl = String(formData.get('url') ?? '').slice(0, 2000)
 
         const rawEntries = [
           ...formData.getAll('files'),
@@ -30,6 +38,24 @@ self.addEventListener('fetch', (event) => {
           ...formData.getAll('audio'),
         ]
         const files = rawEntries.filter((entry) => entry instanceof File && entry.size > 0)
+
+        if (files.length > MAX_SHARE_FILES) {
+          await caches.delete(SHARE_TARGET_CACHE)
+          return Response.redirect('/ingest?shared=error', 303)
+        }
+
+        let totalBytes = 0
+        for (const file of files) {
+          if (file.size > MAX_SHARE_FILE_BYTES) {
+            await caches.delete(SHARE_TARGET_CACHE)
+            return Response.redirect('/ingest?shared=error', 303)
+          }
+          totalBytes += file.size
+          if (totalBytes > MAX_SHARE_TOTAL_BYTES) {
+            await caches.delete(SHARE_TARGET_CACHE)
+            return Response.redirect('/ingest?shared=error', 303)
+          }
+        }
 
         await caches.delete(SHARE_TARGET_CACHE)
         const cache = await caches.open(SHARE_TARGET_CACHE)

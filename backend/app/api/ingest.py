@@ -3,6 +3,7 @@
 上传立即返回 202，抽取在 BackgroundTasks 里跑（specs/03-ingest.md 第 2 节）。
 """
 
+import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -97,7 +98,7 @@ class AssignIn(BaseModel):
 
 class ChatExportJsonIn(BaseModel):
     content: str = Field(min_length=1)
-    person_id: int | None = None
+    person_id: int | None = Field(default=None, gt=0)
     self_names: list[str] | str | None = None
     filename: str | None = Field(default=None, max_length=255)
     source_format: str | None = Field(default=None, max_length=32)
@@ -158,6 +159,38 @@ def _parse_optional_int(raw: Any, field_name: str) -> int | None:
     return val
 
 
+_MAX_JSON_BODY_BYTES = chat_export_parser.MAX_EXPORT_BYTES + 65536
+
+
+async def _read_bounded_json_body(request: Request, max_bytes: int) -> bytes:
+    raw_len = request.headers.get("content-length")
+    if raw_len is not None:
+        try:
+            if int(raw_len) > max_bytes:
+                raise AppError(
+                    ErrorCode.FILE_TOO_LARGE,
+                    "聊天记录内容不能超过 5MB",
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail={"max_mb": 5},
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise AppError(
+                ErrorCode.FILE_TOO_LARGE,
+                "聊天记录内容不能超过 5MB",
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail={"max_mb": 5},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _parse_chat_export_request(request: Request) -> _ParsedChatExportRequest:
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type:
@@ -201,9 +234,10 @@ async def _parse_chat_export_request(request: Request) -> _ParsedChatExportReque
             self_names=self_names,
         )
 
+    raw_body = await _read_bounded_json_body(request, _MAX_JSON_BODY_BYTES)
     try:
-        body = await request.json()
-    except Exception as exc:  # noqa: BLE001
+        body = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
             "请求体必须是合法 JSON",

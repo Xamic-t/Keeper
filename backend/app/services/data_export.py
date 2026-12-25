@@ -713,37 +713,39 @@ class _BackupRedactor:
         self._merge_counts(res.entity_counts)
         return res.text
 
+    @staticmethod
+    def _sensitive_placeholder(lower_key: str) -> tuple[str, str] | None:
+        if lower_key in _WECHAT_KEYS:
+            return "wechat", "[WECHAT]"
+        if lower_key in _PHONE_KEYS:
+            return "phone", "[PHONE]"
+        if lower_key in _EMAIL_KEYS:
+            return "email", "[EMAIL]"
+        if lower_key in _ADDRESS_KEYS:
+            return "address", "[ADDRESS]"
+        if lower_key in _ID_KEYS:
+            return "id_num", "[ID_NUM]"
+        return None
+
+    def _redact_value(self, val: Any, *, lower_key: str = "") -> Any:
+        if isinstance(val, dict):
+            return self.redact_mapping(val)
+        if isinstance(val, list):
+            return [self._redact_value(item, lower_key=lower_key) for item in val]
+        if isinstance(val, str) and val.strip():
+            sensitive = self._sensitive_placeholder(lower_key)
+            if sensitive is not None:
+                entity_key, placeholder = sensitive
+                self.entity_counts[entity_key] = self.entity_counts.get(entity_key, 0) + 1
+                return placeholder
+            return self.redact_text(val)
+        return val
+
     def redact_mapping(self, data: dict[str, Any]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key, val in data.items():
-            lower_key = str(key).strip().lower()
-            if isinstance(val, dict):
-                out[key] = self.redact_mapping(val)
-            elif isinstance(val, list):
-                out[key] = [
-                    self.redact_text(item) if isinstance(item, str) else item for item in val
-                ]
-            elif isinstance(val, str) and val.strip():
-                if lower_key in _WECHAT_KEYS:
-                    self.entity_counts["wechat"] = self.entity_counts.get("wechat", 0) + 1
-                    out[key] = "[WECHAT]"
-                elif lower_key in _PHONE_KEYS:
-                    self.entity_counts["phone"] = self.entity_counts.get("phone", 0) + 1
-                    out[key] = "[PHONE]"
-                elif lower_key in _EMAIL_KEYS:
-                    self.entity_counts["email"] = self.entity_counts.get("email", 0) + 1
-                    out[key] = "[EMAIL]"
-                elif lower_key in _ADDRESS_KEYS:
-                    self.entity_counts["address"] = self.entity_counts.get("address", 0) + 1
-                    out[key] = "[ADDRESS]"
-                elif lower_key in _ID_KEYS:
-                    self.entity_counts["id_num"] = self.entity_counts.get("id_num", 0) + 1
-                    out[key] = "[ID_NUM]"
-                else:
-                    out[key] = self.redact_text(val)
-            else:
-                out[key] = val
-        return out
+        return {
+            key: self._redact_value(val, lower_key=str(key).strip().lower())
+            for key, val in data.items()
+        }
 
 
 def _apply_backup_redaction(backup: dict[str, Any]) -> dict[str, Any]:
@@ -759,6 +761,7 @@ def _apply_backup_redaction(backup: dict[str, Any]) -> dict[str, Any]:
     for p in backup["persons"]:
         p["nickname"] = red.redact_name(p.get("nickname"))
         p["aliases"] = [red.redact_name(a) for a in (p.get("aliases") or []) if a]
+        p["persona_tags"] = [red.redact_text(t) for t in (p.get("persona_tags") or [])]
         p["platform_ids"] = red.redact_mapping(p.get("platform_ids") or {})
         p["contact"] = red.redact_mapping(p.get("contact") or {})
         p["profile"] = red.redact_mapping(p.get("profile") or {})
@@ -793,10 +796,12 @@ def _apply_backup_redaction(backup: dict[str, Any]) -> dict[str, Any]:
         tpl["detail"] = red.redact_text(tpl.get("detail"))
 
     for prod in backup["products"]:
+        prod["name"] = red.redact_text(prod.get("name"))
         prod["selling_points"] = red.redact_text(prod.get("selling_points"))
         prod["target_audience"] = red.redact_text(prod.get("target_audience"))
 
     for pref in backup["inferred_preferences"]:
+        pref["label"] = red.redact_text(pref.get("label"))
         pref["reason"] = red.redact_text(pref.get("reason"))
         pref["cluster_summary"] = red.redact_text(pref.get("cluster_summary"))
 

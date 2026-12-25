@@ -68,8 +68,9 @@ const wechatPreview = computed(() =>
 
 const canSubmitWechat = computed(() => {
   if (importingWechat.value) return false
+  if (wechatPreview.value.overCharLimit) return false
   if (wechatFile.value) return true
-  return wechatText.value.trim().length > 0 && !wechatPreview.value.overCharLimit
+  return wechatText.value.trim().length > 0
 })
 
 const activeImportExtractionIds = computed(() =>
@@ -83,14 +84,17 @@ const importPersonCount = computed(() => {
   return speakers.length > 1 ? speakers.length - 1 : undefined
 })
 
-function bannerCountFor(index: number): number {
+function bannerCountFor(logId: number): number {
   const res = lastWechatResult.value
   if (!res || res.auto_written <= 0) return 0
-  const total = activeImportExtractionIds.value.length
-  if (total <= 1) return res.auto_written
+  const allIds = res.extraction_ids ?? []
+  const total = allIds.length
+  if (total === 0) return 0
+  const origIndex = allIds.indexOf(logId)
+  if (origIndex < 0) return 0
   const base = Math.floor(res.auto_written / total)
   const remainder = res.auto_written % total
-  return Math.max(1, base + (index < remainder ? 1 : 0))
+  return base + (origIndex < remainder ? 1 : 0)
 }
 
 watch(
@@ -1118,7 +1122,7 @@ onUnmounted(() => {
         </div>
 
         <p v-if="wechatPreview.overCharLimit" class="text-[12.5px] text-seal">
-          当前已超过 100,000 字上限，请分成两段导入或改用导出文件上传。
+          当前已超过 100,000 字上限，请拆分为多段或多个文件分批导入。
         </p>
       </div>
 
@@ -1162,10 +1166,10 @@ onUnmounted(() => {
         </div>
 
         <AutoUpdateBanner
-          v-for="(logId, idx) in activeImportExtractionIds"
+          v-for="logId in activeImportExtractionIds"
           :key="logId"
           :log-id="logId"
-          :count="bannerCountFor(idx)"
+          :count="bannerCountFor(logId)"
           :person-count="importPersonCount"
           @revoked="onWechatBatchDismissed"
           @dismissed="onWechatBatchDismissed"

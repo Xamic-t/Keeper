@@ -25,6 +25,10 @@ _REQUIRED_MSG_COLUMNS = frozenset(
 )
 
 
+def _is_group_talker(talker: str) -> bool:
+    return talker.lower().endswith(("@chatroom", "@im.chatroom"))
+
+
 class SchemaVersionMismatchError(Exception):
     """本地聊天库表结构或版本校验失败，触发熔断。"""
 
@@ -130,6 +134,7 @@ class WindowsLocalDbScanner:
                 if isinstance(ts_val, (int, float)) and ts_val > 0:
                     said_at = datetime.fromtimestamp(float(ts_val), tz=UTC).isoformat()
 
+                is_group = _is_group_talker(talker)
                 grouped.setdefault(talker, []).append(
                     ChatMessage(
                         speaker=speaker,
@@ -138,14 +143,15 @@ class WindowsLocalDbScanner:
                         msg_id=str(local_id),
                     )
                 )
-                emitted += 1
-                if emitted >= max_rows:
-                    break
+                if not is_group:
+                    emitted += 1
+                    if emitted >= max_rows:
+                        break
 
             conversations: list[CapturedConversation] = []
             for talker, msgs in grouped.items():
                 display_name = contact_names.get(talker, talker)
-                is_group = talker.lower().endswith(("@chatroom", "@im.chatroom"))
+                is_group = _is_group_talker(talker)
                 conversations.append(
                     CapturedConversation(
                         platform=self.platform,

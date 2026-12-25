@@ -343,3 +343,52 @@ def test_mode_b_scan_incremental_advances_past_max_rows_with_watermarks() -> Non
         assert [m.msg_id for m in batch3[0].messages] == ["7"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_mode_b_group_chat_history_does_not_starve_dm_max_rows() -> None:
+    """P2-7 回归：历史 @chatroom 群聊消息超过 max_rows 时，不得饿死更新的 1v1 单聊消息。"""
+    tmp = Path(tempfile.mkdtemp(prefix="keeper_sync_m6b_group_"))
+    try:
+        db_file = tmp / "MSG_group_flood.db"
+        conn = sqlite3.connect(str(db_file))
+        conn.executescript(
+            """
+            CREATE TABLE Contact (UserName TEXT PRIMARY KEY, Remark TEXT, NickName TEXT);
+            CREATE TABLE MSG (
+                localId INTEGER PRIMARY KEY,
+                Type INTEGER NOT NULL,
+                CreateTime INTEGER NOT NULL,
+                StrTalker TEXT NOT NULL,
+                StrContent TEXT NOT NULL,
+                IsSender INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO Contact (UserName, Remark, NickName) VALUES
+                ('10086@chatroom', '大群', '测试群'),
+                ('wxid_wangjie', '王姐', '王女士');
+            """
+        )
+        for i in range(1, 121):
+            conn.execute(
+                "INSERT INTO MSG (localId, Type, CreateTime, StrTalker, StrContent, IsSender) "
+                "VALUES (?, 1, ?, '10086@chatroom', ?, 0)",
+                (i, 1765610000 + i, f"群消息 {i}"),
+            )
+        conn.execute(
+            "INSERT INTO MSG (localId, Type, CreateTime, StrTalker, StrContent, IsSender) "
+            "VALUES (121, 1, 1765620001, 'wxid_wangjie', '单聊新消息1', 0)"
+        )
+        conn.execute(
+            "INSERT INTO MSG (localId, Type, CreateTime, StrTalker, StrContent, IsSender) "
+            "VALUES (122, 1, 1765620002, 'wxid_wangjie', '单聊新消息2', 0)"
+        )
+        conn.commit()
+        conn.close()
+
+        scanner = WindowsLocalDbScanner(db_file)
+        convs = scanner.scan_incremental(watermarks={}, max_rows=50)
+        dm_convs = [c for c in convs if not c.is_group]
+        assert len(dm_convs) == 1
+        assert dm_convs[0].external_id == "wxid_wangjie"
+        assert [m.msg_id for m in dm_convs[0].messages] == ["121", "122"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -333,3 +333,118 @@ async def test_sync_ingest_quick_rejects_oversized_file(
         assert resp.json()["error"]["code"] == "FILE_TOO_LARGE"
         # 确保是有效 httpx 响应
         assert isinstance(resp, httpx.Response)
+
+
+async def test_sync_ingest_quick_concurrent_dedup_race_atomic_enqueue_and_mixed_filename(
+    single_user: Account,
+    upload_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-5 & P2-5 回归：并发去重竞态不 500、入队失败原子回滚、图文混传不复用图片文件名。"""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.sync_device import SyncDevice
+    from app.services import sync as sync_service
+
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr(""))
+
+    async def fake_drain(_user_id: int) -> None:
+        return None
+
+    monkeypatch.setattr(job_queue, "drain_user_queue", fake_drain)
+
+    pid = await _create_person(single_user.id, "周总")
+    async with new_client() as ca, new_client() as c_sync:
+        csrf = await login(ca, single_user)
+        created = await ca.post(
+            "/api/sync/devices",
+            json={"name": "回归测试设备", "sync_scope": "all"},
+            headers=csrf_headers(csrf),
+        )
+        assert created.status_code == 201
+        device_id = created.json()["data"]["id"]
+        token = created.json()["data"]["token"]
+
+        # 1. P2-5: 图文混传 multipart -> screenshot 用 shot.png，text 不复用 shot.png
+        resp_mix = await c_sync.post(
+            "/api/sync/ingest-quick",
+            files={"image": ("shot.png", PNG_1PX, "image/png")},
+            data={"text": "周总 10:00\n周末约球", "person_id": str(pid), "source": "ios_shortcut"},
+            headers={"X-Sync-Token": token},
+        )
+        assert resp_mix.status_code == 200, resp_mix.text
+        mix_ids = resp_mix.json()["data"]["raw_input_ids"]
+        assert len(mix_ids) == 2
+
+        async with rls_session(single_user.id) as session:
+            rows = (
+                await session.execute(select(RawInput).where(RawInput.id.in_(mix_ids)))
+            ).scalars().all()
+            by_kind = {r.kind: r for r in rows}
+            assert by_kind["screenshot"].original_filename == "shot.png"
+            assert by_kind["text"].original_filename != "shot.png"
+            assert (by_kind["text"].original_filename or "").startswith("quick-ios_shortcut")
+            existing_img_id = by_kind["screenshot"].id
+
+        # 2. P1-5(a): 并发截图去重竞态 -> 首次查询未命中但 flush 撞唯一约束
+        # -> 回滚并复用已有 RawInput，绝不返回 500
+        async with rls_session(single_user.id) as session:
+            device = await session.get(SyncDevice, device_id)
+            assert device is not None
+
+            real_execute = session.execute
+            call_state = {"dedup_checks": 0}
+
+            async def racing_execute(stmt: object, *args: object, **kwargs: object) -> object:
+                sql_text = str(stmt)
+                if "file_hash" in sql_text and call_state["dedup_checks"] == 0:
+                    call_state["dedup_checks"] += 1
+
+                    class _EmptyRes:
+                        @staticmethod
+                        def scalar_one_or_none() -> None:
+                            return None
+
+                    return _EmptyRes()
+                return await real_execute(stmt, *args, **kwargs)
+
+            monkeypatch.setattr(session, "execute", racing_execute)
+            race_res = await sync_service.ingest_quick(
+                session,
+                single_user.id,
+                device,
+                file_bytes=PNG_1PX,
+                filename="dup_race.png",
+                source="ios_shortcut",
+            )
+            assert race_res.raw_input_id == existing_img_id
+            assert race_res.queued_targets == []
+
+        # 3. P1-5(b): 入队失败必须与 RawInput 同事务原子回滚（不留 pending 脏行，不留孤儿文件）
+        png_2 = PNG_1PX + b"\x00"  # 合法 PNG 尾部追加 1 字节形成新 hash
+        before_files = list(upload_dir.rglob("*"))
+
+        async def broken_enqueue(*_args: object, **_kwargs: object) -> int:
+            raise RuntimeError("simulated queue failure")
+
+        monkeypatch.setattr(job_queue, "enqueue_extraction_targets", broken_enqueue)
+        async with rls_session(single_user.id) as session:
+            device = await session.get(SyncDevice, device_id)
+            assert device is not None
+            before_count = len((await session.execute(select(RawInput))).scalars().all())
+            with pytest.raises(RuntimeError, match="simulated queue failure"):
+                await sync_service.ingest_quick(
+                    session,
+                    single_user.id,
+                    device,
+                    file_bytes=png_2,
+                    filename="orphan_check.png",
+                    source="ios_shortcut",
+                )
+            after_count = len((await session.execute(select(RawInput))).scalars().all())
+            assert after_count == before_count
+            assert not isinstance(broken_enqueue, IntegrityError)
+        after_files = list(upload_dir.rglob("*"))
+        assert len([p for p in after_files if p.is_file()]) == len(
+            [p for p in before_files if p.is_file()]
+        )

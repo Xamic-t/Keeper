@@ -10,6 +10,7 @@
 import logging
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -233,54 +234,73 @@ class GlobalHotkeyListener:
         self._backend_factory = backend_factory
         self._listener: Any = None
         self._last_trigger_ts: float = 0.0
+        self._state_lock = threading.Lock()
+        self._callback_lock = threading.Lock()
+        self._last_worker: threading.Thread | None = None
         self.active: bool = False
         self.unavailable_reason: str = ""
 
     def _handle_hotkey(self) -> None:
-        now = time.monotonic()
-        if self._debounce_seconds > 0 and (now - self._last_trigger_ts) < self._debounce_seconds:
-            return
-        self._last_trigger_ts = now
-        try:
-            self._callback()
-        except Exception:
-            logger.exception("clipboard hotkey callback raised an unexpected error")
+        with self._state_lock:
+            now = time.monotonic()
+            if (
+                self._debounce_seconds > 0
+                and (now - self._last_trigger_ts) < self._debounce_seconds
+            ):
+                return
+            if not self._callback_lock.acquire(blocking=False):
+                return
+            self._last_trigger_ts = now
+
+        def _run() -> None:
+            try:
+                self._callback()
+            except Exception:
+                logger.exception("clipboard hotkey callback raised an unexpected error")
+            finally:
+                self._callback_lock.release()
+
+        worker = threading.Thread(target=_run, name="keeper-hotkey-dispatch", daemon=True)
+        self._last_worker = worker
+        worker.start()
 
     def start(self) -> bool:
         """启动后台快捷键监听；失败时优雅降级返回 False，绝不崩溃。"""
-        if self.active and self._listener is not None:
+        with self._state_lock:
+            if self.active and self._listener is not None:
+                return True
+
+            mapping = {self.pynput_hotkey: self._handle_hotkey}
+            try:
+                if self._backend_factory is not None:
+                    listener = self._backend_factory(mapping)
+                else:
+                    from pynput import keyboard  # type: ignore[import-not-found]
+
+                    listener = keyboard.GlobalHotKeys(mapping)
+                listener.start()
+            except Exception as exc:  # noqa: BLE001 - pynput/X11/Quartz raise platform-specific display errors
+                self._listener = None
+                self.active = False
+                self.unavailable_reason = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "global hotkey listener unavailable (%s); continuing without global hotkey",
+                    type(exc).__name__,
+                )
+                return False
+
+            self._listener = listener
+            self.active = True
+            self.unavailable_reason = ""
+            logger.info("global hotkey listener active combo=%s", self.pynput_hotkey)
             return True
-
-        mapping = {self.pynput_hotkey: self._handle_hotkey}
-        try:
-            if self._backend_factory is not None:
-                listener = self._backend_factory(mapping)
-            else:
-                from pynput import keyboard  # type: ignore[import-not-found]
-
-                listener = keyboard.GlobalHotKeys(mapping)
-            listener.start()
-        except Exception as exc:  # noqa: BLE001 - pynput/X11/Quartz raise platform-specific display errors
-            self._listener = None
-            self.active = False
-            self.unavailable_reason = f"{type(exc).__name__}: {exc}"
-            logger.warning(
-                "global hotkey listener unavailable (%s); continuing without global hotkey",
-                type(exc).__name__,
-            )
-            return False
-
-        self._listener = listener
-        self.active = True
-        self.unavailable_reason = ""
-        logger.info("global hotkey listener active combo=%s", self.pynput_hotkey)
-        return True
 
     def stop(self) -> None:
         """安全停止后台快捷键监听（幂等）。"""
-        listener = self._listener
-        self._listener = None
-        self.active = False
+        with self._state_lock:
+            listener = self._listener
+            self._listener = None
+            self.active = False
         if listener is not None:
             try:
                 listener.stop()
@@ -306,31 +326,37 @@ class ClipboardCatcher:
         self._hotkey_backend_factory = hotkey_backend_factory
         self._debounce_seconds = debounce_seconds
         self._hotkey_listener: GlobalHotkeyListener | None = None
+        self._lifecycle_lock = threading.RLock()
+        self._capture_lock = threading.Lock()
 
     @property
     def hotkey_active(self) -> bool:
-        return bool(self._hotkey_listener and self._hotkey_listener.active)
+        with self._lifecycle_lock:
+            return bool(self._hotkey_listener and self._hotkey_listener.active)
 
     def set_on_result(self, callback: Callable[[ClipboardCaptureResult], None] | None) -> None:
         self._on_result = callback
 
     def start_hotkey(self) -> bool:
         """按当前配置启动全局快捷键监听（禁用或不可用时安全返回 False）。"""
-        self.stop_hotkey()
-        if not self.engine.config.clipboard_hotkey_enabled:
-            return False
-        self._hotkey_listener = GlobalHotkeyListener(
-            self.engine.config.hotkey,
-            self.capture_and_push,
-            debounce_seconds=self._debounce_seconds,
-            backend_factory=self._hotkey_backend_factory,
-        )
-        return self._hotkey_listener.start()
+        with self._lifecycle_lock:
+            self.stop_hotkey()
+            if not self.engine.config.clipboard_hotkey_enabled:
+                return False
+            self._hotkey_listener = GlobalHotkeyListener(
+                self.engine.config.hotkey,
+                self.capture_and_push,
+                debounce_seconds=self._debounce_seconds,
+                backend_factory=self._hotkey_backend_factory,
+            )
+            return self._hotkey_listener.start()
 
     def stop_hotkey(self) -> None:
-        if self._hotkey_listener is not None:
-            self._hotkey_listener.stop()
+        with self._lifecycle_lock:
+            listener = self._hotkey_listener
             self._hotkey_listener = None
+        if listener is not None:
+            listener.stop()
 
     def _emit_result(self, result: ClipboardCaptureResult) -> ClipboardCaptureResult:
         if self._on_result is not None:
@@ -348,6 +374,24 @@ class ClipboardCatcher:
         source: str = "desktop_hotkey",
     ) -> ClipboardCaptureResult:
         """读取系统剪贴板（或传入文本）并推送到 POST /api/sync/ingest-quick。"""
+        if not self._capture_lock.acquire(blocking=False):
+            return ClipboardCaptureResult(status="idle", reason="busy")
+        try:
+            return self._capture_and_push_locked(
+                text=text,
+                person_id=person_id,
+                source=source,
+            )
+        finally:
+            self._capture_lock.release()
+
+    def _capture_and_push_locked(
+        self,
+        *,
+        text: str | None = None,
+        person_id: int | None = None,
+        source: str = "desktop_hotkey",
+    ) -> ClipboardCaptureResult:
         if self.engine.config.paused:
             return self._emit_result(ClipboardCaptureResult(status="idle", reason="paused"))
         if not self.engine.config.device_token:

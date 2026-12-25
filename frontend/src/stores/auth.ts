@@ -5,6 +5,7 @@ import { ref } from 'vue'
 
 import { api } from '@/api/client'
 import type { UserOut } from '@/api/types'
+import { clearPendingSharePayload } from '@/lib/shareTarget'
 import { usePersonsStore } from '@/stores/persons'
 import { useProductsStore } from '@/stores/products'
 import { useTodayStore } from '@/stores/today'
@@ -45,6 +46,7 @@ export const useAuthStore = defineStore('auth', () => {
     usePersonsStore().reset()
     useProductsStore().reset()
     useTodayBadgeStore().reset()
+    void clearPendingSharePayload()
   }
 
   async function logout() {

@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -227,9 +229,11 @@ def test_global_hotkey_listener_graceful_degradation_and_callback(
     assert listener.active is True
     assert "<cmd>+<shift>+k" in registered_mapping
 
-    # 连续两次触发：第 1 次执行（内部异常被捕获），第 2 次在防抖窗口内被忽略
+    # 连续两次触发：第 1 次在后台线程执行（内部异常被捕获），第 2 次在防抖窗口内被忽略
     registered_mapping["<cmd>+<shift>+k"]()
     registered_mapping["<cmd>+<shift>+k"]()
+    assert listener._last_worker is not None
+    listener._last_worker.join(timeout=2.0)
     assert len(triggered) == 1
 
     listener.stop()
@@ -293,8 +297,11 @@ def test_clipboard_catcher_pushes_to_ingest_quick_and_handles_hotkey_callback() 
         assert catcher.hotkey_active is True
         assert "<cmd>+<shift>+k" in registered
 
-        # 模拟用户按下 Cmd+Shift+K 触发全局快捷键回调
+        # 模拟用户按下 Cmd+Shift+K 触发全局快捷键回调（异步派发至后台线程）
+        done_event = threading.Event()
+        catcher.set_on_result(lambda res: (results.append(res), done_event.set()))
         registered["<cmd>+<shift>+k"]()
+        assert done_event.wait(timeout=2.0)
 
         assert len(seen_requests) == 1
         path, headers, body = seen_requests[0]
@@ -431,6 +438,116 @@ def test_ui_server_sync_clipboard_and_config_self_names() -> None:
             assert body["message_count"] == 3
             assert pushed[0]["self_names"] == ["小张", "张经理"]
             assert pushed[0]["source"] == "desktop_hotkey"
+
+            # P2-6 回归：非法 person_id 返回 400（不掉线），>64KB 文本（如 120KB）允许通过
+            bad_pid_resp = http.post(
+                f"http://127.0.0.1:{port}/api/sync-clipboard",
+                json={"text": "王姐: 测试", "person_id": "not-an-int"},
+            )
+            assert bad_pid_resp.status_code == 400
+            assert bad_pid_resp.json()["error"] == "invalid_person_id"
+
+            neg_pid_resp = http.post(
+                f"http://127.0.0.1:{port}/api/sync-clipboard",
+                json={"text": "王姐: 测试", "person_id": -5},
+            )
+            assert neg_pid_resp.status_code == 400
+            assert neg_pid_resp.json()["error"] == "invalid_person_id"
+
+            big_text = "王姐 10:00\n" + ("长消息内容" * 10000)  # > 120KB UTF-8
+            big_resp = http.post(
+                f"http://127.0.0.1:{port}/api/sync-clipboard",
+                json={"text": big_text},
+            )
+            assert big_resp.status_code == 200
+            assert big_resp.json()["status"] == "synced"
+            assert len(pushed) == 2
+            assert pushed[1]["text"] == big_text
     finally:
         server.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_hotkey_dispatches_off_hook_thread_and_drops_overlapping_triggers() -> None:
+    """P1-6 回归：热键回调必须在后台 daemon 线程执行、绝不阻塞键盘钩子线程，且并发重入安全丢弃。"""
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    callback_threads: list[int] = []
+    registered: dict[str, Any] = {}
+
+    class FakeBackend:
+        def __init__(self, mapping: dict[str, Any]) -> None:
+            registered.update(mapping)
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    def slow_callback() -> None:
+        callback_threads.append(threading.get_ident())
+        started.set()
+        release.wait(timeout=2.0)
+        finished.set()
+
+    listener = GlobalHotkeyListener(
+        "Cmd+Shift+K",
+        slow_callback,
+        debounce_seconds=0.0,
+        backend_factory=FakeBackend,
+    )
+    assert listener.start() is True
+    hook_thread_id = threading.get_ident()
+
+    t0 = time.monotonic()
+    registered["<cmd>+<shift>+k"]()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.1, f"hotkey handler blocked hook thread for {elapsed:.3f}s"
+    assert started.wait(timeout=1.0)
+
+    # 回调执行期间再次触发应被非阻塞锁直接丢弃，不重复执行
+    registered["<cmd>+<shift>+k"]()
+    release.set()
+    assert finished.wait(timeout=1.0)
+    if listener._last_worker is not None:
+        listener._last_worker.join(timeout=1.0)
+
+    assert len(callback_threads) == 1
+    assert callback_threads[0] != hook_thread_id
+    listener.stop()
+
+    # ClipboardCatcher.capture_and_push 并发重入时第二次立即返回 idle/busy
+    in_flight = threading.Event()
+    allow_finish = threading.Event()
+    http_calls = 0
+
+    def slow_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        in_flight.set()
+        allow_finish.wait(timeout=2.0)
+        return httpx.Response(
+            200,
+            json={"data": {"raw_input_id": 9, "raw_input_ids": [9], "status": "ok", "message_count": 1}},
+        )
+
+    engine, _store, tmp = _make_engine(slow_handler)
+    try:
+        catcher = ClipboardCatcher(engine, clipboard_reader=lambda: "王姐: 并发测试")
+        first_res: list[ClipboardCaptureResult] = []
+        t1 = threading.Thread(target=lambda: first_res.append(catcher.capture_and_push()))
+        t1.start()
+        assert in_flight.wait(timeout=1.0)
+
+        overlap = catcher.capture_and_push()
+        assert overlap.status == "idle"
+        assert overlap.reason == "busy"
+
+        allow_finish.set()
+        t1.join(timeout=2.0)
+        assert http_calls == 1
+        assert first_res[0].status == "synced"
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
