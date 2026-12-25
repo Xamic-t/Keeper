@@ -28,8 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError, ErrorCode
 from app.models.knowledge_base import KnowledgeChunk, KnowledgeDoc
 from app.models.person import Person
-from app.models.quota import TenantQuota
-from app.services import embedding, product_guard, rag, rerank
+from app.services import embedding, metering, product_guard, rag, rerank
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +52,11 @@ _DISCONTINUED_RE = re.compile(
 _TOKEN_BIGRAM_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9]{2}$")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _PDF_LITERAL_RE = re.compile(r"\(([^()]{2,500})\)")
+# 仅剥离正向「适合/专为/面向 控糖/戒糖/减糖/低糖」说明语；
+# 严禁跨越「不适合/但」或剥离「过敏/乳糖不耐」
 _SAFE_SUITABILITY_RE = re.compile(
-    r"(?:适合|专为|面向)[^，。；;\n]{0,10}(?:控糖|戒糖|减糖|低糖|过敏|乳糖不耐)[^，。；;\n]{0,6}"
+    r"(?<![不别勿非])(?:适合|专为|面向)(?:控糖|戒糖|减糖|低糖)"
+    r"(?:[与和及、](?:控糖|戒糖|减糖|低糖))*(?=人群|食用|饮用|使用|者|的|[，。；;、与和及\s]|$)"
 )
 _LEDGER_PREFIX_RE = re.compile(
     r"^(?:去年|今年|前年|上次|之前|最近|中秋|春节|端午|生日|国庆|元旦|已经|已送|送过|送了|买过|买了)+"
@@ -476,7 +478,7 @@ def compress_chunk_context(
     return f"{prefix}{snippet}"
 
 
-def _extract_min_price(text_val: str) -> Decimal | None:
+def _extract_max_price(text_val: str) -> Decimal | None:
     prices: list[Decimal] = []
     for m in _PRICE_RE.finditer(text_val or ""):
         raw = m.group(1) or m.group(2)
@@ -488,7 +490,7 @@ def _extract_min_price(text_val: str) -> Decimal | None:
                 prices.append(val)
         except Exception:  # noqa: BLE001
             continue
-    return min(prices) if prices else None
+    return max(prices) if prices else None
 
 
 def apply_kb_safety_gates(
@@ -548,10 +550,10 @@ def apply_kb_safety_gates(
             stats["blocked_taboo"] += 1
             continue
 
-        # 闸门 ③：预算上限硬拦截
+        # 闸门 ③：预算上限硬拦截（取切片内最高单价/标价，防止低价体验装掩盖高价正装）
         if budget_limit is not None:
-            min_price = _extract_min_price(combined)
-            if min_price is not None and min_price > budget_limit:
+            max_price = _extract_max_price(combined)
+            if max_price is not None and max_price > budget_limit:
                 stats["blocked_budget"] += 1
                 continue
 
@@ -719,14 +721,16 @@ async def create_knowledge_doc(
     text_val = extract_text_from_document(doc_type=dtype, content=content, raw_bytes=raw_bytes)
     byte_size = len(raw_bytes) if raw_bytes is not None else len(text_val.encode("utf-8"))
 
-    # 检查租户知识库字节配额（未配置则默认 50MB）
-    quota = (await session.execute(select(TenantQuota).limit(1))).scalar_one_or_none()
-    kb_limit = int(quota.kb_max_bytes) if quota is not None else 52_428_800
+    # 检查租户知识库字节配额（先锁定 tenant_quotas 行防止并发上传超配额）
+    quota = await metering.ensure_metering_quota(session, user_id=user_id, for_update=True)
+    kb_limit = int(quota.kb_max_bytes) if quota is not None else metering.DEFAULT_KB_MAX_BYTES
     used_bytes = int(
         (await session.execute(select(func.coalesce(func.sum(KnowledgeDoc.byte_size), 0)))).scalar()
         or 0
     )
-    if kb_limit > 0 and used_bytes + byte_size > kb_limit:
+    if (kb_limit > 0 and used_bytes + byte_size > kb_limit) or (
+        kb_limit == 0 and byte_size > 0
+    ):
         raise AppError(
             ErrorCode.QUOTA_EXCEEDED,
             "私有知识库存储空间已达上限，请清理旧文档或联系管理员调整配额",
@@ -822,6 +826,7 @@ async def search_knowledge(
     query: str,
     limit: int = 6,
     doc_ids: Sequence[int] | None = None,
+    doc_type: str | None = None,
     person_id: int | None = None,
     max_snippet_chars: int = 220,
 ) -> dict[str, Any]:
@@ -856,6 +861,8 @@ async def search_knowledge(
     )
     if doc_ids:
         stmt = stmt.where(KnowledgeChunk.doc_id.in_(list(doc_ids)))
+    if doc_type:
+        stmt = stmt.where(KnowledgeDoc.doc_type == doc_type.strip().lower())
     rows = (await session.execute(stmt)).all()
 
     chunks: list[dict[str, Any]] = [
@@ -892,12 +899,13 @@ async def search_knowledge(
         q_vecs = await embedding.embed([cleaned_q])
         if q_vecs and q_vecs[0]:
             try:
-                vector_scores = await _pgvector_kb_search(
-                    session,
-                    query_vec=q_vecs[0],
-                    doc_ids=doc_ids,
-                    candidate_limit=max(safe_limit * 5, 30),
-                )
+                async with session.begin_nested():
+                    vector_scores = await _pgvector_kb_search(
+                        session,
+                        query_vec=q_vecs[0],
+                        doc_ids=doc_ids,
+                        candidate_limit=max(safe_limit * 5, 30),
+                    )
             except Exception as exc:  # noqa: BLE001 - 向量检索异常优雅降级为 BM25
                 logger.warning("kb_pgvector_fallback error=%s", type(exc).__name__)
 

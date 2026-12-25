@@ -28,6 +28,13 @@ class EpisodicMemory(SQLModel, table=True):
 
     __tablename__ = "episodic_memories"
     __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "person_id",
+            "period_start",
+            "period_end",
+            name="uq_episodic_memories_period",
+        ),
         CheckConstraint("period_end >= period_start", name="ck_episodic_memories_period"),
         CheckConstraint("source_count >= 0", name="ck_episodic_memories_source_count"),
         Index("ix_episodic_memories_user_id", "user_id"),

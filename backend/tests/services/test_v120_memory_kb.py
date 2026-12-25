@@ -556,3 +556,332 @@ def test_knowledge_rag_golden_suite_offline() -> None:
     assert rep.summary_metrics["taboo_violation_rate"] == 0.0
     assert rep.summary_metrics["heading_top1_rate"] == 1.0
     assert rep.summary_metrics["pass_at_1"] == 1.0
+
+
+# ── 5. v1.2.0 审查缺陷回归测试（P0 / P1 / P2） ────────────────────────────
+
+
+def test_migration_0037_and_model_episodic_unique_constraint() -> None:
+    src = MIGRATION_0037.read_text(encoding="utf-8")
+    assert 'name="uq_episodic_memories_period"' in src
+    assert '"period_start"' in src and '"period_end"' in src
+
+    constraints = {c.name for c in EpisodicMemory.__table__.constraints}
+    assert "uq_episodic_memories_period" in constraints
+
+
+def test_kb_safe_suitability_regex_and_max_price_budget_gate() -> None:
+    candidates = [
+        {
+            "id": 101,
+            "doc_id": 1,
+            "doc_title": "礼盒",
+            "doc_status": "ready",
+            "chunk_index": 0,
+            "heading_path": "礼盒 > A",
+            "content": "适合控糖但不适合坚果过敏人群食用，售价¥68。",
+            "content_hash": "reg-1",
+        },
+        {
+            "id": 102,
+            "doc_id": 1,
+            "doc_title": "礼盒",
+            "doc_status": "ready",
+            "chunk_index": 1,
+            "heading_path": "礼盒 > B",
+            "content": "适合控糖与乳糖不耐人群，售价¥58。",
+            "content_hash": "reg-2",
+        },
+        {
+            "id": 103,
+            "doc_id": 1,
+            "doc_title": "礼盒",
+            "doc_status": "ready",
+            "chunk_index": 2,
+            "heading_path": "礼盒 > C",
+            "content": "体验装售价¥68，正装典藏礼盒售价¥980。",
+            "content_hash": "reg-3",
+        },
+        {
+            "id": 104,
+            "doc_id": 1,
+            "doc_title": "礼盒",
+            "doc_status": "ready",
+            "chunk_index": 3,
+            "heading_path": "礼盒 > D",
+            "content": "纯素老白茶茶饼，适合控糖人群，售价¥128。",
+            "content_hash": "reg-4",
+        },
+        {
+            "id": 105,
+            "doc_id": 1,
+            "doc_title": "礼盒",
+            "doc_status": "ready",
+            "chunk_index": 4,
+            "heading_path": "礼盒 > E",
+            "content": "不适合控糖人群的蜜饯点心，售价¥48。",
+            "content_hash": "reg-5",
+        },
+    ]
+    passed, stats = kb.apply_kb_safety_gates(
+        candidates,
+        taboos=["坚果过敏", "乳糖不耐", "控糖"],
+        confirmed_contents=["坚果过敏", "乳糖不耐", "控糖"],
+        budget_max=Decimal("150"),
+        limit=10,
+    )
+    assert [c["id"] for c in passed] == [104]
+    assert stats["blocked_taboo"] == 3  # 101, 102, 105
+    assert stats["blocked_budget"] == 1  # 103 (max price 980 > 150 * 1.5)
+
+
+@pytest.mark.asyncio
+async def test_kb_search_pgvector_fallback_uses_savepoint_and_doc_type_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunk = KnowledgeChunk(
+        id=1,
+        user_id=1,
+        doc_id=9,
+        chunk_index=0,
+        heading_path="手册 > 白茶",
+        content="老白茶温和养胃，售价¥168。",
+        content_hash="ch-1",
+    )
+    res_chunks = MagicMock()
+    res_chunks.all.return_value = [(chunk, "手册", "ready")]
+
+    savepoint_entered = False
+    savepoint_exited = False
+
+    class _FakeNested:
+        async def __aenter__(self):
+            nonlocal savepoint_entered
+            savepoint_entered = True
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            nonlocal savepoint_exited
+            savepoint_exited = True
+            return False
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=res_chunks)
+    session.begin_nested = MagicMock(return_value=_FakeNested())
+
+    monkeypatch.setattr(kb.embedding, "available", lambda: True)
+    monkeypatch.setattr(kb.embedding, "embed", AsyncMock(return_value=[[0.1, 0.2]]))
+    monkeypatch.setattr(kb.rerank, "available", lambda: False)
+    monkeypatch.setattr(
+        kb,
+        "_pgvector_kb_search",
+        AsyncMock(side_effect=RuntimeError("pgvector unavailable")),
+    )
+
+    out = await kb.search_knowledge(
+        session,
+        query="老白茶",
+        limit=5,
+        doc_type="markdown",
+    )
+    assert savepoint_entered is True
+    assert savepoint_exited is True
+    assert out["mode"] == "bm25_only"
+    assert len(out["items"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_kb_create_doc_locks_quota_row_for_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock_called: list[bool] = []
+
+    async def _fake_ensure_quota(_session, *, user_id, for_update=False):
+        lock_called.append(for_update)
+        return TenantQuota(user_id=user_id, kb_max_bytes=1024 * 1024)
+
+    monkeypatch.setattr(kb.metering, "ensure_metering_quota", _fake_ensure_quota)
+    monkeypatch.setattr(kb.embedding, "available", lambda: False)
+
+    sum_res = MagicMock()
+    sum_res.scalar.return_value = 0
+
+    def _assign_id(obj):
+        if isinstance(obj, KnowledgeDoc) and obj.id is None:
+            obj.id = 42
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=sum_res)
+    session.add = MagicMock(side_effect=_assign_id)
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+
+    doc = await kb.create_knowledge_doc(
+        session,
+        user_id=1,
+        title="茶礼",
+        content="# 标题\n正文内容",
+        doc_type="markdown",
+    )
+    assert lock_called == [True]
+    assert doc.id == 42
+
+
+def test_memory_v2_taboo_never_auto_superseded_and_no_self_cycle() -> None:
+    # 即便新旧都是 taboo 且包含显式替换词，也绝不允许自动覆盖旧 taboo
+    decision = memory_v2.detect_fact_conflict(
+        "海鲜过敏不能吃虾",
+        "taboo",
+        "改为海鲜过敏不能吃蟹",
+        "taboo",
+    )
+    assert decision.is_conflict is False
+
+    # 离线重复 ID 与已 superseded 项不得形成自环或 A<->B 环
+    res = memory_v2.resolve_fact_conflicts_offline(
+        [
+            {"id": 10, "content": "以前爱喝咖啡", "category": "preference", "status": "confirmed"},
+            {
+                "id": 10,
+                "content": "戒咖啡改喝白茶",
+                "category": "preference",
+                "status": "confirmed",
+            },
+            {
+                "id": 11,
+                "content": "改喝熟普不再喝白茶",
+                "category": "preference",
+                "status": "confirmed",
+                "superseded_by": 99,
+            },
+        ]
+    )
+    assert res["audit_chain"] == []
+    assert all(f["superseded_by"] != f["id"] for f in res["all_facts"])
+
+
+@pytest.mark.asyncio
+async def test_memory_v2_resolve_conflict_skips_already_superseded_new_fact() -> None:
+    now = datetime.now(UTC)
+    old_fact = Fact(
+        id=1,
+        user_id=1,
+        person_id=5,
+        content="爱喝美式咖啡",
+        category="preference",
+        weight=0.9,
+        confidence=0.9,
+        source_type="text",
+        status="confirmed",
+        created_at=now,
+    )
+    already_superseded = Fact(
+        id=2,
+        user_id=1,
+        person_id=5,
+        content="已经戒咖啡改喝白茶",
+        category="preference",
+        weight=0.9,
+        confidence=0.9,
+        source_type="text",
+        status="confirmed",
+        superseded_by=3,
+        created_at=now,
+    )
+    session = MagicMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    result = await memory_v2.resolve_fact_conflict(
+        session,
+        new_fact=already_superseded,
+        candidate_facts=[old_fact],
+    )
+    assert result.superseded_fact_ids == []
+    assert old_fact.superseded_by is None
+
+
+@pytest.mark.asyncio
+async def test_memory_v2_consolidate_uses_next_day_exclusive_upper_bound() -> None:
+    captured_sql: list[str] = []
+    person = Person(id=3, user_id=1, nickname="林姐")
+    fact = Fact(
+        id=9,
+        user_id=1,
+        person_id=3,
+        content="喜欢白茶",
+        category="preference",
+        weight=0.9,
+        confidence=0.9,
+        source_type="text",
+        status="confirmed",
+        created_at=datetime(2026, 12, 25, 23, 59, 59, 500000, tzinfo=UTC),
+    )
+
+    facts_res = MagicMock()
+    facts_res.scalars.return_value.all.return_value = [fact]
+    ep_res = MagicMock()
+    ep_res.scalar_one_or_none.return_value = None
+
+    async def _fake_execute(stmt):
+        captured_sql.append(str(stmt.compile(compile_kwargs={"literal_binds": True})))
+        return facts_res if len(captured_sql) == 1 else ep_res
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=person)
+    session.execute = AsyncMock(side_effect=_fake_execute)
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+
+    episodes = await memory_v2.consolidate_person_memories(
+        session,
+        user_id=1,
+        person_id=3,
+        window_days=1,
+        as_of=date(2026, 12, 25),
+    )
+    assert len(episodes) == 1
+    assert "2026-12-26 00:00:00" in captured_sql[0]
+    assert " < " in captured_sql[0]
+
+
+@pytest.mark.asyncio
+async def test_kb_api_multipart_upload_and_json_parse() -> None:
+    from io import BytesIO
+
+    from fastapi import UploadFile
+    from starlette.datastructures import FormData
+
+    from app.api import knowledge_base as kb_api
+
+    class _MultipartReq:
+        headers = {"content-type": "multipart/form-data; boundary=xyz"}
+
+        async def form(self):
+            return FormData(
+                [
+                    ("title", "测试手册"),
+                    ("doc_type", "markdown"),
+                    (
+                        "file",
+                        UploadFile(filename="guide.md", file=BytesIO(b"# A\nhello")),
+                    ),
+                ]
+            )
+
+    parsed = await kb_api._parse_doc_create_request(_MultipartReq())  # type: ignore[arg-type]
+    assert parsed["title"] == "测试手册"
+    assert parsed["doc_type"] == "markdown"
+    assert parsed["raw_bytes"] == b"# A\nhello"
+    assert parsed["source_filename"] == "guide.md"
+
+    class _BadTypeReq:
+        headers = {"content-type": "multipart/form-data; boundary=xyz"}
+
+        async def form(self):
+            return FormData([("title", "x"), ("doc_type", "playbook"), ("content", "abc")])
+
+    with pytest.raises(AppError) as exc_info:
+        await kb_api._parse_doc_create_request(_BadTypeReq())  # type: ignore[arg-type]
+    assert exc_info.value.code == ErrorCode.VALIDATION_ERROR

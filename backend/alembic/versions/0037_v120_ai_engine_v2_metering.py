@@ -107,6 +107,13 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("now()"),
         ),
+        sa.UniqueConstraint(
+            "user_id",
+            "person_id",
+            "period_start",
+            "period_end",
+            name="uq_episodic_memories_period",
+        ),
         sa.CheckConstraint("period_end >= period_start", name="ck_episodic_memories_period"),
         sa.CheckConstraint("source_count >= 0", name="ck_episodic_memories_source_count"),
     )

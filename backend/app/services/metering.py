@@ -17,13 +17,18 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.db import SessionLocal, scoped_session
 from app.models.user import User
+
+try:
+    from app.models.knowledge_base import KnowledgeDoc as KnowledgeDocModel
+except ImportError:  # pragma: no cover - 并行分支尚未合入 models/knowledge_base.py 时的类型兜底
+    KnowledgeDocModel = None  # type: ignore[assignment]
 
 try:
     from app.models.metering import TenantQuota as MeteringQuotaModel
@@ -38,9 +43,9 @@ MetricType = Literal["tokens", "vision", "asr_seconds", "kb_bytes"]
 
 VALID_METRIC_TYPES: frozenset[str] = frozenset({"tokens", "vision", "asr_seconds", "kb_bytes"})
 
-# 默认企业运行配额上限（仅作技术防护阈值，非商业套餐）
-DEFAULT_DAILY_TOKEN_LIMIT = 200_000
-DEFAULT_MONTHLY_TOKEN_LIMIT = 3_000_000
+# 默认企业运行配额上限（与 0037 迁移及 TenantQuota 模型默认值严格一致，非商业套餐）
+DEFAULT_DAILY_TOKEN_LIMIT = 500_000
+DEFAULT_MONTHLY_TOKEN_LIMIT = 10_000_000
 DEFAULT_DAILY_VISION_LIMIT = 100
 DEFAULT_MONTHLY_ASR_SECONDS_LIMIT = 7_200
 DEFAULT_KB_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB
@@ -240,7 +245,8 @@ def check_quota_gate(
     for scope, projected, limit in checks:
         ratio = _ratio(projected, limit)
         projected_max = max(projected_max, ratio)
-        if limit > 0 and projected > limit:
+        # 统一零上限语义：limit == 0 时任何正向增量均视为超额（与 _metric_summary 一致）
+        if projected > limit:
             if quota.hard_stop_enabled:
                 logger.info(
                     "metering hard stop user_id=%s metric=%s scope=%s projected=%s limit=%s",
@@ -298,14 +304,21 @@ async def ensure_metering_quota(
     *,
     user_id: int,
     quota_model: Any | None = None,
+    for_update: bool = False,
 ) -> Any:
-    """获取当前 RLS 会话下的租户配额行，不存在时按默认阈值懒初始化（不写 where user_id）。"""
+    """获取当前 RLS 会话下的租户配额行，不存在时按默认阈值懒初始化（不写 where user_id）。
+
+    `for_update=True` 时执行 `SELECT ... FOR UPDATE` 串行化并发配额校验与扣减。
+    """
     model = quota_model or _require_models()[0]
-    existing = (await session.execute(select(model).limit(1))).scalar_one_or_none()
+    stmt = select(model).limit(1)
+    if for_update:
+        stmt = stmt.with_for_update()
+    existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is not None:
         return existing
 
-    stmt = (
+    insert_stmt = (
         pg_insert(model)
         .values(
             user_id=user_id,
@@ -319,9 +332,12 @@ async def ensure_metering_quota(
         )
         .on_conflict_do_nothing(index_elements=["user_id"])
     )
-    await session.execute(stmt)
+    await session.execute(insert_stmt)
     await session.flush()
-    return (await session.execute(select(model).limit(1))).scalar_one()
+    retry_stmt = select(model).limit(1)
+    if for_update:
+        retry_stmt = retry_stmt.with_for_update()
+    return (await session.execute(retry_stmt)).scalar_one()
 
 
 async def aggregate_sliding_window(
@@ -331,8 +347,9 @@ async def aggregate_sliding_window(
     window_hours: int = 24,
     month_days: int = 30,
     ledger_model: Any | None = None,
+    kb_doc_model: Any | None = None,
 ) -> tuple[SlidingWindowUsage, list[dict[str, Any]]]:
-    """聚合当前 RLS 租户在滑动 24h / 30d 时间窗内的原子用量与模型分布（零 where user_id）。"""
+    """聚合当前 RLS 租户在滑动 24h / 30d 时间窗内的用量与全时段知识库存储（零 where user_id）。"""
     model = ledger_model or _require_models()[1]
     ref_now = now or datetime.now(UTC)
     since_daily = ref_now - timedelta(hours=window_hours)
@@ -382,8 +399,22 @@ async def aggregate_sliding_window(
             usage.monthly_asr_seconds += amt
             if in_daily:
                 usage.daily_asr_seconds += amt
-        elif mtype == "kb_bytes":
-            usage.kb_bytes = max(0, usage.kb_bytes + amt)
+
+    # kb_bytes 为全量存量占用：直接汇总 knowledge_docs.byte_size（不按 30d 滑动窗截断）
+    doc_model = kb_doc_model if kb_doc_model is not None else (
+        KnowledgeDocModel if ledger_model is None else None
+    )
+    if doc_model is not None:
+        kb_sum = (
+            await session.execute(select(func.coalesce(func.sum(doc_model.byte_size), 0)))
+        ).scalar()
+        usage.kb_bytes = max(0, int(kb_sum or 0))
+    else:
+        # 仅离线单测传入 duck-typed ledger_model 且未传 kb_doc_model 时兜底：全时段查账本
+        all_kb_rows = list(
+            (await session.execute(select(model).where(model.metric_type == "kb_bytes"))).scalars()
+        )
+        usage.kb_bytes = max(0, sum(int(getattr(r, "amount", 0) or 0) for r in all_kb_rows))
 
     model_dist = sorted(model_buckets.values(), key=lambda x: (-x["tokens"], x["model_name"]))
     for entry in model_dist:
@@ -405,6 +436,7 @@ async def get_window_usage(
     month_days: int = 30,
     quota_model: Any | None = None,
     ledger_model: Any | None = None,
+    kb_doc_model: Any | None = None,
 ) -> dict[str, Any]:
     """查询当前租户的滑动窗口实时用量、配额占比、缓存命中率与单位成本。"""
     ref_now = now or datetime.now(UTC)
@@ -416,6 +448,7 @@ async def get_window_usage(
         window_hours=window_hours,
         month_days=month_days,
         ledger_model=ledger_model,
+        kb_doc_model=kb_doc_model,
     )
     summary = evaluate_quota_status(quota, usage)
     summary["window_hours"] = window_hours
@@ -440,6 +473,7 @@ async def record_usage(
     now: datetime | None = None,
     quota_model: Any | None = None,
     ledger_model: Any | None = None,
+    kb_doc_model: Any | None = None,
 ) -> dict[str, Any]:
     """原子记录一次 AI / 存储用量，并按配置触发软预警或 429 硬熔断。"""
     normalized_type = (metric_type or "").strip().lower()
@@ -449,7 +483,7 @@ async def record_usage(
             f"不支持的计量指标类型：{metric_type}",
             status_code=400,
         )
-    if amount < 0 and normalized_type != "kb_bytes":
+    if amount < 0:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
             "计量数量不能为负数",
@@ -460,9 +494,20 @@ async def record_usage(
     q_model = quota_model or _require_models()[0]
     l_model = ledger_model or _require_models()[1]
 
-    quota_row = await ensure_metering_quota(session, user_id=user_id, quota_model=q_model)
+    # 先对 tenant_quotas 加 FOR UPDATE 行锁，消除并发校验/写入导致的超配额竞态
+    quota_row = await ensure_metering_quota(
+        session,
+        user_id=user_id,
+        quota_model=q_model,
+        for_update=True,
+    )
     quota = QuotaConfigSnapshot.from_obj(quota_row, user_id=user_id)
-    usage, _ = await aggregate_sliding_window(session, now=ref_now, ledger_model=l_model)
+    usage, _ = await aggregate_sliding_window(
+        session,
+        now=ref_now,
+        ledger_model=l_model,
+        kb_doc_model=kb_doc_model,
+    )
 
     soft_warning: str | None = None
     projected_ratio = 0.0
@@ -535,7 +580,7 @@ async def update_tenant_quota(
             raise AppError(ErrorCode.NOT_FOUND, "目标账号不存在", status_code=404)
 
     async with scoped_session(target_user_id) as scoped:
-        row = await ensure_metering_quota(scoped, user_id=target_user_id)
+        row = await ensure_metering_quota(scoped, user_id=target_user_id, for_update=True)
         overrides: dict[str, Any] = {
             "daily_token_limit": daily_token_limit,
             "monthly_token_limit": monthly_token_limit,

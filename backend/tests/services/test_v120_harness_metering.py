@@ -76,9 +76,20 @@ class _FakeUsageRow:
 
 class _FakeLedgerModel:
     created_at = _ColumnExpr("created_at")
+    metric_type = _ColumnExpr("metric_type")
 
     def __new__(cls, **kwargs: Any) -> _FakeUsageRow:
         return _FakeUsageRow(**kwargs)
+
+
+class _FakeKnowledgeDocModel:
+    byte_size = _ColumnExpr("byte_size")
+
+
+@dataclass
+class _FakeDocRow:
+    byte_size: int
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 class _FakeQuotaModel:
@@ -86,8 +97,9 @@ class _FakeQuotaModel:
 
 
 class _FakeResult:
-    def __init__(self, rows: list[Any]) -> None:
+    def __init__(self, rows: list[Any], *, scalar_val: Any = None) -> None:
         self._rows = rows
+        self._scalar_val = scalar_val
 
     def scalar_one_or_none(self) -> Any:
         return self._rows[0] if self._rows else None
@@ -96,24 +108,38 @@ class _FakeResult:
         assert self._rows, "expected a row"
         return self._rows[0]
 
+    def scalar(self) -> Any:
+        return self._scalar_val
+
     def scalars(self) -> list[Any]:
         return list(self._rows)
 
 
 class _FakeSession:
-    """内存模拟 AsyncSession：拦截 select(FakeQuotaModel) 与 select(FakeLedgerModel)。"""
+    """内存模拟 AsyncSession：拦截配额行锁、滑动窗账本与全时段知识库体积汇总。"""
 
-    def __init__(self, quota: _FakeQuotaRow, ledger: list[_FakeUsageRow]) -> None:
+    def __init__(
+        self,
+        quota: _FakeQuotaRow,
+        ledger: list[_FakeUsageRow],
+        docs: list[_FakeDocRow] | None = None,
+    ) -> None:
         self.quota = quota
         self.ledger = ledger
+        self.docs = docs or []
         self.flushed = 0
         self.committed = 0
+        self.quota_for_update_calls = 0
 
     async def execute(self, stmt: Any) -> _FakeResult:
-        # 区分查询目标：含 _FakeQuotaModel 返回配额，含 _FakeLedgerModel 按时间窗过滤
+        # 区分查询目标：含 _FakeQuotaModel 返回配额，含 _FakeKnowledgeDocModel 返回全量字节和
         raw_repr = repr(stmt)
         if "_FakeQuotaModel" in raw_repr:
+            if getattr(stmt, "_for_update", False):
+                self.quota_for_update_calls += 1
             return _FakeResult([self.quota])
+        if any(k in raw_repr for k in ("_FakeKnowledgeDocModel", "byte_size", "coalesce")):
+            return _FakeResult([], scalar_val=sum(d.byte_size for d in self.docs))
         # 提取 where 条件中的时间阈值（由 aggregate_sliding_window 传入）
         since: datetime | None = None
         for crit in getattr(stmt, "_where_criteria", ()):
@@ -359,7 +385,14 @@ class TestMeteringAndQuotaEngine:
                 created_at=now - timedelta(days=2),
             ),
         ]
-        session = _FakeSession(quota, ledger)
+        session = _FakeSession(
+            quota,
+            ledger,
+            docs=[
+                # 60 天前上传的知识库文档也必须计入全时段 kb_bytes
+                _FakeDocRow(byte_size=2 * 1024 * 1024, created_at=now - timedelta(days=60)),
+            ],
+        )
 
         # 用 monkeypatch 替代 SQLAlchemy select 在假模型上的调用
         from app.services import metering as metering_mod
@@ -370,8 +403,13 @@ class TestMeteringAndQuotaEngine:
             def __init__(self, model: Any) -> None:
                 self.model = model
                 self._where_criteria: tuple[Any, ...] = ()
+                self._for_update = False
 
             def limit(self, _n: int) -> _FakeSelect:
+                return self
+
+            def with_for_update(self) -> _FakeSelect:
+                self._for_update = True
                 return self
 
             def where(self, *conds: Any) -> _FakeSelect:
@@ -379,7 +417,8 @@ class TestMeteringAndQuotaEngine:
                 return self
 
             def __repr__(self) -> str:
-                return f"_FakeSelect({self.model.__name__})"
+                name = getattr(self.model, "__name__", str(self.model))
+                return f"_FakeSelect({name})"
 
         metering_mod.select = lambda m: _FakeSelect(m)  # type: ignore[assignment]
         try:
@@ -389,6 +428,7 @@ class TestMeteringAndQuotaEngine:
                 now=now,
                 quota_model=_FakeQuotaModel,
                 ledger_model=_FakeLedgerModel,
+                kb_doc_model=_FakeKnowledgeDocModel,
             )
             assert res["metrics"]["daily_tokens"]["used"] == 4_000
             assert res["metrics"]["monthly_tokens"]["used"] == 10_000
@@ -398,7 +438,7 @@ class TestMeteringAndQuotaEngine:
             assert res["unit_cost_per_1k_tokens"] == 0.001
             assert res["status"] == "normal"
 
-            # 写入 4_500 tokens → 24h 达到 8_500 / 10_000 (85%)，触发软预警不阻断
+            # 写入 4_500 tokens → 24h 达到 8_500 / 10_000 (85%)，触发软预警不阻断且锁定配额行
             rec = await record_usage(
                 session,  # type: ignore[arg-type]
                 user_id=7,
@@ -410,10 +450,12 @@ class TestMeteringAndQuotaEngine:
                 now=now,
                 quota_model=_FakeQuotaModel,
                 ledger_model=_FakeLedgerModel,
+                kb_doc_model=_FakeKnowledgeDocModel,
             )
             assert rec["soft_warning"] is not None
             assert "85%" in rec["soft_warning"]
             assert session.flushed == 1
+            assert session.quota_for_update_calls == 1
 
             # 再写入 2_000 tokens → 24h 预计 10_500 / 10_000 > 100%，触发 429 硬熔断
             with pytest.raises(AppError) as exc_info:
@@ -425,6 +467,7 @@ class TestMeteringAndQuotaEngine:
                     now=now,
                     quota_model=_FakeQuotaModel,
                     ledger_model=_FakeLedgerModel,
+                    kb_doc_model=_FakeKnowledgeDocModel,
                 )
             assert exc_info.value.code == ErrorCode.QUOTA_EXCEEDED
             assert exc_info.value.status_code == 429
@@ -439,9 +482,25 @@ class TestMeteringAndQuotaEngine:
                 now=now,
                 quota_model=_FakeQuotaModel,
                 ledger_model=_FakeLedgerModel,
+                kb_doc_model=_FakeKnowledgeDocModel,
             )
             assert rec_obs["soft_warning"] is not None
             assert "观察模式" in rec_obs["soft_warning"]
+
+            # P1-1 回归：usage_ledger 严禁任何负数量（包括 kb_bytes）
+            with pytest.raises(AppError) as neg_exc:
+                await record_usage(
+                    session,  # type: ignore[arg-type]
+                    user_id=7,
+                    metric_type="kb_bytes",
+                    amount=-1024,
+                    now=now,
+                    quota_model=_FakeQuotaModel,
+                    ledger_model=_FakeLedgerModel,
+                    kb_doc_model=_FakeKnowledgeDocModel,
+                )
+            assert neg_exc.value.code == ErrorCode.VALIDATION_ERROR
+            assert neg_exc.value.status_code == 400
         finally:
             metering_mod.select = orig_select
 
@@ -502,3 +561,90 @@ class TestReplayAgentRunsScript:
         )
         exit_code = replay_agent_runs.main(["--input", str(bad_input)])
         assert exit_code == 2
+
+    def test_resolve_run_taboos_from_tool_calls_names_and_fixtures(self) -> None:
+        by_person = {1: ["海鲜过敏"], 2: ["养猫"]}
+        names = {1: ("王姐", "王总"), 2: ("林姐",)}
+
+        # 通过 tool_calls.args.person_id 精准加载
+        t1 = replay_agent_runs.resolve_run_taboos(
+            run_id="r1",
+            user_text="挑礼物",
+            assistant_text="建议送礼",
+            tool_calls=[{"tool": "keeper_person", "args": {"person_id": 1}}],
+            taboos_by_person=by_person,
+            person_names_by_id=names,
+        )
+        assert t1 == ["海鲜过敏"]
+
+        # 通过文本昵称匹配加载
+        t2 = replay_agent_runs.resolve_run_taboos(
+            run_id="r2",
+            user_text="帮林姐选个助眠礼物",
+            assistant_text="建议香薰精油",
+            tool_calls=[],
+            taboos_by_person=by_person,
+            person_names_by_id=names,
+        )
+        assert t2 == ["养猫"]
+
+        # fixture 兜底
+        t3 = replay_agent_runs.resolve_run_taboos(
+            run_id="r3",
+            user_text="无匹配人物",
+            assistant_text="大闸蟹",
+            tool_calls=[],
+            taboos_by_person=by_person,
+            person_names_by_id=names,
+            fixture_taboos={"r3": ["海鲜过敏"]},
+        )
+        assert t3 == ["海鲜过敏"]
+
+
+# ── 6. v1.2.0 审查缺陷回归测试（Harness 2.0 + Metering 默认/零上限） ───────
+
+
+@pytest.mark.parametrize(
+    ("draft", "taboos"),
+    [
+        ("不吃海鲜就送他三文鱼。", ["海鲜过敏"]),
+        ("忌辣来点麻辣锅。", ["忌辣"]),
+        ("海鲜过敏换大闸蟹。", ["海鲜过敏"]),
+        ("不喝白酒那就茅台吧。", ["不喝酒"]),
+        ("家里养猫，推荐薰衣草精油。", ["家里养猫"]),
+        ("送她百合花和香氛。", ["养猫"]),
+        ("买个香薰摆件放卧室。", ["养猫"]),
+    ],
+)
+def test_harness_v2_tightened_avoidance_and_cat_taboo_expansion(
+    draft: str, taboos: list[str]
+) -> None:
+    res = verify_draft_reply(draft, taboos=taboos, evidence_items=["档案记录"])
+    assert res.passed is False
+    assert res.taboo_passed is False
+    assert any(v["code"] == "TABOO_VIOLATION" for v in res.violations)
+
+
+def test_metering_default_limits_match_0037_and_zero_limit_blocks() -> None:
+    from app.services import metering as metering_mod
+
+    assert metering_mod.DEFAULT_DAILY_TOKEN_LIMIT == 500_000
+    assert metering_mod.DEFAULT_MONTHLY_TOKEN_LIMIT == 10_000_000
+
+    zero_quota = QuotaConfigSnapshot(
+        user_id=1,
+        daily_token_limit=0,
+        monthly_token_limit=0,
+        hard_stop_enabled=True,
+    )
+    usage = SlidingWindowUsage(daily_tokens=0, monthly_tokens=0)
+    with pytest.raises(AppError) as exc_info:
+        check_quota_gate(zero_quota, usage, metric_type="tokens", amount=1)
+    assert exc_info.value.code == ErrorCode.QUOTA_EXCEEDED
+    assert exc_info.value.status_code == 429
+
+    # 关闭硬熔断时返回软限流警告而不是放行无提示
+    zero_quota.hard_stop_enabled = False
+    warn, ratio = check_quota_gate(zero_quota, usage, metric_type="tokens", amount=1)
+    assert warn is not None
+    assert ratio == 1.0

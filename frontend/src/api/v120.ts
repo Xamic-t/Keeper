@@ -12,17 +12,27 @@ import { api } from '@/api/client'
 
 export interface MemoryFactItem {
   id: number
-  category: string
   content: string
-  evidence?: string | null
+  category: string
+  weight?: number
   confidence?: number | null
+  layer?: string | null
+  scene_role?: string | null
   superseded_by?: number | null
+  conflicts_with_fact_id?: number | null
   created_at?: string | null
+}
+
+export interface SemanticMemoryLayer {
+  active_count: number
+  superseded_count: number
+  facts: MemoryFactItem[]
+  superseded_facts?: MemoryFactItem[]
 }
 
 export interface EpisodicMemoryItem {
   id: number
-  person_id: number
+  person_id?: number
   period_start: string
   period_end: string
   summary: string
@@ -35,20 +45,25 @@ export interface EpisodicMemoryItem {
 export interface PersonMemoryLayers {
   person_id: number
   core: Record<string, unknown>
-  semantic: MemoryFactItem[]
+  semantic: SemanticMemoryLayer
   episodic: EpisodicMemoryItem[]
-  superseded_count?: number
+  relations: PersonRelationItem[]
 }
 
 export interface PersonRelationItem {
   id: number
   source_person_id: number
   target_person_id: number
+  direction?: 'outgoing' | 'incoming'
   relation_type: string
+  relation_label?: string
   note: string
   confidence: number
-  target_nickname?: string | null
-  source_nickname?: string | null
+  peer_person_id?: number
+  peer_nickname?: string
+  peer_subject_type?: string
+  peer_persona_tags?: string[]
+  peer_summary?: string
   created_at?: string | null
 }
 
@@ -61,23 +76,23 @@ export interface PersonRelationCreateIn {
 
 export interface MemoryConsolidateIn {
   person_id?: number
-  days?: number
+  window_days?: number
+  as_of?: string
 }
 
 export interface MemoryConsolidateOut {
-  persons_processed: number
-  episodes_created: number
-  episodes_updated?: number
+  consolidated_count: number
+  episodes: EpisodicMemoryItem[]
 }
 
 // ── Knowledge Base 2.0 ─────────────────────────────────────
 
-export type KnowledgeDocType = 'playbook' | 'product' | 'etiquette' | 'general'
+export type KnowledgeDocType = 'markdown' | 'txt' | 'csv' | 'pdf'
 
 export interface KnowledgeDocItem {
   id: number
   title: string
-  doc_type: string
+  doc_type: KnowledgeDocType | string
   source_filename: string | null
   chunk_count: number
   byte_size: number
@@ -88,36 +103,48 @@ export interface KnowledgeDocItem {
 
 export interface KnowledgeDocCreateIn {
   title: string
-  doc_type?: KnowledgeDocType | string
+  doc_type?: KnowledgeDocType
   content: string
   source_filename?: string
 }
 
 export interface KnowledgeSearchIn {
   query: string
-  top_k?: number
-  doc_type?: string
+  limit?: number
+  doc_ids?: number[]
+  doc_type?: KnowledgeDocType
   person_id?: number
+  max_snippet_chars?: number
 }
 
 export interface KnowledgeSearchHit {
-  chunk_id: number
+  id: number
   doc_id: number
   doc_title: string
-  doc_type?: string
+  chunk_index: number
   heading_path: string
   content: string
+  compressed_context: string
   score: number
-  bm25_score?: number | null
-  vector_score?: number | null
+  bm25_score: number
+  vector_score: number
+}
+
+export interface KnowledgeGateStats {
+  total_candidates: number
+  blocked_status: number
+  blocked_taboo: number
+  blocked_budget: number
+  blocked_feedback: number
 }
 
 export interface KnowledgeSearchOut {
   query: string
-  hits: KnowledgeSearchHit[]
-  total_candidates?: number
-  filtered_by_taboo?: number
-  context_summary?: string | null
+  mode: string
+  reranked: boolean
+  items: KnowledgeSearchHit[]
+  gate_stats: KnowledgeGateStats
+  searched_at?: string
 }
 
 // ── Real-Time Metering & Quotas ────────────────────────────

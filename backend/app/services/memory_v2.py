@@ -285,8 +285,8 @@ def detect_fact_conflict(
     if not old_norm or not new_norm or old_norm == new_norm:
         return ConflictDecision(is_conflict=False)
 
-    # 红线 1：硬禁忌不可被非禁忌事实自动覆盖
-    if old_category == "taboo" and new_category != "taboo":
+    # 红线 1：硬禁忌（taboo）绝不允许被任何新事实（含其他 taboo）自动覆盖
+    if old_category == "taboo":
         return ConflictDecision(is_conflict=False)
     # 永久属性不可被临时近况/情绪/一般偏好覆盖
     if old_category == "permanent" and new_category not in ("permanent", "structure"):
@@ -357,9 +357,13 @@ def resolve_fact_conflicts_offline(
             "superseded_by": raw.get("superseded_by"),
             "conflicts_with_fact_id": raw.get("conflicts_with_fact_id"),
         }
-        if item["status"] == "confirmed":
+        if item["status"] == "confirmed" and item["superseded_by"] is None:
             for prev in state:
-                if prev["status"] != "confirmed" or prev["superseded_by"] is not None:
+                if (
+                    prev["id"] == item["id"]
+                    or prev["status"] != "confirmed"
+                    or prev["superseded_by"] is not None
+                ):
                     continue
                 decision = detect_fact_conflict(
                     prev["content"],
@@ -405,6 +409,10 @@ async def resolve_fact_conflict(
     if new_fact.id is None:
         await session.flush()
     assert new_fact.id is not None
+
+    # 已被更晚事实替代的旧记录不得再反向替代其他记录（防止乱序调用形成 A↔B 环）
+    if new_fact.superseded_by is not None or new_fact.status != "confirmed":
+        return ConflictResolutionResult(new_fact_id=new_fact.id)
 
     if candidate_facts is None:
         stmt = (
@@ -699,7 +707,8 @@ async def consolidate_person_memories(
     period_end = today
     period_start = today - timedelta(days=span - 1)
     start_dt = datetime(period_start.year, period_start.month, period_start.day, tzinfo=UTC)
-    end_dt = datetime(period_end.year, period_end.month, period_end.day, 23, 59, 59, tzinfo=UTC)
+    next_day = period_end + timedelta(days=1)
+    end_dt = datetime(next_day.year, next_day.month, next_day.day, tzinfo=UTC)
 
     if person_id is not None:
         person = await session.get(Person, person_id)
@@ -722,7 +731,7 @@ async def consolidate_person_memories(
                         Fact.person_id == pid,
                         Fact.status == "confirmed",
                         Fact.created_at >= start_dt,
-                        Fact.created_at <= end_dt,
+                        Fact.created_at < end_dt,
                     )
                     .order_by(Fact.created_at.asc())
                 )

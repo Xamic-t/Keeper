@@ -30,17 +30,17 @@ const props = withDefaults(
 const toast = useToast()
 
 const DOC_TYPE_OPTIONS: Array<{ value: KnowledgeDocType; label: string }> = [
-  { value: 'playbook', label: '话术手册' },
-  { value: 'product', label: '产品目录' },
-  { value: 'etiquette', label: '礼仪备忘' },
-  { value: 'general', label: '自定义资料' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'txt', label: '纯文本 TXT' },
+  { value: 'csv', label: '表格 CSV' },
+  { value: 'pdf', label: 'PDF 文档' },
 ]
 
 const DOC_TYPE_LABELS: Record<string, string> = {
-  playbook: '话术手册',
-  product: '产品目录',
-  etiquette: '礼仪备忘',
-  general: '自定义资料',
+  markdown: 'Markdown',
+  txt: '纯文本 TXT',
+  csv: '表格 CSV',
+  pdf: 'PDF 文档',
 }
 
 // 文档清单状态
@@ -53,14 +53,14 @@ const pendingDeleteId = ref<number | null>(null)
 // 上传表单状态
 const showUpload = ref(false)
 const uploadTitle = ref('')
-const uploadType = ref<KnowledgeDocType>('playbook')
+const uploadType = ref<KnowledgeDocType>('markdown')
 const uploadContent = ref('')
 const selectedFile = ref<File | null>(null)
 const uploading = ref(false)
 
 // 语义检索状态
 const searchQuery = ref('')
-const searchType = ref<string>('')
+const searchType = ref<KnowledgeDocType | ''>('')
 const searching = ref(false)
 const searchResult = ref<KnowledgeSearchOut | null>(null)
 const searchError = ref('')
@@ -90,12 +90,25 @@ async function loadDocs() {
   }
 }
 
+function inferDocType(filename: string): KnowledgeDocType | null {
+  const lower = filename.toLowerCase()
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown'
+  if (lower.endsWith('.csv')) return 'csv'
+  if (lower.endsWith('.pdf')) return 'pdf'
+  if (lower.endsWith('.txt')) return 'txt'
+  return null
+}
+
 function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0] ?? null
   selectedFile.value = file
-  if (file && !uploadTitle.value.trim()) {
-    uploadTitle.value = file.name.replace(/\.[^.]+$/, '')
+  if (file) {
+    if (!uploadTitle.value.trim()) {
+      uploadTitle.value = file.name.replace(/\.[^.]+$/, '')
+    }
+    const inferred = inferDocType(file.name)
+    if (inferred) uploadType.value = inferred
   }
 }
 
@@ -156,7 +169,7 @@ async function runSearch() {
   try {
     searchResult.value = await v120Api.searchKnowledgeBase({
       query: q,
-      top_k: 5,
+      limit: 5,
       doc_type: searchType.value || undefined,
       person_id: props.personId,
     })
@@ -290,18 +303,18 @@ onMounted(() => {
     <div v-if="searchResult" class="kb-results" data-testid="kb-search-results">
       <div class="results-head">
         <span class="results-count num">
-          命中 {{ searchResult.hits.length }} 条相关片段
+          命中 {{ searchResult.items.length }} 条相关片段
         </span>
-        <KBadge v-if="(searchResult.filtered_by_taboo ?? 0) > 0" tone="seal">
-          禁忌门禁已过滤 {{ searchResult.filtered_by_taboo }} 条
+        <KBadge v-if="searchResult.gate_stats.blocked_taboo > 0" tone="seal">
+          禁忌门禁已过滤 {{ searchResult.gate_stats.blocked_taboo }} 条
         </KBadge>
       </div>
 
-      <div v-if="searchResult.hits.length === 0" class="kb-empty">
+      <div v-if="searchResult.items.length === 0" class="kb-empty">
         未找到高相关片段，请换个关键词或补充对应文档。
       </div>
       <ul v-else class="hit-list">
-        <li v-for="hit in searchResult.hits" :key="hit.chunk_id" class="hit-item">
+        <li v-for="hit in searchResult.items" :key="hit.id" class="hit-item">
           <div class="hit-top">
             <span class="hit-path">
               {{ hit.doc_title }}

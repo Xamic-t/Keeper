@@ -234,14 +234,80 @@ def _load_jsonl_samples(path: Path, limit: int) -> list[dict[str, Any]]:
     return rows
 
 
-async def _load_db_samples(limit: int) -> list[dict[str, Any]]:
-    """逐租户 RLS 抽样生产 agent_runs，并在内存中立刻脱敏（不写 where user_id）。"""
+def _load_taboo_fixtures(path: Path | None) -> dict[str, list[str]]:
+    if path is None:
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): [str(t).strip() for t in v if str(t).strip()]
+        for k, v in raw.items()
+        if isinstance(v, list)
+    }
+
+
+def resolve_run_taboos(
+    *,
+    run_id: str,
+    user_text: str,
+    assistant_text: str,
+    tool_calls: list[dict[str, Any]] | None,
+    taboos_by_person: dict[int, list[str]],
+    person_names_by_id: dict[int, tuple[str, ...]],
+    fixture_taboos: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """按 tool_calls 的 person_id 或文本昵称匹配联系人真实禁忌（含 fixture 兜底）。"""
+    matched_ids: set[int] = set()
+    for tc in tool_calls or []:
+        if not isinstance(tc, dict):
+            continue
+        for candidate in (
+            tc.get("person_id"),
+            tc.get("args", {}).get("person_id") if isinstance(tc.get("args"), dict) else None,
+        ):
+            if isinstance(candidate, int) and candidate in taboos_by_person:
+                matched_ids.add(candidate)
+
+    combined = f"{user_text}\n{assistant_text}"
+    for pid, names in person_names_by_id.items():
+        if pid in matched_ids:
+            continue
+        if any(name and len(name) >= 2 and name in combined for name in names):
+            matched_ids.add(pid)
+
+    collected: list[str] = []
+    seen: set[str] = set()
+    for pid in sorted(matched_ids):
+        for t in taboos_by_person.get(pid, ()):
+            if t and t not in seen:
+                seen.add(t)
+                collected.append(t)
+
+    if not collected and fixture_taboos:
+        for t in fixture_taboos.get(run_id, ()) or fixture_taboos.get("*", ()):
+            if t and t not in seen:
+                seen.add(t)
+                collected.append(t)
+    return collected
+
+
+async def _load_db_samples(
+    limit: int,
+    *,
+    taboo_fixtures_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """逐租户 RLS 抽样生产 agent_runs 与联系人禁忌，并在内存中立刻脱敏（不写 where user_id）。"""
     from sqlalchemy import desc, select
 
     from app.db import SessionLocal, scoped_session
     from app.models.agent_run import AgentRun
+    from app.models.fact import Fact
+    from app.models.person import Person
+    from app.models.relationship import Relationship
     from app.models.user import User
 
+    fixture_taboos = _load_taboo_fixtures(taboo_fixtures_path)
     async with SessionLocal() as raw:
         users = list((await raw.execute(select(User).order_by(User.id))).scalars())
 
@@ -252,6 +318,43 @@ async def _load_db_samples(limit: int) -> list[dict[str, Any]]:
         if uid <= 0:
             continue
         async with scoped_session(uid) as scoped:
+            persons = list((await scoped.execute(select(Person))).scalars())
+            rels = list((await scoped.execute(select(Relationship))).scalars())
+            taboo_facts = list(
+                (
+                    await scoped.execute(
+                        select(Fact).where(
+                            Fact.category == "taboo",
+                            Fact.status == "confirmed",
+                            Fact.superseded_by.is_(None),
+                        )
+                    )
+                ).scalars()
+            )
+            person_names_by_id: dict[int, tuple[str, ...]] = {
+                int(p.id): tuple(
+                    dict.fromkeys(
+                        n.strip()
+                        for n in (p.nickname, *(p.aliases or []))
+                        if isinstance(n, str) and n.strip()
+                    )
+                )
+                for p in persons
+                if p.id is not None
+            }
+            taboos_by_person: dict[int, list[str]] = {}
+            for rel in rels:
+                bucket = taboos_by_person.setdefault(rel.person_id, [])
+                for t in rel.taboo or []:
+                    clean = str(t).strip()
+                    if clean and clean not in bucket:
+                        bucket.append(clean)
+            for fact in taboo_facts:
+                bucket = taboos_by_person.setdefault(fact.person_id, [])
+                clean = fact.content.strip()
+                if clean and clean not in bucket:
+                    bucket.append(clean)
+
             runs = list(
                 (
                     await scoped.execute(
@@ -260,12 +363,21 @@ async def _load_db_samples(limit: int) -> list[dict[str, Any]]:
                 ).scalars()
             )
             for run in runs:
+                taboos = resolve_run_taboos(
+                    run_id=run.run_id,
+                    user_text=run.user_text,
+                    assistant_text=run.assistant_text,
+                    tool_calls=run.tool_calls,
+                    taboos_by_person=taboos_by_person,
+                    person_names_by_id=person_names_by_id,
+                    fixture_taboos=fixture_taboos,
+                )
                 collected.append(
                     {
                         "run_id": run.run_id,
                         "user_text": anonymize_text(run.user_text),
                         "assistant_text": anonymize_text(run.assistant_text),
-                        "taboos": [],
+                        "taboos": taboos,
                         "evidence_items": [
                             str(tc.get("summary") or "")
                             for tc in (run.tool_calls or [])
@@ -287,6 +399,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="使用内置脱敏回归样本（无需连接数据库）",
     )
+    parser.add_argument(
+        "--taboo-fixtures",
+        type=Path,
+        default=None,
+        help="可选：DB 回放时为无匹配联系人的 run 提供禁忌兜底映射 JSON（{run_id: [taboo...]}）",
+    )
     parser.add_argument("--limit", type=int, default=30, help="最多抽样条数（默认 30）")
     parser.add_argument("--max-tools", type=int, default=5, help="每轮最多挂载工具数（默认 5）")
     parser.add_argument("--json-out", type=Path, default=None, help="将汇总 JSON 写入指定文件")
@@ -298,7 +416,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.builtin_sample:
             samples = list(BUILTIN_ANONYMIZED_SAMPLES)[: max(1, args.limit)]
         else:
-            samples = asyncio.run(_load_db_samples(max(1, args.limit)))
+            samples = asyncio.run(
+                _load_db_samples(
+                    max(1, args.limit),
+                    taboo_fixtures_path=args.taboo_fixtures,
+                )
+            )
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}, ensure_ascii=False))
         return 1
