@@ -17,13 +17,14 @@ import zhCn from '@fullcalendar/core/locales/zh-cn'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { type DateClickArg } from '@fullcalendar/interaction'
 import FullCalendar from '@fullcalendar/vue3'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import type { PersonListItem, TodoOut, TodoPatchScope } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import ScheduleEditSheet, { type EditingEventTarget } from '@/components/ScheduleEditSheet.vue'
+import { useSafeTriangle, type PopoverSide } from '@/composables/useSafeTriangle'
 import { formatRruleZh } from '@/lib/recurrence'
 import { useCalendarStore, type CalendarEvent, type Tone } from '@/stores/calendar'
 import { useScheduleStore } from '@/stores/schedule'
@@ -223,6 +224,7 @@ function handleDateClick(arg: DateClickArg) {
 }
 
 watch(viewMode, (mode) => {
+  closePreview()
   if (mode === 'week') {
     weekStartIso.value = startOfWeekMonday(selectedDate.value)
     ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
@@ -230,6 +232,171 @@ watch(viewMode, (mode) => {
     ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
   }
 })
+
+// ── Safe Triangle 桌面日历悬停预览 Popover ─────────────────
+const previewEvent = ref<CalendarEvent | null>(null)
+const previewPopoverRef = ref<HTMLElement | null>(null)
+const previewTriggerRef = ref<HTMLElement | null>(null)
+const previewPos = ref({ left: 0, top: 0 })
+const previewSide = ref<PopoverSide>('right')
+let previewOpenTimer: ReturnType<typeof setTimeout> | null = null
+let pendingPreview: { ev: CalendarEvent; triggerEl: HTMLElement } | null = null
+
+function clearPreviewTimer() {
+  if (previewOpenTimer !== null) {
+    clearTimeout(previewOpenTimer)
+    previewOpenTimer = null
+  }
+}
+
+function showPreviewNow(ev: CalendarEvent, triggerEl: HTMLElement) {
+  if (!triggerEl.isConnected) return
+  previewTriggerRef.value = triggerEl
+  positionPreviewForElement(triggerEl)
+  previewEvent.value = ev
+}
+
+function closePreview() {
+  pendingPreview = null
+  clearPreviewTimer()
+  safeTriangle.stopTracking()
+  previewEvent.value = null
+  previewTriggerRef.value = null
+}
+
+function handleSafeTriangleClose() {
+  const next = pendingPreview
+  pendingPreview = null
+  if (next && next.triggerEl.isConnected) {
+    clearPreviewTimer()
+    safeTriangle.stopTracking()
+    showPreviewNow(next.ev, next.triggerEl)
+    return
+  }
+  closePreview()
+}
+
+const safeTriangle = useSafeTriangle({
+  targetRef: previewPopoverRef,
+  triggerRef: previewTriggerRef,
+  side: previewSide,
+  padding: 10,
+  graceMs: 320,
+  onClose: handleSafeTriangleClose,
+})
+
+function positionPreviewForElement(el: HTMLElement) {
+  const rect = el.getBoundingClientRect()
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const popW = 264
+  const popH = 148
+  const gap = 10
+
+  let left = rect.right + gap
+  let side: PopoverSide = 'right'
+  if (left + popW > vw - 12) {
+    left = rect.left - popW - gap
+    side = 'left'
+  }
+  if (left < 12) {
+    left = Math.max(12, Math.min(rect.left, vw - popW - 12))
+    side = rect.bottom + gap + popH <= vh - 12 ? 'bottom' : 'top'
+  }
+
+  let top = side === 'bottom' ? rect.bottom + gap : side === 'top' ? rect.top - popH - gap : rect.top - 6
+  top = Math.max(12, Math.min(top, vh - popH - 12))
+
+  previewPos.value = { left, top }
+  previewSide.value = side
+}
+
+function openPreview(ev: CalendarEvent, triggerEl: HTMLElement) {
+  if (coarsePointer) return
+  if (!triggerEl.isConnected) return
+
+  if (previewEvent.value && previewEvent.value.id === ev.id) {
+    pendingPreview = null
+    clearPreviewTimer()
+    safeTriangle.stopTracking()
+    previewTriggerRef.value = triggerEl
+    return
+  }
+
+  // 鼠标正沿 Safe Triangle 斜向移动至当前预览浮层时，暂缓路过的相邻事件切换
+  if (previewEvent.value && safeTriangle.isInSafeZone.value) {
+    pendingPreview = { ev, triggerEl }
+    return
+  }
+
+  pendingPreview = null
+  clearPreviewTimer()
+  safeTriangle.stopTracking()
+  if (previewEvent.value) {
+    showPreviewNow(ev, triggerEl)
+  } else {
+    previewOpenTimer = setTimeout(() => {
+      previewOpenTimer = null
+      showPreviewNow(ev, triggerEl)
+    }, 110)
+  }
+}
+
+function handleFullCalendarPillEnter(
+  eventArg: {
+    id: string
+    title: string
+    startStr: string
+    startEditable: boolean
+    extendedProps: Record<string, unknown>
+  },
+  mouseEvent: MouseEvent,
+) {
+  if (coarsePointer) return
+  const triggerEl = mouseEvent.currentTarget as HTMLElement | null
+  if (!triggerEl) return
+  const props = eventArg.extendedProps as CalendarEvent['extendedProps']
+  openPreview(
+    {
+      id: eventArg.id,
+      title: eventArg.title,
+      start: eventArg.startStr,
+      allDay: true,
+      backgroundColor: 'transparent',
+      borderColor: 'transparent',
+      editable: eventArg.startEditable,
+      extendedProps: props,
+    },
+    triggerEl,
+  )
+}
+
+function handlePreviewTriggerLeave(mouseEvent: MouseEvent) {
+  const leavingEl = mouseEvent.currentTarget as HTMLElement | null
+  if (pendingPreview && leavingEl && pendingPreview.triggerEl === leavingEl) {
+    pendingPreview = null
+  }
+  if (!previewEvent.value) {
+    clearPreviewTimer()
+    return
+  }
+  if (leavingEl && previewTriggerRef.value && leavingEl !== previewTriggerRef.value) {
+    return
+  }
+  clearPreviewTimer()
+  safeTriangle.handleTriggerLeave(mouseEvent)
+}
+
+function handlePreviewPopoverEnter() {
+  pendingPreview = null
+  safeTriangle.handleTargetEnter()
+}
+
+function onPreviewKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && previewEvent.value) {
+    closePreview()
+  }
+}
 
 // ── 周视图导航与计算 ─────────────────────────────────────
 const weekDays = computed(() =>
@@ -394,6 +561,7 @@ function openEditCalendarEvent(ev: CalendarEvent) {
 }
 
 function handleEventClick(arg: EventClickArg) {
+  closePreview()
   const props = arg.event.extendedProps as CalendarEvent['extendedProps']
   const startDay = arg.event.start ? dayOf(arg.event.start) : selectedDate.value
   selectedDate.value = startDay
@@ -567,6 +735,7 @@ const calendarOptions = reactive<CalendarOptions>({
   events: [],
   datesSet: handleDatesSet,
   dateClick: handleDateClick,
+  eventDragStart: closePreview,
   eventDrop: handleEventDrop,
   eventClick: handleEventClick,
 })
@@ -604,6 +773,14 @@ watch(
 
 onMounted(() => {
   void loadPersons()
+  window.addEventListener('keydown', onPreviewKeydown)
+  window.addEventListener('scroll', closePreview, true)
+})
+
+onUnmounted(() => {
+  clearPreviewTimer()
+  window.removeEventListener('keydown', onPreviewKeydown)
+  window.removeEventListener('scroll', closePreview, true)
 })
 </script>
 
@@ -655,7 +832,7 @@ onMounted(() => {
             <div class="group flex w-full items-start justify-between gap-1 leading-tight">
               <button
                 type="button"
-                class="hidden h-5 w-5 items-center justify-center rounded-[5px] text-ink-3 transition-opacity hover:bg-bg-2 hover:text-ink focus:opacity-100 group-hover:opacity-100 sm:inline-flex sm:opacity-35"
+                class="k-tactile hidden h-5 w-5 items-center justify-center rounded-[5px] text-ink-3 transition-opacity hover:bg-bg-2 hover:text-ink focus:opacity-100 group-hover:opacity-100 sm:inline-flex sm:opacity-35"
                 :aria-label="`在 ${dayOf(arg.date)} 新建`"
                 data-testid="calendar-cell-add"
                 @click.stop="openCreateForDate(dayOf(arg.date))"
@@ -690,14 +867,17 @@ onMounted(() => {
             />
             <div
               v-else
-              :class="
+              :class="[
+                'k-tactile',
                 pillClass(
                   arg.event.extendedProps.kind,
                   arg.event.extendedProps.tone as Tone,
                   arg.event.startStr,
-                )
-              "
+                ),
+              ]"
               :title="`${arg.event.title} · ${arg.event.extendedProps.hint}`"
+              @mouseenter="handleFullCalendarPillEnter(arg.event, $event)"
+              @mouseleave="handlePreviewTriggerLeave($event)"
             >
               <span
                 v-if="arg.event.extendedProps.dueTime"
@@ -862,8 +1042,10 @@ onMounted(() => {
               />
               <button
                 type="button"
-                class="min-w-0 flex-1 text-left"
-                @click="openEditCalendarEvent(ev)"
+                class="k-tactile min-w-0 flex-1 text-left"
+                @mouseenter="openPreview(ev, $event.currentTarget as HTMLElement)"
+                @mouseleave="handlePreviewTriggerLeave($event)"
+                @click="closePreview(); openEditCalendarEvent(ev)"
               >
                 <div class="truncate text-[13px] font-medium text-ink">{{ ev.title }}</div>
                 <div class="num truncate text-[11px] text-ink-3">
@@ -954,7 +1136,7 @@ onMounted(() => {
               </span>
               <button
                 type="button"
-                class="min-w-0 flex-1 text-left"
+                class="k-tactile min-w-0 flex-1 text-left"
                 @click="openEditCalendarEvent(ev)"
               >
                 <div class="truncate text-[14.5px] font-medium text-ink">{{ ev.title }}</div>
@@ -1040,5 +1222,82 @@ onMounted(() => {
         </KButton>
       </template>
     </KSheet>
+
+    <!-- 桌面悬停事件预览浮层（Safe Triangle 斜向防误关保护） -->
+    <Teleport to="body">
+      <div
+        v-if="previewEvent && !coarsePointer"
+        ref="previewPopoverRef"
+        role="tooltip"
+        data-testid="calendar-preview-popover"
+        :style="{ left: `${previewPos.left}px`, top: `${previewPos.top}px` }"
+        class="k-popover-spring fixed z-[55] w-[264px] rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+        @mouseenter="handlePreviewPopoverEnter"
+        @mouseleave="safeTriangle.handleTargetLeave"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[14px] font-semibold leading-snug text-[var(--text-primary)]">
+              {{ previewEvent.title }}
+            </div>
+            <div class="num mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
+              <span>{{ previewEvent.start }}</span>
+              <span v-if="previewEvent.extendedProps.dueTime">{{ previewEvent.extendedProps.dueTime }}</span>
+              <KBadge v-if="previewEvent.start === todayIso" tone="seal">今天</KBadge>
+            </div>
+          </div>
+        </div>
+
+        <p
+          v-if="previewEvent.extendedProps.hint"
+          class="mt-2 line-clamp-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+        >
+          {{ previewEvent.extendedProps.hint }}
+        </p>
+
+        <div
+          v-if="previewEvent.extendedProps.rrule"
+          class="mt-1.5 text-[11.5px] text-[var(--text-tertiary)]"
+        >
+          重复：{{
+            formatRruleZh(previewEvent.extendedProps.rrule, {
+              lunar: previewEvent.extendedProps.lunar,
+              recur_end_on: previewEvent.extendedProps.recurEndOn,
+            })
+          }}
+        </div>
+
+        <div class="mt-3 flex items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+          <KButton
+            v-if="previewEvent.extendedProps.kind === 'todo'"
+            variant="text"
+            size="sm"
+            :disabled="busyKeys.has(previewEvent.id)"
+            @click="
+              () => {
+                const rawId = previewEvent?.extendedProps.rawId
+                closePreview()
+                if (rawId) void completeTodoDirect(rawId)
+              }
+            "
+          >
+            完成
+          </KButton>
+          <KButton
+            variant="line"
+            size="sm"
+            @click="
+              () => {
+                const target = previewEvent
+                closePreview()
+                if (target) openEditCalendarEvent(target)
+              }
+            "
+          >
+            {{ previewEvent.extendedProps.canDelete || previewEvent.extendedProps.kind === 'todo' ? '编辑' : '查看' }}
+          </KButton>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

@@ -12,13 +12,14 @@ withDefaults(
 </script>
 
 <template>
-  <!-- 纸/夜档案美学骨架屏：细分隔线 + 凹面暖灰占位条，零卡片堆砌，全量尊重 prefers-reduced-motion -->
+  <!-- 纸/夜档案美学骨架屏：细分隔线 + 凹面微光扫掠占位条，零卡片堆砌，全量尊重 prefers-reduced-motion -->
   <div
     role="status"
     aria-busy="true"
     aria-label="正在加载"
     data-testid="k-skeleton"
     :data-variant="variant"
+    class="k-skeleton-shimmer"
   >
     <!-- 今日页 2 列骨架 -->
     <div
@@ -29,7 +30,12 @@ withDefaults(
         <div>
           <div class="k-skeleton-bar mb-3 h-3 w-20" />
           <div class="divide-y divide-line border-t border-line">
-            <div v-for="i in 3" :key="`t-${i}`" class="flex items-start gap-3 py-3.5">
+            <div
+              v-for="i in 3"
+              :key="`t-${i}`"
+              class="flex items-start gap-3 py-3.5"
+              :style="{ '--shimmer-delay': `${(i - 1) * 90}ms` }"
+            >
               <div class="k-skeleton-bar mt-0.5 h-5 w-5 shrink-0 rounded-[4px]" />
               <div class="min-w-0 flex-1 space-y-2">
                 <div class="k-skeleton-bar h-4" :class="i === 2 ? 'w-3/5' : 'w-4/5'" />
@@ -61,7 +67,12 @@ withDefaults(
 
     <!-- 人列表骨架 -->
     <div v-else-if="variant === 'list'" class="mt-1 divide-y divide-line">
-      <div v-for="i in 5" :key="`l-${i}`" class="py-3.5">
+      <div
+        v-for="i in 5"
+        :key="`l-${i}`"
+        class="py-3.5"
+        :style="{ '--shimmer-delay': `${(i - 1) * 75}ms` }"
+      >
         <div class="flex items-baseline justify-between gap-2">
           <div class="k-skeleton-bar h-4 w-24" />
           <div class="k-skeleton-bar h-3 w-12" />
@@ -149,6 +160,7 @@ withDefaults(
         :key="i"
         class="k-skeleton-bar h-4"
         :class="i === lines ? 'w-2/3' : 'w-full'"
+        :style="{ '--shimmer-delay': `${(i - 1) * 80}ms` }"
       />
     </div>
   </div>

@@ -358,6 +358,25 @@ function openEdit(task: TaskItem) {
   drawerOpen.value = true
 }
 
+/**
+ * FLIP 离场前锁定元素当前几何位置与宽度，
+ * 避免 position: absolute 造成行宽塌陷或页面滚动跳动。
+ */
+function onBeforeListLeave(el: Element) {
+  const htmlEl = el as HTMLElement
+  const { width } = htmlEl.getBoundingClientRect()
+  htmlEl.style.top = `${htmlEl.offsetTop}px`
+  htmlEl.style.left = `${htmlEl.offsetLeft}px`
+  htmlEl.style.width = `${width}px`
+}
+
+function onCleanListLeave(el: Element) {
+  const htmlEl = el as HTMLElement
+  htmlEl.style.top = ''
+  htmlEl.style.left = ''
+  htmlEl.style.width = ''
+}
+
 onMounted(() => {
   void loadToday()
   void schedule.loadTodos().catch(() => undefined)
@@ -373,7 +392,7 @@ onMounted(() => {
         <div class="flex items-center gap-1.5">
           <button
             type="button"
-            class="inline-flex h-[44px] items-center rounded-[var(--radius-sm)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+            class="k-tactile inline-flex h-[44px] items-center rounded-[var(--radius-sm)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
             data-testid="today-manage-templates"
             @click="openTemplates"
           >
@@ -381,7 +400,7 @@ onMounted(() => {
           </button>
           <button
             type="button"
-            class="inline-flex h-[40px] items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3.5 text-[13.5px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-85"
+            class="k-tactile inline-flex h-[40px] items-center gap-1 rounded-full bg-[var(--accent-soft)] px-3.5 text-[13.5px] font-semibold text-[var(--accent)] hover:opacity-85"
             data-testid="today-new-todo"
             @click="openCreate"
           >
@@ -506,7 +525,14 @@ onMounted(() => {
           </RouterLink>
         </div>
 
-        <div class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]">
+        <TransitionGroup
+          name="k-flip-list"
+          tag="div"
+          class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
+          @before-leave="onBeforeListLeave"
+          @after-leave="onCleanListLeave"
+          @leave-cancelled="onCleanListLeave"
+        >
           <div
             v-for="task in openReminders"
             :key="keyOf(task)"
@@ -541,7 +567,7 @@ onMounted(() => {
               已处理
             </KButton>
           </div>
-        </div>
+        </TransitionGroup>
       </section>
 
       <!-- 3. 今日待办 -->
@@ -569,9 +595,15 @@ onMounted(() => {
           </div>
         </div>
 
-        <div
+        <TransitionGroup
           v-if="openTodos.length"
-          class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
+          name="k-flip-list"
+          tag="div"
+          data-testid="today-open-todos-list"
+          class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]"
+          @before-leave="onBeforeListLeave"
+          @after-leave="onCleanListLeave"
+          @leave-cancelled="onCleanListLeave"
         >
           <div
             v-for="task in openTodos"
@@ -610,7 +642,7 @@ onMounted(() => {
               </div>
             </div>
           </div>
-        </div>
+        </TransitionGroup>
 
         <div
           v-else-if="perceptionItems.length === 0 && openReminders.length === 0"
@@ -625,32 +657,41 @@ onMounted(() => {
         <div v-if="doneTodos.length" class="pt-1">
           <button
             type="button"
-            class="flex items-center gap-1 px-1 py-1.5 text-[12.5px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+            class="k-tactile flex items-center gap-1 px-1 py-1.5 text-[12.5px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
             @click="showDone = !showDone"
           >
             <KIcon :name="showDone ? 'down' : 'chev'" :size="13" />
             <span class="num">已完成 {{ doneTodos.length }}</span>
           </button>
-          <div
-            v-if="showDone"
-            class="mt-1 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] opacity-70 shadow-[var(--shadow-card)]"
-          >
-            <div
-              v-for="task in doneTodos"
-              :key="keyOf(task)"
-              class="flex items-center gap-3 px-4 py-3"
-            >
-              <KCheck
-                :model-value="true"
-                :disabled="inFlightKeys.has(keyOf(task))"
-                :aria-label="`取消完成：${task.title}`"
-                @update:model-value="toggleDone(task)"
-              />
-              <span class="text-[14.5px] text-[var(--text-tertiary)] line-through">
-                {{ task.title }}
-              </span>
+          <Transition name="k-collapse">
+            <div v-if="showDone" class="mt-1">
+              <TransitionGroup
+                name="k-flip-list"
+                tag="div"
+                data-testid="today-done-todos-list"
+                class="k-flip-list-container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] opacity-70 shadow-[var(--shadow-card)]"
+                @before-leave="onBeforeListLeave"
+                @after-leave="onCleanListLeave"
+                @leave-cancelled="onCleanListLeave"
+              >
+                <div
+                  v-for="task in doneTodos"
+                  :key="keyOf(task)"
+                  class="flex items-center gap-3 px-4 py-3"
+                >
+                  <KCheck
+                    :model-value="true"
+                    :disabled="inFlightKeys.has(keyOf(task))"
+                    :aria-label="`取消完成：${task.title}`"
+                    @update:model-value="toggleDone(task)"
+                  />
+                  <span class="text-[14.5px] text-[var(--text-tertiary)] line-through">
+                    {{ task.title }}
+                  </span>
+                </div>
+              </TransitionGroup>
             </div>
-          </div>
+          </Transition>
         </div>
       </section>
 
