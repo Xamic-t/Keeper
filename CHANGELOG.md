@@ -6,6 +6,23 @@
 
 ---
 
+## [1.1.3] - 2026-12-26
+
+### Added（全站 Apple 级微交互与动效体系 · 9 项零重依赖动效）
+- 纯 CSS + 轻量 Vue Composables 实现并严格遵守 `@media (prefers-reduced-motion: reduce)`：
+  1. **Safe Triangle 安全三角防误触**：新建 `frontend/src/composables/useSafeTriangle.ts` 保护日历悬浮预览气泡与斜向鼠标移动；
+  2. **Spring Physics**：在 `tokens.css` / `motion.css` 注入 CSS `linear(...)` 阻尼弹簧曲线与 `cubic-bezier` 回退；
+  3. **Sliding Pill**：`AppShell`（桌面侧栏/移动底栏）、`KSegmented`、`KTabs` 接入 `ResizeObserver` 驱动弹性滑动胶囊；
+  4. **FLIP 列表平滑重排**：`TodayView` 接入 `<TransitionGroup name="k-flip-list">` 与离场几何锁定，消除列表跳动；
+  5. **View Transitions 路由转场**：`router/index.ts` 版本化 `activeToken` 接入 `document.startViewTransition` 并带降级与防并发卡死兜底；
+  6. **Sheet 弹性开合退场**（`KSheet.vue`）、**Checkmark SVG 弹簧画勾**（`KCheck.vue`）、**Tactile Press 触感微缩**（`.k-tactile`）与 **Shimmer 微光骨架屏**（`KSkeleton.vue`）。
+
+### Verification
+- `vue-tsc --noEmit` 0 错、`vitest` **25/25 files / 159 passed**、`vite build`（PWA）通过；
+- 独立 Strict Code Review 检出 2 P0 / 3 P1 / 1 P2 并 100% 清零+补齐回归单测；真机浏览器 QA 5/5 PASS（`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.2] - 2026-12-25
 
 ### Added（日历 × 今日 × 待办三端打通 + 类苹果闹钟/日历重复规则 · Migration `0035`）
