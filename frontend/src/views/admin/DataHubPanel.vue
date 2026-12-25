@@ -10,7 +10,13 @@ import {
   fetchPromptVersions,
   triggerDataHubRollup,
 } from '@/api/adminHub'
-import type { DataHubOverview, PromptVersionItem } from '@/api/adminTypes'
+import type { DataHubOverview, EvalSuite, PromptVersionItem } from '@/api/adminTypes'
+import {
+  fetchEvalCandidates,
+  promoteEvalCandidate,
+  type EvalCandidateItem,
+  type EvalCandidatesResponse,
+} from '@/api/v116'
 import AdminMetricStrip, { type MetricStripItem } from '@/components/admin/AdminMetricStrip.vue'
 import {
   formatBytes,
@@ -34,6 +40,15 @@ const WINDOW_OPTIONS = [
 const windowDays = ref(14)
 const overview = ref<DataHubOverview | null>(null)
 const prompts = ref<PromptVersionItem[]>([])
+const flywheel = ref<EvalCandidatesResponse | null>(null)
+const flywheelLoading = ref(true)
+const flywheelError = ref('')
+const promotingKey = ref<string | null>(null)
+const VALID_EVAL_SUITES = new Set<EvalSuite>(['harness', 'rag', 'extract', 'recommend', 'perception'])
+
+function resolveCandidateSuite(raw: string | undefined): EvalSuite {
+  return raw && VALID_EVAL_SUITES.has(raw as EvalSuite) ? (raw as EvalSuite) : 'extract'
+}
 const loading = ref(true)
 const promptsLoading = ref(true)
 const rollingUp = ref(false)
@@ -110,10 +125,60 @@ async function loadPrompts() {
   }
 }
 
+async function loadFlywheelCandidates() {
+  flywheelLoading.value = true
+  flywheelError.value = ''
+  try {
+    flywheel.value = await fetchEvalCandidates({ days: windowDays.value, min_count: 2 })
+  } catch (err) {
+    flywheel.value = null
+    flywheelError.value = err instanceof Error ? err.message : '评测飞轮候选加载失败'
+  } finally {
+    flywheelLoading.value = false
+  }
+}
+
+async function handlePromoteCandidate(item: EvalCandidateItem) {
+  if (promotingKey.value || item.status === 'promoted') return
+  promotingKey.value = item.candidate_key
+  try {
+    const res = await promoteEvalCandidate({
+      candidate_key: item.candidate_key,
+      pattern_key: item.pattern_key,
+      kind: item.kind,
+      from_value: item.from_value,
+      to_value: item.to_value,
+      occurrence_count: item.occurrence_count,
+      prompt_versions: item.prompt_versions,
+      suite: resolveCandidateSuite(item.suggested_suite),
+      title: item.title,
+      tags: item.suggested_tags,
+    })
+    // 本地更新避免滚动跳动
+    if (flywheel.value) {
+      flywheel.value = {
+        ...flywheel.value,
+        pending_eval_candidates: flywheel.value.pending_eval_candidates.map((c) =>
+          c.candidate_key === item.candidate_key
+            ? { ...c, status: 'promoted', promoted_case_id: res.case_id }
+            : c,
+        ),
+        pending_count: Math.max(0, flywheel.value.pending_count - (res.created ? 1 : 0)),
+        promoted_count: flywheel.value.promoted_count + (res.created ? 1 : 0),
+      }
+    }
+    toast.success(`已升格黄金用例 ${res.case_code}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '升格黄金用例失败')
+  } finally {
+    promotingKey.value = null
+  }
+}
+
 async function onChangeWindow(days: number) {
   if (windowDays.value === days) return
   windowDays.value = days
-  await loadOverview()
+  await Promise.all([loadOverview(), loadFlywheelCandidates()])
 }
 
 async function runRollupNow() {
@@ -137,6 +202,7 @@ async function runRollupNow() {
 onMounted(() => {
   void loadOverview()
   void loadPrompts()
+  void loadFlywheelCandidates()
 })
 </script>
 
@@ -352,6 +418,93 @@ onMounted(() => {
         </div>
       </div>
     </template>
+
+    <!-- 评测飞轮自动化：高频 user_edits 纠偏候选池（v1.1.6） -->
+    <div class="surface-card" data-testid="data-hub-flywheel-candidates">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">评测飞轮待升格候选</h2>
+          <p class="card-sub">
+            自动聚类窗口内高频 user_edits 纠偏模式（零原文隐私），一键升格为黄金回归用例
+          </p>
+        </div>
+        <div class="toolbar-actions">
+          <KBadge v-if="flywheel" tone="moss">
+            待升格 {{ flywheel.pending_count }} · 已升格 {{ flywheel.promoted_count }}
+          </KBadge>
+          <button
+            type="button"
+            class="btn-secondary"
+            :disabled="flywheelLoading"
+            @click="loadFlywheelCandidates"
+          >
+            刷新候选
+          </button>
+        </div>
+      </div>
+      <div v-if="flywheelLoading" class="loading-row">
+        <KSpinner size="sm" />
+        <span>正在聚类高频 user_edits 纠偏模式…</span>
+      </div>
+      <div v-else-if="flywheelError" class="error-bar" role="alert">{{ flywheelError }}</div>
+      <div v-else class="table-scroll">
+        <table class="hig-table">
+          <thead>
+            <tr>
+              <th>候选模式</th>
+              <th>模式键</th>
+              <th class="text-right">频次 / 租户数</th>
+              <th>涉及 Prompt</th>
+              <th>状态</th>
+              <th class="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!flywheel?.pending_eval_candidates.length">
+              <td colspan="6" class="empty-cell">当前窗口暂无达到聚类阈值的高频纠偏候选</td>
+            </tr>
+            <tr
+              v-for="item in flywheel?.pending_eval_candidates ?? []"
+              :key="item.candidate_key"
+            >
+              <td>
+                <div class="font-medium">{{ item.title }}</div>
+                <div class="mono cell-mute">{{ item.candidate_key }}</div>
+              </td>
+              <td class="mono cell-mute">{{ item.pattern_key }}</td>
+              <td class="num text-right">
+                {{ item.occurrence_count }} 次 / {{ item.affected_tenants }} 户
+              </td>
+              <td class="mono cell-mute">
+                {{ item.prompt_versions.length ? item.prompt_versions.join(', ') : '—' }}
+              </td>
+              <td>
+                <KBadge :tone="item.status === 'promoted' ? 'moss' : 'seal'">
+                  {{ item.status === 'promoted' ? `已升格 #${item.promoted_case_id}` : '待升格' }}
+                </KBadge>
+              </td>
+              <td class="text-right">
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  :disabled="item.status === 'promoted' || promotingKey === item.candidate_key"
+                  :data-testid="`promote-candidate-${item.candidate_key}`"
+                  @click="handlePromoteCandidate(item)"
+                >
+                  {{
+                    item.status === 'promoted'
+                      ? '已入库'
+                      : promotingKey === item.candidate_key
+                        ? '升格中…'
+                        : '升格为黄金用例'
+                  }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
     <!-- 只读 Prompt Git 真源表（严禁任何在线编辑表单或保存按钮） -->
     <div class="surface-card" data-testid="prompt-readonly-table">

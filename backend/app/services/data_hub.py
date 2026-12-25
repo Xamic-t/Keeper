@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import re
 import subprocess
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
@@ -20,13 +21,15 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import BUSINESS_TZ, local_today
+from app.core.errors import AppError, ErrorCode
 from app.db import SessionLocal, scoped_session
 from app.models.agent_run import AgentRun
 from app.models.data_hub import TelemetryDailyRollup
-from app.models.eval_platform import EvalBadCaseReport
+from app.models.eval_platform import EvalBadCaseReport, EvalCase, EvalDataset
 from app.models.log import ExtractionLog
 from app.models.user import User
 
@@ -706,3 +709,513 @@ def list_prompt_versions() -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+# ── v1.1.6 评测飞轮自动化：高频 user_edits 聚类与一键升格 ────────────────────
+
+_FLYWHEEL_VALID_SUITES = frozenset({"harness", "rag", "extract", "recommend", "perception"})
+_FLYWHEEL_DATASET_NAME = "flywheel-user-edits"
+_FLYWHEEL_DATASET_VERSION = "v1.0"
+_SAFE_TOKEN_MAX = 40
+_SAFE_ENUM_TOKEN_RE = re.compile(r"^[a-z0-9_-]+$")
+
+_KIND_PREFIX: dict[str, str] = {
+    "category_drift": "CAT",
+    "layer_drift": "LAY",
+    "category_feedback": "FB",
+    "scene_role_drift": "SR",
+}
+
+_ACTION_LABELS_ZH: dict[str, str] = {
+    "edited": "被高频修改",
+    "rejected": "被高频驳回",
+    "revoked": "被高频撤销",
+}
+
+
+def _clean_enum_token(raw: Any) -> str:
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return "none"
+    if not _SAFE_ENUM_TOKEN_RE.fullmatch(txt):
+        return "unknown"
+    return txt[:_SAFE_TOKEN_MAX]
+
+
+def _parse_transition_pair(raw: str) -> tuple[str, str] | None:
+    if "->" not in raw:
+        return None
+    left, right = raw.split("->", 1)
+    src = _clean_enum_token(left)
+    dst = _clean_enum_token(right)
+    if not src or not dst or src == dst:
+        return None
+    return src, dst
+
+
+def _normalize_negative_action(raw: str) -> str | None:
+    low = raw.strip().lower()
+    for canonical in ("edited", "rejected", "revoked"):
+        if low in _EDIT_COUNT_ALIASES[canonical]:
+            return canonical
+    return None
+
+
+def extract_user_edit_signals(user_edits: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """从单条 `extraction_logs.user_edits` 提取严格零隐私的枚举纠偏信号。"""
+    if not isinstance(user_edits, dict):
+        return []
+    signals: list[dict[str, Any]] = []
+
+    # 1) 分类迁移 category_diffs
+    cat_counter: Counter[str] = Counter()
+    _accumulate_diff_entries(user_edits.get("category_diffs"), cat_counter)
+    for pair, cnt in cat_counter.items():
+        parsed = _parse_transition_pair(pair)
+        if parsed and cnt > 0:
+            src, dst = parsed
+            signals.append(
+                {
+                    "kind": "category_drift",
+                    "pattern_key": f"category:{src}->{dst}",
+                    "from_value": src,
+                    "to_value": dst,
+                    "count": int(cnt),
+                }
+            )
+
+    # 2) 层级迁移 layer_diffs
+    layer_counter: Counter[str] = Counter()
+    _accumulate_diff_entries(user_edits.get("layer_diffs"), layer_counter)
+    for pair, cnt in layer_counter.items():
+        parsed = _parse_transition_pair(pair)
+        if parsed and cnt > 0:
+            src, dst = parsed
+            signals.append(
+                {
+                    "kind": "layer_drift",
+                    "pattern_key": f"layer:{src}->{dst}",
+                    "from_value": src,
+                    "to_value": dst,
+                    "count": int(cnt),
+                }
+            )
+
+    # 3) 按类别的负向处置（edit / reject / revoke）
+    by_cat = user_edits.get("by_category")
+    if isinstance(by_cat, dict):
+        for raw_cat, bucket in by_cat.items():
+            if not isinstance(bucket, dict):
+                continue
+            cat = _clean_enum_token(raw_cat)
+            merged_actions: Counter[str] = Counter()
+            for raw_act, raw_cnt in bucket.items():
+                norm_act = _normalize_negative_action(str(raw_act))
+                if (
+                    norm_act
+                    and isinstance(raw_cnt, int | float)
+                    and not isinstance(raw_cnt, bool)
+                    and raw_cnt > 0
+                ):
+                    merged_actions[norm_act] += int(raw_cnt)
+            for act, cnt in merged_actions.items():
+                signals.append(
+                    {
+                        "kind": "category_feedback",
+                        "pattern_key": f"feedback:{cat}:{act}",
+                        "from_value": cat,
+                        "to_value": act,
+                        "count": int(cnt),
+                    }
+                )
+
+    # 4) events 中的 scene_role 迁移（仅白名单枚举字段，绝不读自由文本）
+    events = user_edits.get("events")
+    if isinstance(events, list):
+        sr_counter: Counter[tuple[str, str]] = Counter()
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            before = ev.get("before") if isinstance(ev.get("before"), dict) else None
+            after = ev.get("after") if isinstance(ev.get("after"), dict) else None
+            if before and after and ("scene_role" in before or "scene_role" in after):
+                src = _clean_enum_token(before.get("scene_role"))
+                dst = _clean_enum_token(after.get("scene_role"))
+                if src != dst:
+                    sr_counter[(src, dst)] += 1
+        for (src, dst), cnt in sr_counter.items():
+            signals.append(
+                {
+                    "kind": "scene_role_drift",
+                    "pattern_key": f"scene_role:{src}->{dst}",
+                    "from_value": src,
+                    "to_value": dst,
+                    "count": int(cnt),
+                }
+            )
+
+    return signals
+
+
+def build_candidate_key(kind: str, pattern_key: str) -> str:
+    """为高频纠偏聚类生成确定性 `case_code` 级候选键。"""
+    prefix = _KIND_PREFIX.get(kind, "PAT")
+    digest = hashlib.sha256(f"{kind}|{pattern_key}".encode()).hexdigest()[:10]
+    return f"FLY-{prefix}-{digest}"
+
+
+def _candidate_title(kind: str, from_value: str, to_value: str) -> str:
+    if kind == "category_drift":
+        return f"分类误判聚类：{from_value} → {to_value}"
+    if kind == "layer_drift":
+        return f"层级误判聚类：{from_value} → {to_value}"
+    if kind == "scene_role_drift":
+        return f"感知角色纠偏：{from_value} → {to_value}"
+    act_zh = _ACTION_LABELS_ZH.get(to_value, to_value)
+    return f"类别负反馈聚类：{from_value} {act_zh}"
+
+
+async def cluster_eval_candidates(
+    *,
+    days: int = 30,
+    min_count: int = 2,
+    limit: int = 30,
+    include_promoted: bool = True,
+    raw_session: AsyncSession | None = None,
+) -> dict[str, Any]:
+    """跨租户聚类高频 `user_edits` 纠偏为 `pending_eval_candidates`（零原文、零 RLS 旁路）。"""
+    safe_days = max(1, min(90, int(days)))
+    safe_min = max(1, min(100, int(min_count)))
+    safe_limit = max(1, min(100, int(limit)))
+
+    end_date = local_today()
+    start_date = end_date - timedelta(days=safe_days - 1)
+    start_utc, _ = _day_bounds_utc(start_date)
+    _, end_utc = _day_bounds_utc(end_date)
+
+    async with SessionLocal() as probe:
+        user_ids = list((await probe.execute(select(User.id))).scalars().all())
+
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    total_logs_scanned = 0
+
+    for uid in user_ids:
+        async with scoped_session(uid) as session:
+            rows = (
+                await session.execute(
+                    select(
+                        ExtractionLog.user_edits,
+                        ExtractionLog.prompt_version,
+                        ExtractionLog.model_name,
+                        ExtractionLog.created_at,
+                    ).where(
+                        ExtractionLog.created_at >= start_utc,
+                        ExtractionLog.created_at < end_utc,
+                        ExtractionLog.user_edits.is_not(None),
+                    )
+                )
+            ).all()
+            for user_edits, prompt_version, model_name, created_at in rows:
+                total_logs_scanned += 1
+                for sig in extract_user_edit_signals(user_edits):
+                    bkey = (sig["kind"], sig["pattern_key"])
+                    bucket = buckets.setdefault(
+                        bkey,
+                        {
+                            "kind": sig["kind"],
+                            "pattern_key": sig["pattern_key"],
+                            "from_value": sig["from_value"],
+                            "to_value": sig["to_value"],
+                            "occurrence_count": 0,
+                            "tenants": set(),
+                            "prompt_versions": set(),
+                            "models": set(),
+                            "last_seen_at": None,
+                        },
+                    )
+                    bucket["occurrence_count"] += sig["count"]
+                    bucket["tenants"].add(uid)
+                    if prompt_version:
+                        bucket["prompt_versions"].add(str(prompt_version)[:32])
+                    if model_name:
+                        bucket["models"].add(str(model_name)[:64])
+                    if created_at is not None and (
+                        bucket["last_seen_at"] is None or created_at > bucket["last_seen_at"]
+                    ):
+                        bucket["last_seen_at"] = created_at
+
+    # 查询全局 eval_cases 判断哪些聚类已升格
+    candidate_keys = [build_candidate_key(k, p) for (k, p) in buckets]
+    promoted_map: dict[str, int] = {}
+    if candidate_keys:
+        if raw_session is not None:
+            rows = (
+                await raw_session.execute(
+                    select(EvalCase.case_code, EvalCase.id).where(
+                        EvalCase.case_code.in_(candidate_keys)
+                    )
+                )
+            ).all()
+        else:
+            async with SessionLocal() as probe:
+                rows = (
+                    await probe.execute(
+                        select(EvalCase.case_code, EvalCase.id).where(
+                            EvalCase.case_code.in_(candidate_keys)
+                        )
+                    )
+                ).all()
+        for code, cid in rows:
+            if code and cid is not None:
+                promoted_map[str(code)] = int(cid)
+
+    candidates: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        if bucket["occurrence_count"] < safe_min:
+            continue
+        ckey = build_candidate_key(bucket["kind"], bucket["pattern_key"])
+        promoted_case_id = promoted_map.get(ckey)
+        status_val = "promoted" if promoted_case_id is not None else "pending"
+        if not include_promoted and status_val == "promoted":
+            continue
+        last_seen = bucket["last_seen_at"]
+        candidates.append(
+            {
+                "candidate_key": ckey,
+                "kind": bucket["kind"],
+                "pattern_key": bucket["pattern_key"],
+                "title": _candidate_title(
+                    bucket["kind"], bucket["from_value"], bucket["to_value"]
+                ),
+                "from_value": bucket["from_value"],
+                "to_value": bucket["to_value"],
+                "occurrence_count": bucket["occurrence_count"],
+                "affected_tenants": len(bucket["tenants"]),
+                "prompt_versions": sorted(bucket["prompt_versions"]),
+                "models": sorted(bucket["models"]),
+                "last_seen_at": last_seen.isoformat() if last_seen else None,
+                "suggested_suite": "extract",
+                "suggested_case_code": ckey,
+                "suggested_tags": [
+                    "flywheel",
+                    "user_edits",
+                    bucket["kind"],
+                    bucket["from_value"],
+                ],
+                "status": status_val,
+                "promoted_case_id": promoted_case_id,
+            }
+        )
+
+    candidates.sort(
+        key=lambda item: (
+            0 if item["status"] == "pending" else 1,
+            -item["occurrence_count"],
+            -item["affected_tenants"],
+            item["pattern_key"],
+        )
+    )
+    sliced = candidates[:safe_limit]
+    return {
+        "window_days": safe_days,
+        "min_count": safe_min,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "total_logs_scanned": total_logs_scanned,
+        "pending_eval_candidates": sliced,
+        "pending_count": sum(1 for c in sliced if c["status"] == "pending"),
+        "promoted_count": sum(1 for c in sliced if c["status"] == "promoted"),
+    }
+
+
+async def promote_eval_candidate(
+    session: AsyncSession,
+    *,
+    candidate_key: str,
+    pattern_key: str,
+    kind: str,
+    from_value: str | None = None,
+    to_value: str | None = None,
+    occurrence_count: int = 1,
+    prompt_versions: list[str] | None = None,
+    suite: str = "extract",
+    dataset_id: int | None = None,
+    case_code: str | None = None,
+    title: str | None = None,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """将高频 `user_edits` 聚类候选幂等升格为黄金回归用例 `eval_cases`。"""
+    if suite not in _FLYWHEEL_VALID_SUITES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"不支持的评测套件：{suite}", status_code=400)
+
+    clean_kind = (kind or "").strip()
+    clean_pattern = (pattern_key or "").strip()
+    if clean_kind not in _KIND_PREFIX:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR, f"不支持的候选类型：{clean_kind}", status_code=400
+        )
+    if not clean_pattern:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "pattern_key 不能为空", status_code=400)
+
+    expected_key = build_candidate_key(clean_kind, clean_pattern)
+    provided_key = (candidate_key or "").strip()
+    if provided_key and provided_key != expected_key:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "candidate_key 与 kind/pattern_key 不匹配",
+            status_code=400,
+        )
+    if case_code is not None and case_code.strip() and case_code.strip() != expected_key:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "case_code 必须与服务端派生的 candidate_key 一致",
+            status_code=400,
+        )
+    resolved_code = expected_key
+
+    if dataset_id is not None:
+        ds = await session.get(EvalDataset, dataset_id)
+        if ds is None:
+            raise AppError(ErrorCode.NOT_FOUND, "找不到目标评测数据集", status_code=404)
+    else:
+        ds = (
+            await session.execute(
+                select(EvalDataset).where(
+                    EvalDataset.suite == suite,
+                    EvalDataset.name == _FLYWHEEL_DATASET_NAME,
+                    EvalDataset.version == _FLYWHEEL_DATASET_VERSION,
+                )
+            )
+        ).scalar_one_or_none()
+        if ds is None:
+            try:
+                async with session.begin_nested():
+                    ds = EvalDataset(
+                        suite=suite,
+                        name=_FLYWHEEL_DATASET_NAME,
+                        version=_FLYWHEEL_DATASET_VERSION,
+                        kind="regression",
+                        description="线上 user_edits 高频纠偏聚类自动升格回归集（零原文隐私）",
+                    )
+                    session.add(ds)
+                    await session.flush()
+            except IntegrityError:
+                ds = (
+                    await session.execute(
+                        select(EvalDataset).where(
+                            EvalDataset.suite == suite,
+                            EvalDataset.name == _FLYWHEEL_DATASET_NAME,
+                            EvalDataset.version == _FLYWHEEL_DATASET_VERSION,
+                        )
+                    )
+                ).scalar_one()
+
+    existing = (
+        await session.execute(
+            select(EvalCase).where(
+                EvalCase.dataset_id == ds.id,
+                EvalCase.case_code == resolved_code,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        return {
+            "promoted": True,
+            "created": False,
+            "dataset_id": ds.id,
+            "case_id": existing.id,
+            "case_code": existing.case_code,
+            "candidate_key": resolved_code,
+            "status": "promoted",
+        }
+
+    safe_from = _clean_enum_token(from_value) if from_value else "unknown"
+    safe_to = _clean_enum_token(to_value) if to_value else "unknown"
+    resolved_title = (title or _candidate_title(clean_kind, safe_from, safe_to)).strip()[:120]
+    resolved_tags = list(
+        dict.fromkeys(
+            str(t).strip()[:32]
+            for t in (tags or ["flywheel", "user_edits", clean_kind, safe_from])
+            if str(t).strip()
+        )
+    )
+    assertions: dict[str, Any] = {
+        "flywheel_source": "user_edits",
+        "kind": clean_kind,
+        "pattern_key": clean_pattern[:80],
+    }
+    if clean_kind == "category_drift":
+        assertions["expected_category"] = safe_to
+        assertions["avoid_category"] = safe_from
+    elif clean_kind == "layer_drift":
+        assertions["expected_layer"] = safe_to
+        assertions["avoid_layer"] = safe_from
+    elif clean_kind == "scene_role_drift":
+        assertions["expected_scene_role"] = safe_to
+    else:
+        assertions["flagged_category"] = safe_from
+        assertions["negative_action"] = safe_to
+
+    case = EvalCase(
+        dataset_id=ds.id or 0,
+        case_code=resolved_code,
+        title=resolved_title,
+        tags=resolved_tags,
+        fixture_seed={},
+        input_payload={
+            "source": "user_edits_flywheel",
+            "candidate_key": resolved_code,
+            "kind": clean_kind,
+            "pattern_key": clean_pattern[:80],
+            "from_value": safe_from,
+            "to_value": safe_to,
+            "occurrence_count": max(1, int(occurrence_count)),
+            "prompt_versions": [str(v)[:32] for v in (prompt_versions or [])[:10]],
+        },
+        assertions=assertions,
+        judge_rubric="验证高频纠偏模式不再复现，输出类别与分层符合预期规范。",
+        is_active=True,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(case)
+            await session.flush()
+    except IntegrityError:
+        existing_race = (
+            await session.execute(
+                select(EvalCase).where(
+                    EvalCase.dataset_id == ds.id,
+                    EvalCase.case_code == resolved_code,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_race is None:
+            raise
+        return {
+            "promoted": True,
+            "created": False,
+            "dataset_id": ds.id,
+            "case_id": existing_race.id,
+            "case_code": existing_race.case_code,
+            "candidate_key": resolved_code,
+            "status": "promoted",
+        }
+
+    await session.commit()
+    await session.refresh(case)
+    logger.info(
+        "eval_flywheel_promoted case_id=%s suite=%s kind=%s",
+        case.id,
+        ds.suite,
+        clean_kind,
+    )
+    return {
+        "promoted": True,
+        "created": True,
+        "dataset_id": ds.id,
+        "case_id": case.id,
+        "case_code": case.case_code,
+        "candidate_key": resolved_code,
+        "status": "promoted",
+    }

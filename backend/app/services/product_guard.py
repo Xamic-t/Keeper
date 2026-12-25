@@ -157,6 +157,14 @@ def _extract_taboo_terms(taboos: Sequence[str]) -> list[str]:
                 if stripped.startswith(prefix) and len(stripped) > len(prefix):
                     stripped = stripped[len(prefix) :].strip()
                     break
+            if stripped.endswith("过敏") and len(stripped) > 2:
+                stem = stripped[:-2].strip()
+                if stem.startswith("对于") and len(stem) > 2:
+                    stem = stem[2:].strip()
+                elif stem.startswith(("对", "于")) and len(stem) > 1:
+                    stem = stem[1:].strip()
+                if len(stem) >= 2:
+                    terms.append(stem)
             if len(stripped) >= 2:
                 terms.append(stripped)
             elif len(seg) >= 2:

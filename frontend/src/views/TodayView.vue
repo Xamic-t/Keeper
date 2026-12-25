@@ -20,6 +20,13 @@ import { KButton, KCheck, KEmpty, KIcon, KSkeleton, useToast } from '@/ui'
 const TodoTemplatesSheet = defineAsyncComponent(
   () => import('@/components/TodoTemplatesSheet.vue'),
 )
+const FollowupScriptSheet = defineAsyncComponent(
+  () => import('@/components/person/FollowupScriptSheet.vue'),
+)
+const followupTarget = ref<{ id: number; name: string } | null>(null)
+function openFollowupFromPerception(item: PerceptionDecisionOut) {
+  followupTarget.value = { id: item.person_id, name: item.nickname }
+}
 
 const router = useRouter()
 const toast = useToast()
@@ -469,6 +476,7 @@ onMounted(() => {
           @to-todo="handlePerceptionToTodo"
           @ignore="handlePerceptionIgnore"
           @report="openBadCaseFromPerception"
+          @script="openFollowupFromPerception"
         />
       </section>
 
@@ -483,6 +491,7 @@ onMounted(() => {
           @to-todo="handlePerceptionToTodo"
           @ignore="handlePerceptionIgnore"
           @report="openBadCaseFromPerception"
+          @script="openFollowupFromPerception"
         />
       </section>
 
@@ -509,6 +518,7 @@ onMounted(() => {
           @to-todo="handlePerceptionToTodo"
           @ignore="handlePerceptionIgnore"
           @report="openBadCaseFromPerception"
+          @script="openFollowupFromPerception"
         />
       </section>
 
@@ -717,6 +727,14 @@ onMounted(() => {
       :source-channel="badCaseTarget.sourceChannel"
       :raw-input="badCaseTarget.rawInput"
       :raw-output="badCaseTarget.rawOutput"
+    />
+
+    <FollowupScriptSheet
+      v-if="followupTarget"
+      :open="true"
+      :person-id="followupTarget.id"
+      :person-name="followupTarget.name"
+      @update:open="(v: boolean) => { if (!v) followupTarget = null }"
     />
   </div>
 </template>

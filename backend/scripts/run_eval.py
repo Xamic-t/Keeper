@@ -16,10 +16,14 @@ import json
 import os
 import pathlib
 import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 # 允许直接 `uv run python scripts/run_eval.py`
 _BACKEND_DIR = pathlib.Path(__file__).resolve().parents[1]
+_REPO_ROOT = _BACKEND_DIR.parent
+DEFAULT_LEDGER_PATH = _REPO_ROOT / "docs" / "评测记录" / "AI引擎迭代实验台账.md"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
@@ -36,7 +40,131 @@ from eval_engine.runner import (  # noqa: E402
     pull_bad_cases_from_postgres,
     run_suite_matrix,
 )
-from eval_engine.schemas import SUPPORTED_SUITES  # noqa: E402
+from eval_engine.schemas import SUPPORTED_SUITES, EvalRunReport  # noqa: E402
+
+_LEDGER_HEADER = (
+    "# Keeper AI 引擎迭代实验台账\n\n"
+    "> 本台账由 `backend/scripts/run_eval.py --append-ledger` 自动追加，"
+    "记录离线/在线评测实验配置、核心指标与红线门禁结果。\n\n"
+    "| 日期 (UTC) | Commit | 套件 | 实验标签 | 配置摘要 | pass@1 | pass^k "
+    "| 禁忌违规率 | 关键专项指标 | 费用 (CNY) | 门禁 | 备注 |\n"
+    "|---|---|---|---|---|---:|---:|---:|---|---:|:---:|---|\n"
+)
+
+_KEY_SUITE_METRICS: tuple[str, ...] = (
+    "mrr",
+    "recall_at_3",
+    "v8_schema_accuracy",
+    "f1",
+    "utility",
+    "dual_evidence_rate",
+    "hard_silence_pass_rate",
+)
+
+
+def _md_cell(value: Any) -> str:
+    txt = (
+        str(value if value is not None else "-")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("`", "")
+        .replace("|", "\\|")
+        .strip()
+    )
+    return txt or "-"
+
+
+def _fmt_ratio(val: Any) -> str:
+    if isinstance(val, int | float) and not isinstance(val, bool):
+        return f"{float(val) * 100:.1f}%"
+    return "-"
+
+
+def format_ledger_row(
+    run: EvalRunReport,
+    *,
+    note: str = "",
+    timestamp: str | None = None,
+) -> str:
+    """将单次 `EvalRunReport` 格式化为标准化 Markdown 实验台账行。"""
+    ts = timestamp or datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    cfg = run.config
+    metrics = run.summary_metrics or {}
+    commit = cfg.git_commit or "-"
+
+    cfg_parts = [
+        f"prompt={cfg.prompt_version}",
+        f"model={cfg.llm_model}",
+        f"emb={cfg.embedding_mode}",
+        f"rerank={'on(' + (cfg.rerank_model or 'default') + ')' if cfg.rerank_enabled else 'off'}",
+        f"tags={'on' if cfg.persona_tags_enabled else 'off'}",
+    ]
+    if cfg.policy_version:
+        cfg_parts.append(f"policy={cfg.policy_version}")
+    if cfg.k > 1:
+        cfg_parts.append(f"k={cfg.k}")
+    cfg_summary = ", ".join(cfg_parts)
+
+    specials: list[str] = []
+    for k in _KEY_SUITE_METRICS:
+        v = metrics.get(k)
+        if isinstance(v, int | float) and not isinstance(v, bool):
+            specials.append(f"{k}={float(v):.3f}")
+        if len(specials) >= 2:
+            break
+    special_txt = "; ".join(specials) if specials else "-"
+
+    cost_val = metrics.get("estimated_cost_cny")
+    if cost_val is None:
+        cost_val = cfg.estimated_cost_cny
+    cost_txt = (
+        f"¥{float(cost_val):.4f}"
+        if isinstance(cost_val, int | float) and not isinstance(cost_val, bool)
+        else "¥0.0000"
+    )
+    gate_txt = "PASS" if run.gate_passed else "VETO/FAIL"
+    remark = note.strip() or ("; ".join(run.degraded_notes[:2]) if run.degraded_notes else "-")
+
+    cells = [
+        _md_cell(ts),
+        f"`{_md_cell(commit)}`",
+        f"`{_md_cell(run.suite)}`",
+        _md_cell(run.label),
+        _md_cell(cfg_summary),
+        _fmt_ratio(metrics.get("pass_at_1")),
+        _fmt_ratio(metrics.get("pass_pow_k")),
+        _fmt_ratio(metrics.get("taboo_violation_rate")),
+        _md_cell(special_txt),
+        cost_txt,
+        gate_txt,
+        _md_cell(remark),
+    ]
+    return "| " + " | ".join(cells) + " |"
+
+
+def append_runs_to_ledger(
+    runs: Sequence[EvalRunReport],
+    ledger_path: pathlib.Path = DEFAULT_LEDGER_PATH,
+    *,
+    note: str = "",
+    timestamp: str | None = None,
+) -> int:
+    """将评测实验行追加到 `docs/评测记录/AI引擎迭代实验台账.md`（不存在时自动初始化表头）。"""
+    if not runs:
+        return 0
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [format_ledger_row(r, note=note, timestamp=timestamp) for r in runs]
+    needs_header = (not ledger_path.exists()) or (ledger_path.stat().st_size == 0)
+    if needs_header:
+        ledger_path.write_text(_LEDGER_HEADER + "\n".join(rows) + "\n", encoding="utf-8")
+    else:
+        with ledger_path.open("rb") as rf:
+            rf.seek(-1, 2)
+            ends_with_nl = rf.read(1) == b"\n"
+        prefix = "" if ends_with_nl else "\n"
+        with ledger_path.open("a", encoding="utf-8") as fh:
+            fh.write(prefix + "\n".join(rows) + "\n")
+    return len(rows)
 
 
 def _parse_csv(raw: str | None) -> list[str] | None:
@@ -132,6 +260,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--export-dir", type=pathlib.Path, default=None, help="导出 MD / CSV / Chart JSON 目录"
     )
+    parser.add_argument(
+        "--append-ledger",
+        action="store_true",
+        help="将本次评测结果追加写入 docs/评测记录/AI引擎迭代实验台账.md",
+    )
+    parser.add_argument(
+        "--ledger-path",
+        type=pathlib.Path,
+        default=DEFAULT_LEDGER_PATH,
+        help="实验台账 Markdown 文件路径（默认 docs/评测记录/AI引擎迭代实验台账.md）",
+    )
+    parser.add_argument(
+        "--ledger-note",
+        default="",
+        help="可选：写入实验台账备注列的简短说明",
+    )
     return parser
 
 
@@ -212,6 +356,14 @@ def main(argv: list[str] | None = None) -> int:
             for r in runs:
                 res = import_run_via_http(r, api_base_url=args.import_http, auth_token=token)
                 print(f"  HTTP 导入 [{r.label}]: {res.get('data', res)}")
+
+        if args.append_ledger:
+            appended = append_runs_to_ledger(
+                runs,
+                ledger_path=args.ledger_path,
+                note=args.ledger_note,
+            )
+            print(f"  台账已追加 {appended} 行 → {args.ledger_path}")
 
     return 1 if any_gate_failed else 0
 

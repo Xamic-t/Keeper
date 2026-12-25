@@ -12,6 +12,11 @@ import {
   fetchEvalRuns,
   signoffEvalRun,
 } from '@/api/adminHub'
+import {
+  fetchEvalCandidates,
+  promoteEvalCandidate,
+  type EvalCandidateItem,
+} from '@/api/v116'
 import type {
   EvalDatasetItem,
   EvalDiffReport,
@@ -65,6 +70,16 @@ const exportingFmt = ref<EvalExportFormat | null>(null)
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<EvalRunDetail | null>(null)
+
+const flywheelCandidates = ref<EvalCandidateItem[]>([])
+const flywheelLoading = ref(false)
+const flywheelError = ref('')
+const promotingCandidateKey = ref<string | null>(null)
+const VALID_EVAL_SUITES = new Set<EvalSuite>(['harness', 'rag', 'extract', 'recommend', 'perception'])
+
+function resolveCandidateSuite(raw: string | undefined): EvalSuite {
+  return raw && VALID_EVAL_SUITES.has(raw as EvalSuite) ? (raw as EvalSuite) : 'extract'
+}
 
 const candidateRun = computed<EvalRunItem | null>(
   () => diff.value?.candidate ?? runs.value.find((r) => r.id === candidateId.value) ?? null,
@@ -251,8 +266,57 @@ async function onExport(format: EvalExportFormat) {
   }
 }
 
+async function loadFlywheelCandidates() {
+  flywheelLoading.value = true
+  flywheelError.value = ''
+  try {
+    const res = await fetchEvalCandidates({ days: 30, min_count: 2 })
+    flywheelCandidates.value = res.pending_eval_candidates ?? []
+  } catch (err) {
+    flywheelCandidates.value = []
+    flywheelError.value = err instanceof Error ? err.message : '纠偏飞轮候选加载失败'
+  } finally {
+    flywheelLoading.value = false
+  }
+}
+
+async function handlePromoteFlywheel(item: EvalCandidateItem) {
+  if (promotingCandidateKey.value || item.status === 'promoted') return
+  promotingCandidateKey.value = item.candidate_key
+  try {
+    const res = await promoteEvalCandidate({
+      candidate_key: item.candidate_key,
+      pattern_key: item.pattern_key,
+      kind: item.kind,
+      from_value: item.from_value,
+      to_value: item.to_value,
+      occurrence_count: item.occurrence_count,
+      prompt_versions: item.prompt_versions,
+      suite: resolveCandidateSuite(item.suggested_suite),
+      title: item.title,
+      tags: item.suggested_tags,
+    })
+    flywheelCandidates.value = flywheelCandidates.value.map((c) =>
+      c.candidate_key === item.candidate_key
+        ? { ...c, status: 'promoted', promoted_case_id: res.case_id }
+        : c,
+    )
+    toast.success(`已升格黄金用例 ${res.case_code}`)
+    void fetchEvalDatasets(suiteFilter.value)
+      .then((list) => {
+        datasets.value = list
+      })
+      .catch(() => undefined)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '升格失败')
+  } finally {
+    promotingCandidateKey.value = null
+  }
+}
+
 onMounted(() => {
   void loadData()
+  void loadFlywheelCandidates()
 })
 </script>
 
@@ -448,6 +512,74 @@ onMounted(() => {
                   <button type="button" class="link-btn" @click="setAsCandidate(r)">设为 B</button>
                   <button type="button" class="link-btn" @click="openRunDetail(r.id)">详情</button>
                 </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 评测飞轮高频纠偏待升格候选（v1.1.6） -->
+    <div class="surface-card" data-testid="eval-hub-flywheel-candidates">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">线上纠偏飞轮候选</h2>
+          <p class="card-sub">近 30 天高频 user_edits 聚类，一键沉淀至 extract 黄金回归集</p>
+        </div>
+        <button
+          type="button"
+          class="btn-secondary"
+          :disabled="flywheelLoading"
+          @click="loadFlywheelCandidates"
+        >
+          {{ flywheelLoading ? '扫描中…' : '刷新飞轮' }}
+        </button>
+      </div>
+      <div v-if="flywheelError" class="error-bar" role="alert">{{ flywheelError }}</div>
+      <div class="table-scroll">
+        <table class="hig-table">
+          <thead>
+            <tr>
+              <th>聚类候选</th>
+              <th>模式</th>
+              <th class="text-right">频次 / 租户</th>
+              <th>状态</th>
+              <th class="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!flywheelCandidates.length">
+              <td colspan="5" class="empty-cell">暂无待升格的高频纠偏聚类</td>
+            </tr>
+            <tr v-for="cand in flywheelCandidates" :key="cand.candidate_key">
+              <td>
+                <div class="run-label">{{ cand.title }}</div>
+                <div class="run-sub mono">{{ cand.candidate_key }}</div>
+              </td>
+              <td class="mono cell-mute">{{ cand.pattern_key }}</td>
+              <td class="num text-right">
+                {{ cand.occurrence_count }} 次 / {{ cand.affected_tenants }} 户
+              </td>
+              <td>
+                <KBadge :tone="cand.status === 'promoted' ? 'moss' : 'seal'">
+                  {{ cand.status === 'promoted' ? `已升格 #${cand.promoted_case_id}` : '待升格' }}
+                </KBadge>
+              </td>
+              <td class="text-right">
+                <button
+                  type="button"
+                  class="link-btn"
+                  :disabled="cand.status === 'promoted' || promotingCandidateKey === cand.candidate_key"
+                  @click="handlePromoteFlywheel(cand)"
+                >
+                  {{
+                    cand.status === 'promoted'
+                      ? '已入库'
+                      : promotingCandidateKey === cand.candidate_key
+                        ? '升格中…'
+                        : '升格用例'
+                  }}
+                </button>
               </td>
             </tr>
           </tbody>
