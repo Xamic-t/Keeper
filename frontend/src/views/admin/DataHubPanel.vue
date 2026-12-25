@@ -10,7 +10,7 @@ import {
   fetchPromptVersions,
   triggerDataHubRollup,
 } from '@/api/adminHub'
-import type { DataHubOverview, PromptVersionItem } from '@/api/adminTypes'
+import type { DataHubOverview, EvalSuite, PromptVersionItem } from '@/api/adminTypes'
 import {
   fetchEvalCandidates,
   promoteEvalCandidate,
@@ -42,7 +42,13 @@ const overview = ref<DataHubOverview | null>(null)
 const prompts = ref<PromptVersionItem[]>([])
 const flywheel = ref<EvalCandidatesResponse | null>(null)
 const flywheelLoading = ref(true)
+const flywheelError = ref('')
 const promotingKey = ref<string | null>(null)
+const VALID_EVAL_SUITES = new Set<EvalSuite>(['harness', 'rag', 'extract', 'recommend', 'perception'])
+
+function resolveCandidateSuite(raw: string | undefined): EvalSuite {
+  return raw && VALID_EVAL_SUITES.has(raw as EvalSuite) ? (raw as EvalSuite) : 'extract'
+}
 const loading = ref(true)
 const promptsLoading = ref(true)
 const rollingUp = ref(false)
@@ -121,10 +127,12 @@ async function loadPrompts() {
 
 async function loadFlywheelCandidates() {
   flywheelLoading.value = true
+  flywheelError.value = ''
   try {
     flywheel.value = await fetchEvalCandidates({ days: windowDays.value, min_count: 2 })
-  } catch {
+  } catch (err) {
     flywheel.value = null
+    flywheelError.value = err instanceof Error ? err.message : '评测飞轮候选加载失败'
   } finally {
     flywheelLoading.value = false
   }
@@ -142,7 +150,7 @@ async function handlePromoteCandidate(item: EvalCandidateItem) {
       to_value: item.to_value,
       occurrence_count: item.occurrence_count,
       prompt_versions: item.prompt_versions,
-      suite: 'extract',
+      suite: resolveCandidateSuite(item.suggested_suite),
       title: item.title,
       tags: item.suggested_tags,
     })
@@ -415,7 +423,7 @@ onMounted(() => {
     <div class="surface-card" data-testid="data-hub-flywheel-candidates">
       <div class="card-head">
         <div>
-          <h2 class="card-title">评测飞轮候选池（pending_eval_candidates）</h2>
+          <h2 class="card-title">评测飞轮待升格候选</h2>
           <p class="card-sub">
             自动聚类窗口内高频 user_edits 纠偏模式（零原文隐私），一键升格为黄金回归用例
           </p>
@@ -438,6 +446,7 @@ onMounted(() => {
         <KSpinner size="sm" />
         <span>正在聚类高频 user_edits 纠偏模式…</span>
       </div>
+      <div v-else-if="flywheelError" class="error-bar" role="alert">{{ flywheelError }}</div>
       <div v-else class="table-scroll">
         <table class="hig-table">
           <thead>

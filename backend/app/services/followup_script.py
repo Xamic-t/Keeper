@@ -19,7 +19,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import Integer, Text, cast, func, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,7 +84,11 @@ def _extract_strict_taboo_terms(taboos: Sequence[str]) -> list[str]:
             if len(seg) >= 2 and seg not in terms:
                 terms.append(seg)
             if seg.endswith("过敏") and len(seg) > 2:
-                stem = seg[:-2]
+                stem = seg[:-2].strip()
+                if stem.startswith("对于") and len(stem) > 2:
+                    stem = stem[2:].strip()
+                elif stem.startswith(("对", "于")) and len(stem) > 1:
+                    stem = stem[1:].strip()
                 if stem and stem not in terms:
                     terms.append(stem)
             for prefix in _SINGLE_CHAR_PREFIXES:
@@ -664,59 +669,72 @@ async def record_followup_adoption(
     accepted_delta = 1 if action in ("adopt", "copy") and not edited else 0
     edited_delta = 1 if edited else 0
 
-    existing = (
-        await session.execute(
-            select(TelemetryDailyRollup).where(
-                TelemetryDailyRollup.rollup_date == today,
-                TelemetryDailyRollup.channel == "recommend",
-                TelemetryDailyRollup.prompt_version == PROMPT_VERSION,
-                TelemetryDailyRollup.model == model_key,
-            )
-        )
-    ).scalar_one_or_none()
+    product_delta = 1 if product_id is not None else 0
+    initial_extra = {"actions": {action: 1}, "with_product_count": product_delta}
 
-    if existing is not None:
-        extra = dict(existing.extra_metrics or {})
-        actions_map = dict(extra.get("actions") or {})
-        actions_map[action] = int(actions_map.get(action, 0)) + 1
-        extra["actions"] = actions_map
-        if product_id is not None:
-            extra["with_product_count"] = int(extra.get("with_product_count", 0)) + 1
-        existing.run_count += 1
-        existing.ok_count += 1
-        existing.accepted_count += accepted_delta
-        existing.edited_count += edited_delta
-        existing.extra_metrics = extra
-        session.add(existing)
-    else:
-        extra = {"actions": {action: 1}, "with_product_count": 1 if product_id is not None else 0}
-        stmt = pg_insert(TelemetryDailyRollup).values(
-            user_id=user_id,
-            rollup_date=today,
-            channel="recommend",
-            prompt_version=PROMPT_VERSION,
-            model=model_key,
-            run_count=1,
-            ok_count=1,
-            degraded_count=0,
-            failed_count=0,
-            accepted_count=accepted_delta,
-            edited_count=edited_delta,
-            rejected_count=0,
-            revoked_count=0,
-            extra_metrics=extra,
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["user_id", "rollup_date", "channel", "prompt_version", "model"],
-            set_={
-                "run_count": TelemetryDailyRollup.run_count + 1,
-                "ok_count": TelemetryDailyRollup.ok_count + 1,
-                "accepted_count": TelemetryDailyRollup.accepted_count + accepted_delta,
-                "edited_count": TelemetryDailyRollup.edited_count + edited_delta,
-                "updated_at": func.now(),
-            },
-        )
-        await session.execute(stmt)
+    # 原子合并 extra_metrics JSONB，避免并发写覆盖 actions / with_product_count
+    existing_extra = func.coalesce(
+        TelemetryDailyRollup.extra_metrics,
+        cast(literal("{}"), JSONB),
+    )
+    existing_actions = func.coalesce(
+        existing_extra.op("->")("actions"),
+        cast(literal("{}"), JSONB),
+    )
+    prev_action_count = func.coalesce(
+        cast(existing_actions.op("->>")(action), Integer),
+        0,
+    )
+    next_actions = func.jsonb_set(
+        existing_actions,
+        cast(array([action]), ARRAY(Text)),
+        func.to_jsonb(prev_action_count + 1),
+        True,
+    )
+    prev_product_count = func.coalesce(
+        cast(existing_extra.op("->>")("with_product_count"), Integer),
+        0,
+    )
+    merged_extra = func.jsonb_set(
+        func.jsonb_set(
+            existing_extra,
+            cast(array(["actions"]), ARRAY(Text)),
+            next_actions,
+            True,
+        ),
+        cast(array(["with_product_count"]), ARRAY(Text)),
+        func.to_jsonb(prev_product_count + product_delta),
+        True,
+    )
+
+    stmt = pg_insert(TelemetryDailyRollup).values(
+        user_id=user_id,
+        rollup_date=today,
+        channel="recommend",
+        prompt_version=PROMPT_VERSION,
+        model=model_key,
+        run_count=1,
+        ok_count=1,
+        degraded_count=0,
+        failed_count=0,
+        accepted_count=accepted_delta,
+        edited_count=edited_delta,
+        rejected_count=0,
+        revoked_count=0,
+        extra_metrics=initial_extra,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["user_id", "rollup_date", "channel", "prompt_version", "model"],
+        set_={
+            "run_count": TelemetryDailyRollup.run_count + 1,
+            "ok_count": TelemetryDailyRollup.ok_count + 1,
+            "accepted_count": TelemetryDailyRollup.accepted_count + accepted_delta,
+            "edited_count": TelemetryDailyRollup.edited_count + edited_delta,
+            "extra_metrics": merged_extra,
+            "updated_at": func.now(),
+        },
+    )
+    await session.execute(stmt)
 
     await session.commit()
     logger.info(

@@ -73,7 +73,13 @@ const detail = ref<EvalRunDetail | null>(null)
 
 const flywheelCandidates = ref<EvalCandidateItem[]>([])
 const flywheelLoading = ref(false)
+const flywheelError = ref('')
 const promotingCandidateKey = ref<string | null>(null)
+const VALID_EVAL_SUITES = new Set<EvalSuite>(['harness', 'rag', 'extract', 'recommend', 'perception'])
+
+function resolveCandidateSuite(raw: string | undefined): EvalSuite {
+  return raw && VALID_EVAL_SUITES.has(raw as EvalSuite) ? (raw as EvalSuite) : 'extract'
+}
 
 const candidateRun = computed<EvalRunItem | null>(
   () => diff.value?.candidate ?? runs.value.find((r) => r.id === candidateId.value) ?? null,
@@ -262,11 +268,13 @@ async function onExport(format: EvalExportFormat) {
 
 async function loadFlywheelCandidates() {
   flywheelLoading.value = true
+  flywheelError.value = ''
   try {
     const res = await fetchEvalCandidates({ days: 30, min_count: 2 })
     flywheelCandidates.value = res.pending_eval_candidates ?? []
-  } catch {
+  } catch (err) {
     flywheelCandidates.value = []
+    flywheelError.value = err instanceof Error ? err.message : '纠偏飞轮候选加载失败'
   } finally {
     flywheelLoading.value = false
   }
@@ -284,7 +292,7 @@ async function handlePromoteFlywheel(item: EvalCandidateItem) {
       to_value: item.to_value,
       occurrence_count: item.occurrence_count,
       prompt_versions: item.prompt_versions,
-      suite: 'extract',
+      suite: resolveCandidateSuite(item.suggested_suite),
       title: item.title,
       tags: item.suggested_tags,
     })
@@ -515,7 +523,7 @@ onMounted(() => {
     <div class="surface-card" data-testid="eval-hub-flywheel-candidates">
       <div class="card-head">
         <div>
-          <h2 class="card-title">线上纠偏飞轮候选（pending_eval_candidates）</h2>
+          <h2 class="card-title">线上纠偏飞轮候选</h2>
           <p class="card-sub">近 30 天高频 user_edits 聚类，一键沉淀至 extract 黄金回归集</p>
         </div>
         <button
@@ -527,6 +535,7 @@ onMounted(() => {
           {{ flywheelLoading ? '扫描中…' : '刷新飞轮' }}
         </button>
       </div>
+      <div v-if="flywheelError" class="error-bar" role="alert">{{ flywheelError }}</div>
       <div class="table-scroll">
         <table class="hig-table">
           <thead>

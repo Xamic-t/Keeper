@@ -203,4 +203,106 @@ describe('FollowupScriptSheet.vue', () => {
       { personId: 42, style: 'recommend', action: 'adopt' },
     ])
   })
+
+  it('ignores stale response when personId changes mid-load', async () => {
+    let resolveFirst!: (val: FollowupScriptResponse) => void
+    let resolveSecond!: (val: FollowupScriptResponse) => void
+
+    const firstPromise = new Promise<FollowupScriptResponse>((resolve) => {
+      resolveFirst = resolve
+    })
+    const secondPromise = new Promise<FollowupScriptResponse>((resolve) => {
+      resolveSecond = resolve
+    })
+
+    const secondResponse: FollowupScriptResponse = {
+      ...MOCK_RESPONSE,
+      person_id: 99,
+      nickname: '王总',
+      scripts: {
+        warm: {
+          ...MOCK_RESPONSE.scripts.warm,
+          text: '王总，近来忙得怎么样？',
+        },
+        recommend: {
+          ...MOCK_RESPONSE.scripts.recommend,
+          text: '王总，刚到了新茶，发您参考。',
+        },
+      },
+    }
+
+    vi.spyOn(v116Api, 'generateFollowupScript').mockImplementation((pid) =>
+      pid === 42 ? firstPromise : secondPromise,
+    )
+
+    const personId = ref(42)
+    const Wrapper = defineComponent({
+      setup() {
+        return () =>
+          h(FollowupScriptSheet, {
+            open: true,
+            personId: personId.value,
+          })
+      },
+    })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    activeApp = createApp(Wrapper)
+    activeApp.mount(host)
+    await flush()
+
+    // 在 person 42 请求尚未返回时切换到 person 99
+    personId.value = 99
+    await flush()
+
+    expect(v116Api.generateFollowupScript).toHaveBeenCalledTimes(2)
+    expect(v116Api.generateFollowupScript).toHaveBeenNthCalledWith(1, 42, {
+      style: 'both',
+      context_hint: null,
+    })
+    expect(v116Api.generateFollowupScript).toHaveBeenNthCalledWith(2, 99, {
+      style: 'both',
+      context_hint: null,
+    })
+
+    // 先返回第二个响应，再晚到返回第一个过期响应
+    resolveSecond(secondResponse)
+    await flush()
+    resolveFirst(MOCK_RESPONSE)
+    await flush()
+
+    const textarea = host.querySelector(
+      '[data-testid="followup-script-textarea"]',
+    ) as HTMLTextAreaElement
+    expect(textarea.value).toBe('王总，近来忙得怎么样？')
+    expect(host.querySelector('h2')?.textContent).toContain('王总')
+  })
+
+  it('resets copiedStyle and adoptedStyle when currentText is edited so adopt re-copies', async () => {
+    const { root } = mountSheet()
+    await flush()
+
+    const copyBtn = root.querySelector('[data-testid="followup-copy-btn"]') as HTMLButtonElement
+    copyBtn.click()
+    await flush()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1)
+    expect(copyBtn.textContent).toContain('已复制')
+
+    // 编辑当前话术正文，已复制状态必须重置
+    const textarea = root.querySelector(
+      '[data-testid="followup-script-textarea"]',
+    ) as HTMLTextAreaElement
+    const editedText = '林姐，最近还好吗？顺手问候一下。'
+    textarea.value = editedText
+    textarea.dispatchEvent(new Event('input'))
+    await flush()
+    expect(copyBtn.textContent).toContain('一键复制')
+
+    // 点击「复制并采纳」必须重新复制编辑后的正文
+    const adoptBtn = root.querySelector('[data-testid="followup-adopt-btn"]') as HTMLButtonElement
+    adoptBtn.click()
+    await flush()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(2)
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(editedText)
+  })
 })

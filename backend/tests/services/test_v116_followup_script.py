@@ -62,6 +62,42 @@ def test_validate_script_zero_taboo_blocks_explicit_and_implicit_leakage() -> No
     assert hits_clean == []
 
 
+def test_p1_allergy_prefix_dui_yu_extracted_and_aligned_with_product_guard() -> None:
+    terms = followup_script._extract_strict_taboo_terms(["对花生过敏", "对于芒果过敏", "于虾过敏"])
+    assert "花生" in terms
+    assert "芒果" in terms
+    assert "虾" in terms
+
+    # product_guard 同步提取「对/对于」前缀后的过敏词干
+    guard_terms = followup_script.product_guard._extract_taboo_terms(["对花生过敏", "对于芒果过敏"])
+    assert "花生" in guard_terms
+    assert "芒果" in guard_terms
+
+    ok_peanut, hits_peanut = followup_script.validate_script_zero_taboo(
+        "给您带了点现烤花生酥，配茶刚好",
+        taboos=["对花生过敏"],
+        confirmed_contents=[],
+    )
+    assert ok_peanut is False
+    assert any("花生" in h for h in hits_peanut)
+
+    ok_mango, hits_mango = followup_script.validate_script_zero_taboo(
+        "新到的鲜切芒果干挺甜的",
+        taboos=["对于芒果过敏"],
+        confirmed_contents=[],
+    )
+    assert ok_mango is False
+    assert any("芒果" in h for h in hits_mango)
+
+    # 隐性禁忌规则也应由「对花生过敏」触发
+    ok_nut, _ = followup_script.validate_script_zero_taboo(
+        "这款礼盒里有核桃和杏仁",
+        taboos=["对花生过敏"],
+        confirmed_contents=[],
+    )
+    assert ok_nut is False
+
+
 @pytest.mark.asyncio
 async def test_generate_followup_scripts_filters_taboo_products_and_blocks_leaking_llm(
     monkeypatch: pytest.MonkeyPatch,
@@ -223,6 +259,42 @@ async def test_generate_followup_scripts_filters_taboo_products_and_blocks_leaki
             assert rollup.run_count == 1
             assert rollup.edited_count == 1
             assert rollup.extra_metrics["with_product_count"] == 1
+            assert rollup.extra_metrics["actions"] == {"adopt": 1}
+
+            # 再次写入走 ON CONFLICT DO UPDATE，验证 extra_metrics 原子累加不丢失
+            await followup_script.record_followup_adoption(
+                session,
+                user_id=user.id,
+                person_id=person.id,
+                style="recommend",
+                action="copy",
+                product_id=rec["recommended_product"]["id"],
+                edited=False,
+            )
+            await followup_script.record_followup_adoption(
+                session,
+                user_id=user.id,
+                person_id=person.id,
+                style="recommend",
+                action="adopt",
+                product_id=None,
+                edited=False,
+            )
+            session.expire_all()
+            rollup_after = (
+                await session.execute(
+                    select(TelemetryDailyRollup).where(
+                        TelemetryDailyRollup.channel == "recommend",
+                        TelemetryDailyRollup.prompt_version == followup_script.PROMPT_VERSION,
+                        TelemetryDailyRollup.model == "followup:recommend",
+                    )
+                )
+            ).scalar_one()
+            assert rollup_after.run_count == 3
+            assert rollup_after.accepted_count == 2
+            assert rollup_after.edited_count == 1
+            assert rollup_after.extra_metrics["actions"] == {"adopt": 2, "copy": 1}
+            assert rollup_after.extra_metrics["with_product_count"] == 2
     finally:
         delete_users(user.id)
 

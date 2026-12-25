@@ -63,7 +63,14 @@ _KEY_SUITE_METRICS: tuple[str, ...] = (
 
 
 def _md_cell(value: Any) -> str:
-    txt = str(value if value is not None else "-").replace("\n", " ").replace("|", "\\|").strip()
+    txt = (
+        str(value if value is not None else "-")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("`", "")
+        .replace("|", "\\|")
+        .strip()
+    )
     return txt or "-"
 
 
@@ -107,7 +114,9 @@ def format_ledger_row(
             break
     special_txt = "; ".join(specials) if specials else "-"
 
-    cost_val = metrics.get("estimated_cost_cny", cfg.estimated_cost_cny)
+    cost_val = metrics.get("estimated_cost_cny")
+    if cost_val is None:
+        cost_val = cfg.estimated_cost_cny
     cost_txt = (
         f"¥{float(cost_val):.4f}"
         if isinstance(cost_val, int | float) and not isinstance(cost_val, bool)
@@ -149,8 +158,10 @@ def append_runs_to_ledger(
     if needs_header:
         ledger_path.write_text(_LEDGER_HEADER + "\n".join(rows) + "\n", encoding="utf-8")
     else:
-        existing = ledger_path.read_text(encoding="utf-8")
-        prefix = "" if existing.endswith("\n") else "\n"
+        with ledger_path.open("rb") as rf:
+            rf.seek(-1, 2)
+            ends_with_nl = rf.read(1) == b"\n"
+        prefix = "" if ends_with_nl else "\n"
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(prefix + "\n".join(rows) + "\n")
     return len(rows)

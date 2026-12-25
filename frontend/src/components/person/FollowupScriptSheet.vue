@@ -58,6 +58,7 @@ const error = ref('')
 const result = ref<FollowupScriptResponse | null>(null)
 const copiedStyle = ref<FollowupScriptStyle | null>(null)
 const adoptedStyle = ref<FollowupScriptStyle | null>(null)
+let requestSeq = 0
 
 const draftText = reactive<Record<FollowupScriptStyle, string>>({
   warm: '',
@@ -72,7 +73,11 @@ const currentVariant = computed<FollowupScriptVariant | null>(() => {
 const currentText = computed({
   get: () => draftText[activeStyle.value],
   set: (val: string) => {
-    draftText[activeStyle.value] = val
+    const style = activeStyle.value
+    if (draftText[style] === val) return
+    draftText[style] = val
+    if (copiedStyle.value === style) copiedStyle.value = null
+    if (adoptedStyle.value === style) adoptedStyle.value = null
   },
 })
 
@@ -114,24 +119,41 @@ async function copyToClipboard(text: string): Promise<boolean> {
   return false
 }
 
+function resetStateForPerson() {
+  requestSeq += 1
+  loading.value = false
+  error.value = ''
+  result.value = null
+  draftText.warm = ''
+  draftText.recommend = ''
+  copiedStyle.value = null
+  adoptedStyle.value = null
+}
+
 async function loadScripts() {
-  if (!props.personId || loading.value) return
+  if (!props.personId) return
+  const reqId = ++requestSeq
+  const targetPersonId = props.personId
   loading.value = true
   error.value = ''
   copiedStyle.value = null
   adoptedStyle.value = null
   try {
-    const data = await v116Api.generateFollowupScript(props.personId, {
+    const data = await v116Api.generateFollowupScript(targetPersonId, {
       style: 'both',
       context_hint: props.contextHint || null,
     })
+    if (reqId !== requestSeq || targetPersonId !== props.personId) return
     result.value = data
     draftText.warm = data.scripts.warm.text
     draftText.recommend = data.scripts.recommend.text
   } catch (err) {
+    if (reqId !== requestSeq || targetPersonId !== props.personId) return
     error.value = err instanceof Error ? err.message : '话术生成失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (reqId === requestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -187,6 +209,10 @@ watch(
   () => [props.open, props.personId] as const,
   ([isOpen, pid], prev) => {
     const prevPid = prev?.[1]
+    if (prevPid !== undefined && pid !== prevPid) {
+      resetStateForPerson()
+      activeStyle.value = props.initialStyle
+    }
     if (isOpen) {
       if (!result.value || result.value.person_id !== pid || pid !== prevPid) {
         activeStyle.value = props.initialStyle

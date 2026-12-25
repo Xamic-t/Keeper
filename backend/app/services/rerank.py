@@ -11,23 +11,76 @@ v1.1.6 新增：
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import math
 import os
 import re
+import socket
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
 from app.config import settings
 from app.core.http import post_with_retry
+from app.services import settings as settings_service
 
 logger = logging.getLogger(__name__)
 
 _BIGRAM_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9]{2}$")
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9]{2,}")
+_BLOCKED_RERANK_HOSTS = frozenset(
+    {"localhost", "metadata", "metadata.internal", "metadata.google.internal"}
+)
+_BLOCKED_RERANK_SUFFIXES = (".localhost", ".local", ".internal")
+_MIN_TIMEOUT_S = 1.0
+_MAX_TIMEOUT_S = 60.0
+_DEFAULT_TIMEOUT_S = 8.0
+
+
+def _clamp_timeout_s(raw_timeout: float) -> float:
+    try:
+        val = float(raw_timeout)
+    except (TypeError, ValueError):
+        return _DEFAULT_TIMEOUT_S
+    if not math.isfinite(val):
+        return _DEFAULT_TIMEOUT_S
+    return max(_MIN_TIMEOUT_S, min(_MAX_TIMEOUT_S, val))
+
+
+def _is_forbidden_rerank_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return settings_service._is_forbidden_ip(ip_obj)
+
+
+def _validate_rerank_url(url: str) -> str | None:
+    """校验 Rerank 目标 URL：仅放行 http/https，拦截凭证与内网/回环/链路本地/元数据地址。"""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return "invalid_scheme"
+    if parsed.username or parsed.password:
+        return "userinfo_not_allowed"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "missing_host"
+    if host in _BLOCKED_RERANK_HOSTS or host.endswith(_BLOCKED_RERANK_SUFFIXES):
+        return "blocked_host"
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            packed = socket.inet_aton(host)
+        except OSError:
+            return None
+        ip_obj = ipaddress.IPv4Address(packed)
+    if _is_forbidden_rerank_ip(ip_obj):
+        return "blocked_private_ip"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +95,9 @@ class RerankProviderConfig:
     timeout_s: float = 8.0
     provider_kind: Literal["http", "heuristic"] = "http"
     extra_headers: dict[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "timeout_s", _clamp_timeout_s(self.timeout_s))
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +168,7 @@ def _parse_rerank_scores(body: dict[str, Any], doc_count: int) -> list[float] | 
             rel = float(raw_rel)
         except (KeyError, TypeError, ValueError):
             continue
-        if 0 <= idx < doc_count:
+        if 0 <= idx < doc_count and math.isfinite(rel):
             scores[idx] = max(0.0, min(rel, 1.0))
             matched += 1
     return scores if matched > 0 else None
@@ -162,6 +218,18 @@ class HttpCrossEncoderProvider:
         base = (self.config.base_url or "").strip().rstrip("/")
         path = "/" + self.config.endpoint_path.lstrip("/")
         url = f"{base}{path}"
+        block_reason = _validate_rerank_url(url)
+        if block_reason is not None:
+            logger.warning("rerank blocked provider=%s reason=%s", self.name, block_reason)
+            return RerankResult(
+                provider=self.name,
+                model=self.model,
+                scores=None,
+                ranking=list(range(doc_count)),
+                latency_ms=0,
+                degraded=True,
+                fallback_reason=block_reason,
+            )
         headers = {"Authorization": f"Bearer {self.config.api_key}"}
         if self.config.extra_headers:
             headers.update(self.config.extra_headers)
@@ -358,7 +426,7 @@ def resolve_comparison_config() -> RerankProviderConfig:
         base_url=base_url,
         api_key=api_key,
         endpoint_path=endpoint_path or "/rerank",
-        timeout_s=max(1.0, min(60.0, timeout_s)),
+        timeout_s=_clamp_timeout_s(timeout_s),
         provider_kind=kind,
     )
 
@@ -446,7 +514,11 @@ async def _run_with_fallback(
     fallback_to_heuristic: bool,
 ) -> RerankResult:
     res = await provider.score(query, documents, top_n=top_n)
-    if res.scores is not None or not fallback_to_heuristic:
+    if (
+        res.scores is not None
+        or not fallback_to_heuristic
+        or res.fallback_reason == "insufficient_input"
+    ):
         return res
     heuristic = HeuristicRerankProvider(
         name=f"{provider.name}:fallback",

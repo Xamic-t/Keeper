@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import re
 import subprocess
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
@@ -20,6 +21,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import BUSINESS_TZ, local_today
@@ -715,6 +717,7 @@ _FLYWHEEL_VALID_SUITES = frozenset({"harness", "rag", "extract", "recommend", "p
 _FLYWHEEL_DATASET_NAME = "flywheel-user-edits"
 _FLYWHEEL_DATASET_VERSION = "v1.0"
 _SAFE_TOKEN_MAX = 40
+_SAFE_ENUM_TOKEN_RE = re.compile(r"^[a-z0-9_-]+$")
 
 _KIND_PREFIX: dict[str, str] = {
     "category_drift": "CAT",
@@ -734,8 +737,9 @@ def _clean_enum_token(raw: Any) -> str:
     txt = str(raw or "").strip().lower()
     if not txt:
         return "none"
-    cleaned = "".join(ch for ch in txt if ch.isalnum() or ch in ("_", "-"))
-    return (cleaned or "unknown")[:_SAFE_TOKEN_MAX]
+    if not _SAFE_ENUM_TOKEN_RE.fullmatch(txt):
+        return "unknown"
+    return txt[:_SAFE_TOKEN_MAX]
 
 
 def _parse_transition_pair(raw: str) -> tuple[str, str] | None:
@@ -897,22 +901,23 @@ async def cluster_eval_candidates(
 
     for uid in user_ids:
         async with scoped_session(uid) as session:
-            logs = list(
-                (
-                    await session.execute(
-                        select(ExtractionLog).where(
-                            ExtractionLog.created_at >= start_utc,
-                            ExtractionLog.created_at < end_utc,
-                            ExtractionLog.user_edits.is_not(None),
-                        )
+            rows = (
+                await session.execute(
+                    select(
+                        ExtractionLog.user_edits,
+                        ExtractionLog.prompt_version,
+                        ExtractionLog.model_name,
+                        ExtractionLog.created_at,
+                    ).where(
+                        ExtractionLog.created_at >= start_utc,
+                        ExtractionLog.created_at < end_utc,
+                        ExtractionLog.user_edits.is_not(None),
                     )
                 )
-                .scalars()
-                .all()
-            )
-            for log in logs:
+            ).all()
+            for user_edits, prompt_version, model_name, created_at in rows:
                 total_logs_scanned += 1
-                for sig in extract_user_edit_signals(log.user_edits):
+                for sig in extract_user_edit_signals(user_edits):
                     bkey = (sig["kind"], sig["pattern_key"])
                     bucket = buckets.setdefault(
                         bkey,
@@ -930,14 +935,14 @@ async def cluster_eval_candidates(
                     )
                     bucket["occurrence_count"] += sig["count"]
                     bucket["tenants"].add(uid)
-                    if log.prompt_version:
-                        bucket["prompt_versions"].add(str(log.prompt_version)[:32])
-                    if log.model_name:
-                        bucket["models"].add(str(log.model_name)[:64])
-                    if log.created_at is not None and (
-                        bucket["last_seen_at"] is None or log.created_at > bucket["last_seen_at"]
+                    if prompt_version:
+                        bucket["prompt_versions"].add(str(prompt_version)[:32])
+                    if model_name:
+                        bucket["models"].add(str(model_name)[:64])
+                    if created_at is not None and (
+                        bucket["last_seen_at"] is None or created_at > bucket["last_seen_at"]
                     ):
-                        bucket["last_seen_at"] = log.created_at
+                        bucket["last_seen_at"] = created_at
 
     # 查询全局 eval_cases 判断哪些聚类已升格
     candidate_keys = [build_candidate_key(k, p) for (k, p) in buckets]
@@ -1043,6 +1048,31 @@ async def promote_eval_candidate(
     if suite not in _FLYWHEEL_VALID_SUITES:
         raise AppError(ErrorCode.VALIDATION_ERROR, f"不支持的评测套件：{suite}", status_code=400)
 
+    clean_kind = (kind or "").strip()
+    clean_pattern = (pattern_key or "").strip()
+    if clean_kind not in _KIND_PREFIX:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR, f"不支持的候选类型：{clean_kind}", status_code=400
+        )
+    if not clean_pattern:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "pattern_key 不能为空", status_code=400)
+
+    expected_key = build_candidate_key(clean_kind, clean_pattern)
+    provided_key = (candidate_key or "").strip()
+    if provided_key and provided_key != expected_key:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "candidate_key 与 kind/pattern_key 不匹配",
+            status_code=400,
+        )
+    if case_code is not None and case_code.strip() and case_code.strip() != expected_key:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "case_code 必须与服务端派生的 candidate_key 一致",
+            status_code=400,
+        )
+    resolved_code = expected_key
+
     if dataset_id is not None:
         ds = await session.get(EvalDataset, dataset_id)
         if ds is None:
@@ -1058,19 +1088,27 @@ async def promote_eval_candidate(
             )
         ).scalar_one_or_none()
         if ds is None:
-            ds = EvalDataset(
-                suite=suite,
-                name=_FLYWHEEL_DATASET_NAME,
-                version=_FLYWHEEL_DATASET_VERSION,
-                kind="regression",
-                description="线上 user_edits 高频纠偏聚类自动升格回归集（零原文隐私）",
-            )
-            session.add(ds)
-            await session.flush()
-
-    resolved_code = (case_code or candidate_key).strip()[:64]
-    if not resolved_code:
-        raise AppError(ErrorCode.VALIDATION_ERROR, "candidate_key 不能为空", status_code=400)
+            try:
+                async with session.begin_nested():
+                    ds = EvalDataset(
+                        suite=suite,
+                        name=_FLYWHEEL_DATASET_NAME,
+                        version=_FLYWHEEL_DATASET_VERSION,
+                        kind="regression",
+                        description="线上 user_edits 高频纠偏聚类自动升格回归集（零原文隐私）",
+                    )
+                    session.add(ds)
+                    await session.flush()
+            except IntegrityError:
+                ds = (
+                    await session.execute(
+                        select(EvalDataset).where(
+                            EvalDataset.suite == suite,
+                            EvalDataset.name == _FLYWHEEL_DATASET_NAME,
+                            EvalDataset.version == _FLYWHEEL_DATASET_VERSION,
+                        )
+                    )
+                ).scalar_one()
 
     existing = (
         await session.execute(
@@ -1088,32 +1126,32 @@ async def promote_eval_candidate(
             "dataset_id": ds.id,
             "case_id": existing.id,
             "case_code": existing.case_code,
-            "candidate_key": candidate_key,
+            "candidate_key": resolved_code,
             "status": "promoted",
         }
 
     safe_from = _clean_enum_token(from_value) if from_value else "unknown"
     safe_to = _clean_enum_token(to_value) if to_value else "unknown"
-    resolved_title = (title or _candidate_title(kind, safe_from, safe_to)).strip()[:120]
+    resolved_title = (title or _candidate_title(clean_kind, safe_from, safe_to)).strip()[:120]
     resolved_tags = list(
         dict.fromkeys(
             str(t).strip()[:32]
-            for t in (tags or ["flywheel", "user_edits", kind, safe_from])
+            for t in (tags or ["flywheel", "user_edits", clean_kind, safe_from])
             if str(t).strip()
         )
     )
     assertions: dict[str, Any] = {
         "flywheel_source": "user_edits",
-        "kind": kind,
-        "pattern_key": pattern_key[:80],
+        "kind": clean_kind,
+        "pattern_key": clean_pattern[:80],
     }
-    if kind == "category_drift":
+    if clean_kind == "category_drift":
         assertions["expected_category"] = safe_to
         assertions["avoid_category"] = safe_from
-    elif kind == "layer_drift":
+    elif clean_kind == "layer_drift":
         assertions["expected_layer"] = safe_to
         assertions["avoid_layer"] = safe_from
-    elif kind == "scene_role_drift":
+    elif clean_kind == "scene_role_drift":
         assertions["expected_scene_role"] = safe_to
     else:
         assertions["flagged_category"] = safe_from
@@ -1127,9 +1165,9 @@ async def promote_eval_candidate(
         fixture_seed={},
         input_payload={
             "source": "user_edits_flywheel",
-            "candidate_key": candidate_key[:64],
-            "kind": kind,
-            "pattern_key": pattern_key[:80],
+            "candidate_key": resolved_code,
+            "kind": clean_kind,
+            "pattern_key": clean_pattern[:80],
             "from_value": safe_from,
             "to_value": safe_to,
             "occurrence_count": max(1, int(occurrence_count)),
@@ -1139,14 +1177,38 @@ async def promote_eval_candidate(
         judge_rubric="验证高频纠偏模式不再复现，输出类别与分层符合预期规范。",
         is_active=True,
     )
-    session.add(case)
+    try:
+        async with session.begin_nested():
+            session.add(case)
+            await session.flush()
+    except IntegrityError:
+        existing_race = (
+            await session.execute(
+                select(EvalCase).where(
+                    EvalCase.dataset_id == ds.id,
+                    EvalCase.case_code == resolved_code,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_race is None:
+            raise
+        return {
+            "promoted": True,
+            "created": False,
+            "dataset_id": ds.id,
+            "case_id": existing_race.id,
+            "case_code": existing_race.case_code,
+            "candidate_key": resolved_code,
+            "status": "promoted",
+        }
+
     await session.commit()
     await session.refresh(case)
     logger.info(
         "eval_flywheel_promoted case_id=%s suite=%s kind=%s",
         case.id,
         ds.suite,
-        kind,
+        clean_kind,
     )
     return {
         "promoted": True,
@@ -1154,6 +1216,6 @@ async def promote_eval_candidate(
         "dataset_id": ds.id,
         "case_id": case.id,
         "case_code": case.case_code,
-        "candidate_key": candidate_key,
+        "candidate_key": resolved_code,
         "status": "promoted",
     }
