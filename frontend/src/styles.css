@@ -368,6 +368,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.fc .fc-daygrid-day-number {
+  width: 100%;
+  display: block;
+  padding: 3px 5px;
+}
+
 .cal-pill {
   display: block;
   max-width: 100%;

@@ -26,6 +26,8 @@ class TemplateOut(BaseModel):
     detail: str | None = None
     position: int
     is_active: bool
+    rrule: str = "FREQ=DAILY"
+    person_id: int | None = None
     created_at: datetime
 
 
@@ -33,6 +35,8 @@ class TemplateCreateIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     detail: str | None = Field(default=None, max_length=2000)
     position: int | None = Field(default=None, ge=0, le=20)
+    rrule: str = Field(default="FREQ=DAILY", max_length=255)
+    person_id: int | None = None
 
 
 class TemplateUpdateIn(BaseModel):
@@ -40,6 +44,8 @@ class TemplateUpdateIn(BaseModel):
     detail: str | None = Field(default=None, max_length=2000)
     position: int | None = Field(default=None, ge=0, le=20)
     is_active: bool | None = None
+    rrule: str | None = Field(default=None, max_length=255)
+    person_id: int | None = None
 
 
 def _out(item: TodoTemplate) -> TemplateOut:
@@ -49,6 +55,8 @@ def _out(item: TodoTemplate) -> TemplateOut:
         detail=item.detail,
         position=item.position,
         is_active=item.is_active,
+        rrule=item.rrule,
+        person_id=item.person_id,
         created_at=item.created_at,
     )
 
@@ -81,6 +89,8 @@ async def create_template(
         title=payload.title,
         detail=payload.detail,
         position=payload.position,
+        rrule=payload.rrule,
+        person_id=payload.person_id,
     )
     return ok(_out(item))
 

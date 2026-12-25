@@ -6,6 +6,25 @@
 
 ---
 
+## [1.1.2] - 2026-12-25
+
+### Added（日历 × 今日 × 待办三端打通 + 类苹果闹钟/日历重复规则 · Migration `0035`）
+- **Migration `0035` & 后端重复规则引擎**：
+  - `todos` 新增 `rrule`、`lunar`、`recur_end_on`、`parent_todo_id`、`due_time` 及部分索引 `ix_todos_parent_todo_id`；`todo_templates` 新增 `rrule DEFAULT 'FREQ=DAILY'`、`person_id`（开发库与测试库双库可逆验证通过）；
+  - 新建 `backend/app/services/recurrence.py`（零 `fastapi` 依赖，基于 `python-dateutil` + `lunar-python`），统一支持日/工作日/周多选/月(含月末夹紧)/年(公历与农历闰月安全锚点) 及 `COUNT`/`UNTIL`/`recur_end_on`，并替换 `event.py` 原始 `rrulestr` 消除 DoS 与 `UNTIL=...Z` 崩溃风险；
+  - 勾选重复待办保留历史已完成记录，并通过 `SELECT ... FOR UPDATE` + `pg_advisory_xact_lock` 并发安全地自动生成下一期 `next_todo`；支持 `PATCH /api/todos/{id}` `scope="single"|"all"` 系列同步编辑。
+- **前端统一新建与三端秒同步**：
+  - 新建 `frontend/src/stores/schedule.ts` 统一日历、今日与待办本地状态，零 `await load()` 列表跳动；
+  - 新建苹果闹钟同款 `RecurrencePicker.vue` 与统一 `ScheduleEditSheet.vue`（顶部切待办/日程，内置重复规则、时间、人物与常驻固定待办），移除设置页冗余模板 CRUD 表单（保留行业场景包一键套用）；
+  - `CalendarView.vue` 升级月/周/日程三视图、日期格 `+` 新建、拖拽改期（重复项弹窗选改单次或全部）与侧栏直接勾选/编辑/删除。
+
+### Verification
+- Migration `0035` 升级/回滚/再升级通过、`ruff` 0 错、`check_api_docs.py` **169/169 端点零漂移**、后端 `pytest` **962 passed**；
+- 前端 `vue-tsc` 0 错、`vitest` **135 passed**、`vite build`（PWA）通过；
+- 独立 Strict Code Review 检出 2 P0 / 6 P1 / 7 P2 并 100% 清零+补齐回归单测；真机浏览器 QA 5/5 PASS（`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.1] - 2026-12-25
 
 ### Added（微信聊天记录 100% 合法导入 + 数据可携带导出全链路）

@@ -12,7 +12,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.models.person import Person
 from app.models.todo_template import TodoTemplate
+from app.services import recurrence
 from app.services import todo as todo_service
 
 MAX_TEMPLATES = 20
@@ -46,13 +48,19 @@ async def create_template(
     title: str,
     detail: str | None = None,
     position: int | None = None,
+    rrule: str = "FREQ=DAILY",
+    person_id: int | None = None,
 ) -> TodoTemplate:
-    """新增一条模板。上限 20 条——模板是"每天固定做的几件事"，不是任务清单。"""
+    """新增一条模板。上限 20 条——模板是"按周期固定做的几件事"，不是任务清单。"""
     total = (await session.execute(select(func.count()).select_from(TodoTemplate))).scalar_one()
     if total >= MAX_TEMPLATES:
         raise AppError(
             ErrorCode.VALIDATION_ERROR, f"最多 {MAX_TEMPLATES} 条模板", status_code=400
         )
+
+    normalized_rrule = recurrence.validate_rrule(rrule)
+    if person_id is not None and await session.get(Person, person_id) is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     if position is None:
         position = (
@@ -65,6 +73,8 @@ async def create_template(
         detail=detail,
         position=max(0, int(position)),
         is_active=True,
+        rrule=normalized_rrule,
+        person_id=person_id,
     )
     session.add(template)
     await session.commit()
@@ -74,12 +84,12 @@ async def create_template(
 async def update_template(
     session: AsyncSession, template_id: int, changes: dict[str, object]
 ) -> TodoTemplate:
-    """改标题/备注/顺序/启停。`is_active=false` 与 DELETE 等价。"""
+    """改标题/备注/顺序/启停/重复规则/关联联系人。`is_active=false` 与 DELETE 等价。"""
     template = await session.get(TodoTemplate, template_id)
     if template is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条模板", status_code=404)
 
-    for key in ("title", "detail", "position", "is_active"):
+    for key in ("title", "detail", "position", "is_active", "rrule", "person_id"):
         if key not in changes:
             continue
         value = changes[key]
@@ -93,6 +103,19 @@ async def update_template(
             template.position = value
         elif key == "is_active":
             template.is_active = bool(value)
+        elif key == "rrule":
+            if not isinstance(value, str):
+                raise AppError(ErrorCode.VALIDATION_ERROR, "重复规则不能为空", status_code=400)
+            template.rrule = recurrence.validate_rrule(value)
+        elif key == "person_id":
+            if value is None:
+                template.person_id = None
+            elif isinstance(value, int):
+                if await session.get(Person, value) is None:
+                    raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+                template.person_id = value
+            else:
+                raise AppError(ErrorCode.VALIDATION_ERROR, "联系人 ID 不合法", status_code=400)
         else:
             template.detail = value if isinstance(value, str) else None
 

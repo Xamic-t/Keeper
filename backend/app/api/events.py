@@ -4,7 +4,7 @@
 """
 
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
@@ -26,6 +26,7 @@ class CalendarItemOut(BaseModel):
     person_id: int | None = None
     event_id: int | None = None
     lunar: bool = False
+    rrule: str | None = None
 
 
 class LunarIn(BaseModel):
@@ -39,7 +40,7 @@ class EventCreateIn(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     occurs_on: date
     person_id: int | None = None
-    rrule: str | None = Field(default=None, max_length=200)
+    rrule: str | None = Field(default=None, max_length=255)
     lunar: LunarIn | None = None
 
 
@@ -48,9 +49,10 @@ class EventUpdateIn(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=100)
     occurs_on: date | None = None
     person_id: int | None = None
-    rrule: str | None = Field(default=None, max_length=200)
+    rrule: str | None = Field(default=None, max_length=255)
     lunar: LunarIn | None = None
     is_done: bool | None = None
+    scope: Literal["single", "all"] | None = None
 
 
 @router.get("", response_model=DataResponse[list[CalendarItemOut]], summary="日历范围查询")
@@ -72,6 +74,7 @@ async def list_events(
                 person_id=item.person_id,
                 event_id=item.event_id,
                 lunar=item.lunar,
+                rrule=item.rrule,
             )
             for item in items
         ]

@@ -32,6 +32,11 @@ class TaskItemOut(BaseModel):
     detail: str | None = None
     remind_policy: str | None = None
     remind_offsets: list[int] | None = None
+    rrule: str | None = None
+    lunar: bool = False
+    recur_end_on: date | None = None
+    parent_todo_id: int | None = None
+    due_time: str | None = None
 
 
 class PendingPreviewOut(BaseModel):
@@ -85,6 +90,11 @@ def _today_out(view: TodayView) -> TodayOut:
                 detail=item.detail,
                 remind_policy=item.remind_policy,
                 remind_offsets=item.remind_offsets,
+                rrule=item.rrule,
+                lunar=item.lunar,
+                recur_end_on=item.recur_end_on,
+                parent_todo_id=item.parent_todo_id,
+                due_time=item.due_time,
             )
             for item in view.tasks
         ],

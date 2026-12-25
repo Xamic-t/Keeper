@@ -52,8 +52,9 @@
 | `lunar_to_solar` | 农历转公历 | `expand_events` |
 | `get_festivals` | 某年的节日与节气 | `expand_events` |
 | `expand_events` | 把事件展开到日期范围 | `list_events` |
-| `list_events` | 日历查询 | `GET /api/events` |
+| `list_events` | 日历查询（含 `rrule` 标识） | `GET /api/events` |
 | `create_event` | 新增事件 | `POST /api/events` |
+| `update_event` | 改事件（支持拖拽改期；重复日程仅支持修改整个系列，显式 `scope="single"` 返回 400） | `PATCH /api/events/{event_id}` |
 
 ---
 
@@ -101,7 +102,7 @@
 4) **OUTPUT** —— `[{date, title, type, person_id, color}]`。
 5) **HAPPY** ——
    - 查 `events WHERE occurs_on BETWEEN start AND end OR rrule IS NOT NULL`
-   - 有 `rrule` → 用 `dateutil.rrule` 展开到范围内
+   - 有 `rrule` → 用 `services/recurrence.expand_occurrences` 有界展开到范围内（支持月末钳位、`UNTIL=...Z` 与 `MAX_ITEMS` 提前终止）
    - `type='birthday'` 且农历 → 逐年 `lunar_to_solar`
    - 合并 `get_festivals(start.year)` 和 `get_festivals(end.year)`
    - 按日期排序
@@ -127,6 +128,17 @@
 
 ---
 
+#### `update_event(session, event_id, changes, scope=None) -> Event`
+
+1) **WHAT** —— 修改事件内容或拖拽改期；重复日程仅支持修改整个系列（不创建无排除日期的重复副本）。
+2) **WHO** —— `PATCH /api/events/{event_id}`。
+3) **INPUT** —— `event_id`、`changes`（`type/title/occurs_on/rrule/lunar/person_id/is_done`）、可选 `scope: "single" | "all"`。
+4) **OUTPUT** —— 更新后的 `Event`。
+5) **HAPPY** —— 校验类型/归属/RRULE → 原地更新 → 同步农历生日与纠偏审计 → commit。
+6) **EDGE** —— 事件不存在或跨用户返回 404；已撤销（`revoked`）事件返回 400 `INVALID_STATE`；对重复日程显式传 `scope="single"` 返回 400 `VALIDATION_ERROR`；非重复事件传 `scope=None|"single"|"all"` 均原地更新。
+
+---
+
 ## 6. 验收标准
 
 | # | 检查 | 怎么验 |
@@ -144,3 +156,4 @@
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+| 2026-12-25 | v1.1 | v1.1.2：`CalendarItem` 暴露 `rrule`，`update_event` 支持拖拽改期与可选 `scope: single\|all` |

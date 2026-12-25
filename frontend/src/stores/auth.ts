@@ -8,6 +8,7 @@ import type { UserOut } from '@/api/types'
 import { clearPendingSharePayload } from '@/lib/shareTarget'
 import { usePersonsStore } from '@/stores/persons'
 import { useProductsStore } from '@/stores/products'
+import { useScheduleStore } from '@/stores/schedule'
 import { useTodayStore } from '@/stores/today'
 import { useTodayBadgeStore } from '@/stores/todayBadge'
 
@@ -43,6 +44,7 @@ export const useAuthStore = defineStore('auth', () => {
     // checked 保持 true：会话确实无效，没必要再拿 /auth/me 试一次
     checked.value = true
     useTodayStore().reset()
+    useScheduleStore().reset()
     usePersonsStore().reset()
     useProductsStore().reset()
     useTodayBadgeStore().reset()

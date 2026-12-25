@@ -8,12 +8,16 @@
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     Date,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
+    String,
     Text,
     func,
     text,
@@ -39,6 +43,11 @@ class Todo(SQLModel, table=True):
         ),
         Index("ix_todo_user_status_due", "user_id", "status", "due_date"),
         Index("ix_todo_person", "person_id"),
+        Index(
+            "ix_todos_parent_todo_id",
+            "parent_todo_id",
+            postgresql_where=text("parent_todo_id IS NOT NULL"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -73,6 +82,22 @@ class Todo(SQLModel, table=True):
             ARRAY(Integer), nullable=False, server_default=text("'{0}'::int[]")
         ),
     )
+    # v1.1.2（迁移 0035）：Apple 风格重复规则、农历年重复、重复截止日、系列根 ID 与当日时间
+    rrule: str | None = Field(default=None, sa_column=Column(String(255), nullable=True))
+    lunar: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
+    )
+    recur_end_on: date | None = Field(default=None, sa_column=Column(Date, nullable=True))
+    parent_todo_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            BigInteger,
+            ForeignKey("todos.id", name="fk_todos_parent_todo_id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    due_time: str | None = Field(default=None, sa_column=Column(String(5), nullable=True))
     done_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
