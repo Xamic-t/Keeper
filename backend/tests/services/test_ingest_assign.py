@@ -95,7 +95,7 @@ async def test_extract_forced_person_overrides_model_guess(
                 "content": "喜欢喝茶",
                 "category": "preference",
                 "confidence": 0.9,
-                "evidence": "他说最近都在喝单丛",
+                "evidence": "王姐喜欢喝茶",
             }
         ],
         "events": [],

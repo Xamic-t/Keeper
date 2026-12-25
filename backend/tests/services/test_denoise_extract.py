@@ -35,7 +35,8 @@ def test_v5_prompt_untouched_and_v6_active() -> None:
     assert (prompts_dir / "v6_extract.md").exists()
     assert (prompts_dir / "v7_extract.md").exists()
     assert (prompts_dir / "v8_extract.md").exists()
-    assert extract_service.PROMPT_VERSION == "v8"
+    assert (prompts_dir / "v9_extract.md").exists()
+    assert extract_service.PROMPT_VERSION == "v9"
 
 
 def test_ten_bakery_noise_messages_intercepted_and_mixed_messages_pass() -> None:

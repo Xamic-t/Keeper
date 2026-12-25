@@ -6,6 +6,20 @@
 
 ---
 
+## [1.1.5] - 2026-12-26
+
+### Added（【评测驱动第 2 轮】RAG + 知识库 + 记忆清洗迭代）
+- **混合 RRF 检索与前置硬过滤（`rag.py`）**：升级 BM25 词法 + pgvector 稠密向量 RRF 融合检索，新增 Query 意图改写与价格/在售/查询侧隐性禁忌硬过滤（`COALESCE` 区间严滤 + `糖/乳制品/海鲜/过敏不耐` 映射零穿透），修复 `_keyword_search` 20 条硬截断与向量命中漏召回；新增 `catalog_chunks` 自动增量重索引任务（`jobs/catalog_reindex.py`）。
+- **通用知识库扩充与 `v9_extract.md`**：`general_knowledge.py` 扩充至 32 条商务礼仪/茶酒/节令知识；新建 `backend/prompts/v9_extract.md`（保留 `v8_extract.md` 不动），修复否定反转 Bad Case #3 并在生产抽取路径启用原句证据校验。
+- **语义去重与半衰期整理（`memory_cleanup.py`）**：新增 RLS 安全事实语义去重（含正负极性保护与数值差异保护，绝不衰减/撤销禁忌、永久及高风险事实）并挂入 `jobs/daily.py`。
+- **评测验证与台账**：实跑 `rag` / `preference` / `extraction` 套件入库 PG（runs #29–#36，花费 <¥0.05）并写入 `docs/评测记录/AI引擎迭代实验台账.md`：`rag Recall@5 1.0000 (+0.0741)`、`MRR 0.9259 (+0.0617)`、`preference Recall@3 1.0000`、`extraction v9 pass@1 1.0000`，Taboo Veto 恒为 **`0.0%`**。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **170/170 端点零漂移**、后端全量 + 回归复验 **993 passed**；
+- 独立 Strict Code Review（`v115-reviewer`）检出 0 P0 / 4 P1 / 5 P2 并 100% 清零+补齐 6 条回归单测。
+
+---
+
 ## [1.1.4] - 2026-12-26
 
 ### Added（【评测驱动第 1 轮】Harness 提速翻倍 + Prompt 精准度迭代）
