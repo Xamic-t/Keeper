@@ -324,9 +324,14 @@ class SyncEngine:
 
         self.flush_retry_queue()
         active_scanner = scanner or WindowsLocalDbScanner(self.config.mode_b_db_path)
+        watermarks: dict[str, int] = {
+            conv_key: int(cursor)
+            for conv_key, cursor in self.store.list_watermarks().items()
+            if cursor.isdigit()
+        }
 
         try:
-            conversations = active_scanner.scan_incremental()
+            conversations = active_scanner.scan_incremental(watermarks=watermarks)
         except SchemaVersionMismatchError:
             self.circuit_broken = True
             self.tray_status = TrayStatus.YELLOW

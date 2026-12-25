@@ -202,3 +202,144 @@ def test_mode_b_version_change_circuit_breaker_halts_retries() -> None:
         assert engine.tray_status == TrayStatus.GREEN
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_mode_b_passes_persisted_watermarks_to_scan_incremental() -> None:
+    """回归测试：run_mode_b_scan_once 必须将持久化数值水位传入 scan_incremental(watermarks=...)。"""
+    tmp = Path(tempfile.mkdtemp(prefix="keeper_sync_m6b_wm_"))
+    try:
+        db_file = tmp / "MSG0.db"
+        _create_mock_wechat_db(db_file)
+
+        pushed: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/sync/whitelist":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "sync_scope": "core_only",
+                            "auto_discover_new": False,
+                            "items": [
+                                {
+                                    "person_id": 10,
+                                    "nickname": "王姐",
+                                    "aliases": [],
+                                    "platform_ids": {"wechat": "wxid_wangjie"},
+                                    "circle": "core",
+                                }
+                            ],
+                        }
+                    },
+                )
+            if request.url.path == "/api/sync/messages":
+                pushed.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(
+                    200,
+                    json={"data": {"scanned": 1, "duplicated": 0, "denoised": 0, "pending_created": 1}},
+                )
+            return httpx.Response(404)
+
+        store = LocalStore(tmp / "state.db")
+        # 模拟同时存在 Mode A 的非数字指纹游标，验证不会被误当成 int 崩溃
+        store.set_watermark("wechat:wxid_mode_a_hex", "a1b2c3d4deadbeef")
+        store.save_config(
+            SyncConfig(
+                server_url="http://mock.keeper",
+                device_token="ks_1_" + "e" * 48,
+                mode=CaptureMode.MODE_B.value,
+                blacklist=["妈妈"],
+                block_group_chats=True,
+                mode_b_db_path=str(db_file),
+            )
+        )
+        engine = SyncEngine(
+            store,
+            client_factory=lambda u, t: SyncApiClient(u, t, transport=httpx.MockTransport(handler)),
+        )
+
+        received_watermarks: list[dict[str, int] | None] = []
+
+        class SpyScanner(WindowsLocalDbScanner):
+            def scan_incremental(
+                self,
+                *,
+                watermarks: dict[str, int] | None = None,
+                max_rows: int = 500,
+            ) -> list[Any]:
+                received_watermarks.append(dict(watermarks) if watermarks is not None else None)
+                return super().scan_incremental(watermarks=watermarks, max_rows=max_rows)
+
+        scanner = SpyScanner(db_file)
+
+        # 第一次扫描：无数值水位，传入空 dict（跳过非数字指纹游标）
+        engine.run_mode_b_scan_once(scanner=scanner)
+        assert received_watermarks[0] == {}
+        assert len(pushed) == 1
+
+        # 第二次扫描：必须透传持久化后的水位 {"wechat:wxid_wangjie": 1}
+        engine.run_mode_b_scan_once(scanner=scanner)
+        assert received_watermarks[1] == {"wechat:wxid_wangjie": 1}
+        assert len(pushed) == 1
+
+        # 写入 localId=5 后第三次扫描：仍带水位 1，推送后推进到 5
+        conn = sqlite3.connect(str(db_file))
+        conn.execute(
+            "INSERT INTO MSG (localId, Type, CreateTime, StrTalker, StrContent, IsSender) "
+            "VALUES (5, 1, 1765610999, 'wxid_wangjie', '周六确认地址', 0)"
+        )
+        conn.commit()
+        conn.close()
+
+        engine.run_mode_b_scan_once(scanner=scanner)
+        assert received_watermarks[2] == {"wechat:wxid_wangjie": 1}
+        assert len(pushed) == 2
+
+        engine.run_mode_b_scan_once(scanner=scanner)
+        assert received_watermarks[3] == {"wechat:wxid_wangjie": 5}
+        assert len(pushed) == 2
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_mode_b_scan_incremental_advances_past_max_rows_with_watermarks() -> None:
+    """超过 max_rows 历史消息时，凭 watermarks 仍能持续扫出更新的增量消息。"""
+    tmp = Path(tempfile.mkdtemp(prefix="keeper_sync_m6b_page_"))
+    try:
+        db_file = tmp / "MSG_many.db"
+        conn = sqlite3.connect(str(db_file))
+        conn.executescript(
+            """
+            CREATE TABLE Contact (UserName TEXT PRIMARY KEY, Remark TEXT, NickName TEXT);
+            CREATE TABLE MSG (
+                localId INTEGER PRIMARY KEY,
+                Type INTEGER NOT NULL,
+                CreateTime INTEGER NOT NULL,
+                StrTalker TEXT NOT NULL,
+                StrContent TEXT NOT NULL,
+                IsSender INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO Contact (UserName, Remark, NickName) VALUES ('wxid_wangjie', '王姐', '王女士');
+            """
+        )
+        for i in range(1, 8):
+            conn.execute(
+                "INSERT INTO MSG (localId, Type, CreateTime, StrTalker, StrContent, IsSender) "
+                "VALUES (?, 1, ?, 'wxid_wangjie', ?, 0)",
+                (i, 1765610000 + i * 10, f"第{i}条消息"),
+            )
+        conn.commit()
+        conn.close()
+
+        scanner = WindowsLocalDbScanner(db_file)
+        batch1 = scanner.scan_incremental(watermarks={}, max_rows=3)
+        assert [m.msg_id for m in batch1[0].messages] == ["1", "2", "3"]
+
+        batch2 = scanner.scan_incremental(watermarks={"wechat:wxid_wangjie": 3}, max_rows=3)
+        assert [m.msg_id for m in batch2[0].messages] == ["4", "5", "6"]
+
+        batch3 = scanner.scan_incremental(watermarks={"wechat:wxid_wangjie": 6}, max_rows=3)
+        assert [m.msg_id for m in batch3[0].messages] == ["7"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

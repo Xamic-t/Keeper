@@ -98,22 +98,21 @@ class WindowsLocalDbScanner:
                     contact_names = {}
 
             try:
-                rows = conn.execute(
+                cursor = conn.execute(
                     """
                     SELECT localId, Type, CreateTime, StrTalker, StrContent, IsSender
                     FROM MSG
                     WHERE Type = 1
                     ORDER BY localId ASC
-                    LIMIT ?
-                    """,
-                    (max_rows,),
-                ).fetchall()
+                    """
+                )
             except sqlite3.DatabaseError as exc:
                 raise SchemaVersionMismatchError(CIRCUIT_BREAKER_NOTICE) from exc
 
             wm = watermarks or {}
             grouped: dict[str, list[ChatMessage]] = {}
-            for row in rows:
+            emitted = 0
+            for row in cursor:
                 talker = str(row["StrTalker"] or "").strip()
                 content = str(row["StrContent"] or "").strip()
                 if not talker or not content:
@@ -139,6 +138,9 @@ class WindowsLocalDbScanner:
                         msg_id=str(local_id),
                     )
                 )
+                emitted += 1
+                if emitted >= max_rows:
+                    break
 
             conversations: list[CapturedConversation] = []
             for talker, msgs in grouped.items():

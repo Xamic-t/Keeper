@@ -1,4 +1,4 @@
-"""最小权限同步 HTTP 客户端：只调 `/api/sync/whitelist` 与 `/api/sync/messages`。"""
+"""最小权限同步 HTTP 客户端：仅调 `/api/sync/whitelist`、`/api/sync/messages` 与 `/api/sync/ingest-quick`。"""
 
 import logging
 from typing import Any
@@ -102,5 +102,54 @@ class SyncApiClient:
             data.get("duplicated", 0),
             data.get("denoised", 0),
             data.get("pending_created", 0),
+        )
+        return dict(data)
+
+    def ingest_quick(
+        self,
+        text: str,
+        *,
+        source: str = "desktop_hotkey",
+        self_names: list[str] | None = None,
+        person_id: int | None = None,
+    ) -> dict[str, Any]:
+        """推送多选复制的聊天文本至快速投喂端点（POST /api/sync/ingest-quick）。"""
+        if not self.device_token:
+            raise TokenRevokedError("尚未填写设备配对令牌")
+        if not text or not text.strip():
+            raise ValueError("快速投喂文本不能为空")
+
+        payload: dict[str, Any] = {
+            "text": text,
+            "source": source,
+        }
+        if self_names:
+            cleaned_names = [name.strip() for name in self_names if name and name.strip()]
+            if cleaned_names:
+                payload["self_names"] = cleaned_names
+        if person_id is not None:
+            payload["person_id"] = person_id
+
+        url = f"{self.server_url}/api/sync/ingest-quick"
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
+                resp = client.post(url, headers=self._headers(), json=payload)
+        except httpx.HTTPError as exc:
+            raise NetworkSyncError(f"快速投喂连接失败: {type(exc).__name__}") from exc
+
+        if resp.status_code == 401:
+            raise TokenRevokedError("同步令牌无效或已被手机端远程吊销，请重新配对")
+        if resp.status_code >= 500:
+            raise NetworkSyncError(f"云端临时不可用 ({resp.status_code})")
+        if resp.status_code not in (200, 201):
+            raise NetworkSyncError(f"快速投喂被拒绝 ({resp.status_code})")
+
+        data = (resp.json() or {}).get("data") or {}
+        logger.info(
+            "pushed quick ingest source=%s raw_input_id=%s message_count=%s status=%s",
+            source,
+            data.get("raw_input_id"),
+            data.get("message_count", 0),
+            data.get("status", ""),
         )
         return dict(data)

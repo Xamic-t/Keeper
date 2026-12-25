@@ -1,8 +1,15 @@
 """数据模型与状态定义（完全独立于主服务，零耦合）。"""
 
+import sys
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+
+
+def default_hotkey(platform: str | None = None) -> str:
+    """按操作系统返回默认全局剪贴板捕获快捷键。"""
+    target = platform if platform is not None else sys.platform
+    return "Cmd+Shift+K" if target == "darwin" else "Ctrl+Shift+K"
 
 
 class TrayStatus(StrEnum):
@@ -59,7 +66,9 @@ class SyncConfig:
     block_group_chats: bool = True
     blacklist: list[str] = field(default_factory=list)
     autostart: bool = False
-    hotkey: str = "Ctrl+Shift+K"
+    hotkey: str = field(default_factory=default_hotkey)
+    clipboard_hotkey_enabled: bool = True
+    self_names: list[str] = field(default_factory=list)
     mode_b_db_path: str = ""
     mode_b_interval_minutes: int = 10
 
@@ -73,12 +82,19 @@ class SyncConfig:
             "blacklist": list(self.blacklist),
             "autostart": self.autostart,
             "hotkey": self.hotkey,
+            "clipboard_hotkey_enabled": self.clipboard_hotkey_enabled,
+            "self_names": list(self.self_names),
             "mode_b_db_path": self.mode_b_db_path,
             "mode_b_interval_minutes": self.mode_b_interval_minutes,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SyncConfig":
+        raw_self_names = data.get("self_names") or []
+        if isinstance(raw_self_names, str):
+            raw_self_names = [
+                part.strip() for part in raw_self_names.replace("，", ",").split(",")
+            ]
         return cls(
             server_url=str(data.get("server_url") or "http://127.0.0.1:8000").strip(),
             device_token=str(data.get("device_token") or "").strip(),
@@ -87,7 +103,9 @@ class SyncConfig:
             block_group_chats=bool(data.get("block_group_chats", True)),
             blacklist=[str(x).strip() for x in (data.get("blacklist") or []) if str(x).strip()],
             autostart=bool(data.get("autostart", False)),
-            hotkey=str(data.get("hotkey") or "Ctrl+Shift+K"),
+            hotkey=str(data.get("hotkey") or default_hotkey()).strip() or default_hotkey(),
+            clipboard_hotkey_enabled=bool(data.get("clipboard_hotkey_enabled", True)),
+            self_names=[str(x).strip() for x in raw_self_names if str(x).strip()],
             mode_b_db_path=str(data.get("mode_b_db_path") or "").strip(),
             mode_b_interval_minutes=max(5, min(60, int(data.get("mode_b_interval_minutes", 10)))),
         )
