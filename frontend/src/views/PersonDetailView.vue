@@ -50,6 +50,9 @@ const PersonEditSheet = defineAsyncComponent(
 const PersonLedgerSheet = defineAsyncComponent(
   () => import('@/components/person/PersonLedgerSheet.vue'),
 )
+const FollowupScriptSheet = defineAsyncComponent(
+  () => import('@/components/person/FollowupScriptSheet.vue'),
+)
 
 interface TimelineItem {
   at: string
@@ -130,6 +133,8 @@ const editSheetOpen = ref(false)
 const editSheetMounted = ref(false)
 const ledgerSheetOpen = ref(false)
 const ledgerSheetMounted = ref(false)
+const followupSheetOpen = ref(false)
+const followupSheetMounted = ref(false)
 const manualFactOpen = ref(false)
 const showTagAdder = ref(false)
 const editingFactId = ref<number | null>(null)
@@ -273,6 +278,7 @@ const profileValues = computed<Record<string, unknown>>(
 )
 
 const moreMenuItems = computed<MenuItem[]>(() => [
+  { key: 'followup_script', label: '生成跟进话术', icon: 'chat' },
   { key: 'ingest_for_person', label: '给 TA 投喂', icon: 'photos' },
   {
     key: 'toggle_circle',
@@ -599,6 +605,11 @@ function openLedgerSheet() {
   ledgerSheetOpen.value = true
 }
 
+function openFollowupSheet() {
+  followupSheetMounted.value = true
+  followupSheetOpen.value = true
+}
+
 async function onArchiveSaved() {
   await load({ silent: true })
   void listPaneRef.value?.reload()
@@ -831,6 +842,7 @@ function goIngestForPerson() {
 }
 
 function onMoreSelect(key: string) {
+  if (key === 'followup_script') openFollowupSheet()
   if (key === 'ingest_for_person') goIngestForPerson()
   if (key === 'toggle_circle') void toggleCircle()
   if (key === 'export_md') void exportDossier('md')
@@ -889,6 +901,9 @@ watch(personId, (next, prev) => {
           <span>人</span>
         </button>
         <div v-if="detail" class="flex items-center">
+          <KButton variant="text" size="sm" data-testid="person-followup-btn-mobile" @click="openFollowupSheet">
+            话术
+          </KButton>
           <KButton variant="text" size="sm" @click="openEditSheet">编辑</KButton>
           <KMenu :items="moreMenuItems" @select="onMoreSelect">
             <KIconButton label="更多">
@@ -906,6 +921,9 @@ watch(personId, (next, prev) => {
         <KIcon name="chev" :size="12" />
         <span class="text-ink-2">{{ detail?.nickname ?? '档案' }}</span>
         <div v-if="detail" class="ml-auto flex items-center gap-1.5">
+          <KButton variant="text" size="sm" data-testid="person-followup-btn" @click="openFollowupSheet">
+            跟进话术
+          </KButton>
           <KButton variant="text" size="sm" @click="goIngestForPerson">给 TA 投喂</KButton>
           <KButton variant="line" size="sm" @click="openEditSheet">编辑</KButton>
           <KMenu :items="moreMenuItems" @select="onMoreSelect">
@@ -1491,6 +1509,14 @@ watch(personId, (next, prev) => {
       v-model:open="ledgerSheetOpen"
       :person-id="personId"
       @saved="onLedgerSaved"
+    />
+
+    <!-- 双风格跟进话术抽屉（按需懒载，v1.1.6） -->
+    <FollowupScriptSheet
+      v-if="followupSheetMounted"
+      v-model:open="followupSheetOpen"
+      :person-id="personId"
+      :person-name="detail?.nickname ?? ''"
     />
 
     <!-- 手动补录事实抽屉 -->

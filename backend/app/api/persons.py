@@ -27,6 +27,7 @@ from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import circle_promotion as promotion_service
 from app.services import data_export as data_export_service
+from app.services import followup_script as followup_script_service
 from app.services import person as person_service
 from app.services import person_import as person_import_service
 from app.services import person_tag as person_tag_service
@@ -337,6 +338,19 @@ class PersonImportConfirmOut(BaseModel):
     merged: int
     skipped: int
     person_ids: list[int]
+
+
+class FollowupScriptRequest(BaseModel):
+    style: Literal["warm", "recommend", "both"] = "both"
+    context_hint: str | None = Field(default=None, max_length=200)
+    use_llm: bool = True
+
+
+class FollowupScriptAdoptIn(BaseModel):
+    style: Literal["warm", "recommend"]
+    action: Literal["copy", "adopt", "regenerate"] = "adopt"
+    product_id: int | None = Field(default=None, ge=1)
+    edited: bool = False
 
 
 # ---------- 转换（model → 响应模型） ----------
@@ -881,4 +895,54 @@ async def export_person(
         content=bundle.content.encode("utf-8"),
         media_type=bundle.media_type,
         headers={"Content-Disposition": bundle.content_disposition},
+    )
+
+
+@router.post(
+    "/{person_id}/followup-script",
+    response_model=DataResponse[dict[str, Any]],
+    dependencies=[Depends(require_csrf)],
+    summary="生成双风格跟进话术（温和寒暄 / 自然推品）",
+)
+async def generate_followup_script(
+    person_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    payload: FollowupScriptRequest | None = None,
+) -> dict[str, Any]:
+    """结合人群标签、近期事实/事件与合规在售品生成双风格话术（严格 M4 零禁忌穿透）。"""
+    req = payload or FollowupScriptRequest()
+    return ok(
+        await followup_script_service.generate_followup_scripts(
+            session,
+            person_id,
+            style=req.style,
+            context_hint=req.context_hint,
+            use_llm=req.use_llm,
+        )
+    )
+
+
+@router.post(
+    "/{person_id}/followup-script/adopt",
+    response_model=DataResponse[dict[str, Any]],
+    dependencies=[Depends(require_csrf)],
+    summary="记录跟进话术采纳/复制反馈",
+)
+async def adopt_followup_script(
+    person_id: int,
+    payload: FollowupScriptAdoptIn,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """零隐私记录双风格话术的复制与采纳遥测，供后续优化。"""
+    return ok(
+        await followup_script_service.record_followup_adoption(
+            session,
+            user_id=user.id,
+            person_id=person_id,
+            style=payload.style,
+            action=payload.action,
+            product_id=payload.product_id,
+            edited=payload.edited,
+        )
     )

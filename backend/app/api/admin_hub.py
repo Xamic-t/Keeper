@@ -67,6 +67,21 @@ class BadCasePromoteIn(BaseModel):
     tags: list[str] | None = None
 
 
+class EvalCandidatePromoteIn(BaseModel):
+    candidate_key: str = Field(min_length=1, max_length=64)
+    pattern_key: str = Field(min_length=1, max_length=80)
+    kind: Literal["category_drift", "layer_drift", "category_feedback", "scene_role_drift"]
+    from_value: str | None = Field(default=None, max_length=40)
+    to_value: str | None = Field(default=None, max_length=40)
+    occurrence_count: int = Field(default=1, ge=1)
+    prompt_versions: list[str] = Field(default_factory=list)
+    suite: SuiteLiteral = "extract"
+    dataset_id: int | None = None
+    case_code: str | None = Field(default=None, max_length=64)
+    title: str | None = Field(default=None, max_length=120)
+    tags: list[str] | None = None
+
+
 class SupportInspectIn(BaseModel):
     reason: str | None = Field(default=None, max_length=120)
     limit: int = Field(default=20, ge=1, le=50)
@@ -118,6 +133,52 @@ async def list_prompts(
 ) -> dict[str, Any]:
     """只读扫描 backend/prompts/*.md（严禁在线编辑）。"""
     return ok(data_hub_service.list_prompt_versions())
+
+
+@router.get(
+    "/hub/eval-candidates",
+    response_model=DataResponse[dict[str, Any]],
+    summary="评测飞轮候选池（高频 user_edits 聚类）",
+)
+async def list_eval_candidates(
+    session: Annotated[AsyncSession, Depends(get_raw_session)],
+    days: int = Query(default=30, ge=1, le=90),
+    min_count: int = Query(default=2, ge=1, le=100),
+    limit: int = Query(default=30, ge=1, le=100),
+    include_promoted: bool = Query(default=True),
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """跨租户聚类高频 user_edits 纠偏为待升格评测候选（零原文隐私）。"""
+    return ok(
+        await data_hub_service.cluster_eval_candidates(
+            days=days,
+            min_count=min_count,
+            limit=limit,
+            include_promoted=include_promoted,
+            raw_session=session,
+        )
+    )
+
+
+@router.post(
+    "/hub/eval-candidates/promote",
+    response_model=DataResponse[dict[str, Any]],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+    summary="一键将飞轮候选聚类升格为黄金评测用例",
+)
+async def promote_eval_candidate(
+    payload: EvalCandidatePromoteIn,
+    session: Annotated[AsyncSession, Depends(get_raw_session)],
+    _: Annotated[CurrentUser, Depends(require_owner)] = None,
+) -> dict[str, Any]:
+    """幂等写入 eval_datasets / eval_cases，形成线上纠偏 → 离线回归闭环。"""
+    return ok(
+        await data_hub_service.promote_eval_candidate(
+            session,
+            **payload.model_dump(),
+        )
+    )
 
 
 # ── 评测中台 ─────────────────────────────────────────────
