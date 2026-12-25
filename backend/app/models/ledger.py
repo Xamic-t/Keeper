@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     Date,
@@ -52,6 +53,16 @@ class Ledger(SQLModel, table=True):
             "due_date",
             postgresql_where=text("due_date IS NOT NULL AND settled_at IS NULL"),
         ),
+        Index(
+            "ix_ledger_deleted_at",
+            "deleted_at",
+            postgresql_where=text("deleted_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_ledger_is_sample",
+            "is_sample",
+            postgresql_where=text("is_sample = true"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -82,6 +93,14 @@ class Ledger(SQLModel, table=True):
         default=None, foreign_key="extraction_logs.id", ondelete="SET NULL"
     )
     confirmed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    # v1.1.7（迁移 0036）：30 天回收站软删除与严格隔离示例工作区标记
+    deleted_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    is_sample: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
+    )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     )

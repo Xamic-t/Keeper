@@ -6,7 +6,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Column, DateTime, Index, Text, func, text
+from sqlalchemy import Boolean, Column, DateTime, Index, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -24,6 +24,16 @@ class Person(SQLModel, table=True):
             "persona_tags",
             postgresql_using="gin",
             postgresql_ops={"persona_tags": "jsonb_path_ops"},
+        ),
+        Index(
+            "ix_persons_deleted_at",
+            "deleted_at",
+            postgresql_where=text("deleted_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_persons_is_sample",
+            "is_sample",
+            postgresql_where=text("is_sample = true"),
         ),
     )
 
@@ -73,6 +83,14 @@ class Person(SQLModel, table=True):
     summary: str | None = Field(default=None, sa_column=Column(Text))
     summary_stale: bool = Field(
         default=True, nullable=False, sa_column_kwargs={"server_default": text("true")}
+    )
+    # v1.1.7（迁移 0036）：30 天回收站软删除与严格隔离示例工作区标记
+    deleted_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    is_sample: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
