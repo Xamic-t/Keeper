@@ -31,6 +31,7 @@ class ErrorCode(StrEnum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
     AI_UPSTREAM_ERROR = "AI_UPSTREAM_ERROR"
     AI_TIMEOUT = "AI_TIMEOUT"
+    TOOL_CIRCUIT_OPEN = "TOOL_CIRCUIT_OPEN"
     # 框架层 HTTP 语义错误（405/406 等）统一码。放在枚举里，
     # 否则星号 handler 里会硬编码字符串，违反 13.2-2
     HTTP_ERROR = "HTTP_ERROR"

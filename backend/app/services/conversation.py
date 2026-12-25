@@ -25,7 +25,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_today
@@ -35,17 +35,22 @@ from app.models.chat import ChatMessage
 from app.models.event import Event
 from app.models.fact import Fact, Tag
 from app.models.input import RawInput
+from app.models.ledger import Ledger
 from app.models.person import Person
 from app.models.todo import Todo
+from app.services import assistant as assistant_service
 from app.services import chat_intent, idempotency
 from app.services import event as event_service
 from app.services import extract as extract_service
 from app.services import general_knowledge as knowledge_service
 from app.services import ingest as ingest_service
 from app.services import ledger as ledger_service
+from app.services import person as person_service
 from app.services import product_import as product_import_service
+from app.services import profile as profile_service
 from app.services import quota as quota_service
 from app.services import rag as rag_service
+from app.services import temperature as temperature_service
 from app.services import todo as todo_service
 from app.services.ingest import UploadItem
 from app.services.vision import vision
@@ -53,7 +58,7 @@ from app.services.vision import vision
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v5"
 
 # 一条消息最多多少字
 MAX_MESSAGE_CHARS = 4000
@@ -1398,3 +1403,169 @@ async def run_chat_ingest_turn_scoped(user_id: int, *, text: str) -> TurnResult:
     """给 SSE 意图路由用：按聊天材料归档抽取并落待确认队列。"""
     async with scoped_session(user_id) as session:
         return await run_chat_ingest_turn(session, user_id, text=text)
+
+
+# ── v1.1.4 复合只读档案简报（1 跳替代 4-5 跳） ──────────────────
+
+
+def _dedupe_taboos(relationship_taboos: list[Any], facts: list[Fact]) -> list[str]:
+    """合并关系禁忌与已确认 taboo 事实，去重保序。"""
+    seen: set[str] = set()
+    merged: list[str] = []
+    candidates = [str(t or "").strip() for t in (relationship_taboos or [])]
+    candidates.extend(
+        str(f.content or "").strip()
+        for f in facts
+        if f.category == "taboo" and f.status == "confirmed"
+    )
+    for item in candidates:
+        if not item:
+            continue
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+async def get_person_brief(
+    session: AsyncSession,
+    person_id: int,
+    *,
+    ledger_limit: int = 12,
+    fact_limit: int = 30,
+) -> dict[str, Any]:
+    """复合只读简报：单次 RLS 查询聚齐档案、人群标签、全量禁忌、事实、近 12 月往来/互动与温度。"""
+    detail = await person_service.get_person_detail(session, person_id)
+    rel = detail.relationship
+    today = local_today()
+    since_12m = today - timedelta(days=365)
+    since_12m_dt = datetime.now(UTC) - timedelta(days=365)
+
+    all_facts = await profile_service.facts_of(session, person_id)
+    taboos = _dedupe_taboos(list(rel.taboo or []), all_facts)
+    dates = await assistant_service.person_dates(session, person_id, limit=5)
+
+    ledger_rows = list(
+        (
+            await session.execute(
+                select(Ledger)
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.occurred_at >= since_12m,
+                )
+                .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
+                .limit(max(1, min(ledger_limit, 50)))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    ledger_count_12m = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(Ledger)
+                .where(
+                    Ledger.person_id == person_id,
+                    Ledger.status == "confirmed",
+                    Ledger.occurred_at >= since_12m,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    interactions_12m = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(RawInput)
+                .where(
+                    RawInput.person_id == person_id,
+                    RawInput.status == "done",
+                    RawInput.created_at >= since_12m_dt,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    temp_data = await temperature_service.read(session, person_id, today=today)
+
+    last_at = rel.last_interaction_at
+    days_since_last: int | None = None
+    if last_at is not None:
+        days_since_last = max(0, (today - last_at.date()).days)
+
+    persona_tags = [str(tag) for tag in (detail.person.persona_tags or [])]
+    return {
+        "person_id": detail.person.id or person_id,
+        "profile": {
+            "id": detail.person.id or person_id,
+            "nickname": detail.person.nickname,
+            "aliases": [str(item) for item in (detail.person.aliases or [])],
+            "circle": rel.circle,
+            "stage": rel.stage,
+            "roles": [str(item) for item in (rel.roles or [])],
+            "gift_budget_min": (
+                str(rel.gift_budget_min) if rel.gift_budget_min is not None else None
+            ),
+            "gift_budget_max": (
+                str(rel.gift_budget_max) if rel.gift_budget_max is not None else None
+            ),
+            "birthday": rel.birthday_solar.isoformat() if rel.birthday_solar else None,
+            "tags": detail.tags,
+            "persona_tags": persona_tags,
+            "note": detail.person.note,
+            "summary": detail.person.summary,
+            "counts": detail.counts,
+            "dates": dates,
+        },
+        "persona_tags": persona_tags,
+        "taboos": taboos,
+        "facts": [
+            {
+                "content": fact.content,
+                "category": fact.category,
+                "weight": fact.weight,
+                "evidence": fact.evidence,
+                "confirmed_at": (
+                    fact.last_confirmed_at.isoformat() if fact.last_confirmed_at else None
+                ),
+            }
+            for fact in all_facts[: max(1, min(fact_limit, 50))]
+        ],
+        "ledger_12m": {
+            "total_in": str(rel.total_in),
+            "total_out": str(rel.total_out),
+            "count_12m": ledger_count_12m,
+            "unsettled": sum(1 for row in ledger_rows if row.settled_at is None),
+            "recent": [
+                {
+                    "direction": row.direction,
+                    "kind": row.kind,
+                    "amount": str(row.amount),
+                    "occurred_at": row.occurred_at.isoformat(),
+                    "due_date": row.due_date.isoformat() if row.due_date else None,
+                    "note": row.note,
+                }
+                for row in ledger_rows
+            ],
+        },
+        "interactions": {
+            "last_interaction_at": last_at.isoformat() if last_at else None,
+            "days_since_last": days_since_last,
+            "count_12m": interactions_12m,
+        },
+        "temperature": {
+            "score": temp_data.get("score"),
+            "insufficient": bool(temp_data.get("insufficient", True)),
+            "trend": temp_data.get("trend"),
+            "direction": str(temp_data.get("direction") or "unknown"),
+            "scenario": bool(temp_data.get("scenario", False)),
+            "quadrant": str(temp_data.get("quadrant") or "unknown"),
+            "quadrant_label": str(temp_data.get("quadrant_label") or ""),
+            "declining_factors": int(temp_data.get("declining_factors") or 0),
+            "alert_allowed": bool(temp_data.get("alert_allowed", False)),
+        },
+    }

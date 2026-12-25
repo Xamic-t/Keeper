@@ -31,6 +31,7 @@ from app.models.ledger import Ledger
 from app.services import assistant as assistant_service
 from app.services import assistant_token
 from app.services import auth as auth_service
+from app.services import conversation as conversation_service
 from app.services import embedding as embedding_service
 from app.services import general_knowledge as knowledge_service
 from app.services import ledger as ledger_service
@@ -263,6 +264,79 @@ async def assistant_person(session: Session, person_id: int) -> dict[str, Any]:
     detail = await person_service.get_person_detail(session, person_id)
     dates = await assistant_service.person_dates(session, person_id)
     return ok(_person_detail_out(detail, dates))
+
+
+class PersonBriefProfileOut(BaseModel):
+    id: int
+    nickname: str
+    aliases: list[str] = []
+    circle: str = "core"
+    stage: str
+    roles: list[str] = []
+    gift_budget_min: str | None = None
+    gift_budget_max: str | None = None
+    birthday: str | None = None
+    tags: list[str] = []
+    persona_tags: list[str] = []
+    note: str | None = None
+    summary: str | None = None
+    counts: dict[str, int] = {}
+    dates: list[PersonDateOut] = []
+
+
+class PersonBriefLedgerOut(BaseModel):
+    total_in: str = "0"
+    total_out: str = "0"
+    count_12m: int = 0
+    unsettled: int = 0
+    recent: list[LedgerItemOut] = []
+
+
+class PersonBriefInteractionsOut(BaseModel):
+    last_interaction_at: str | None = None
+    days_since_last: int | None = None
+    count_12m: int = 0
+
+
+class PersonBriefTemperatureOut(BaseModel):
+    score: int | None = None
+    insufficient: bool = True
+    trend: int | None = None
+    direction: str = "unknown"
+    scenario: bool = False
+    quadrant: str = "unknown"
+    quadrant_label: str = ""
+    declining_factors: int = 0
+    alert_allowed: bool = False
+
+
+class PersonBriefCompositeOut(BaseModel):
+    person_id: int
+    profile: PersonBriefProfileOut
+    persona_tags: list[str] = []
+    taboos: list[str] = []
+    facts: list[FactOut] = []
+    ledger_12m: PersonBriefLedgerOut
+    interactions: PersonBriefInteractionsOut
+    temperature: PersonBriefTemperatureOut
+
+
+@router.get(
+    "/persons/{person_id}/brief",
+    response_model=DataResponse[PersonBriefCompositeOut],
+    summary="单次聚合完整档案简报（档案+人群标签+禁忌+事实+近12月往来互动+温度）",
+)
+async def assistant_person_brief(
+    session: Session,
+    person_id: int,
+    ledger_limit: Annotated[int, Query(ge=1, le=50)] = 12,
+    fact_limit: Annotated[int, Query(ge=1, le=50)] = 30,
+) -> dict[str, Any]:
+    """复合只读接口：把 4-5 跳工具调用压成 1 次，严格走用户级 RLS。"""
+    brief = await conversation_service.get_person_brief(
+        session, person_id, ledger_limit=ledger_limit, fact_limit=fact_limit
+    )
+    return ok(PersonBriefCompositeOut(**brief))
 
 
 @router.get(

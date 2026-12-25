@@ -15,12 +15,50 @@
 多 worker / 多机必须换共享存储（Redis / Postgres），见 ARCHITECTURE 19.7.12。
 """
 
+import json
 import threading
+from typing import Any
 
 # 一轮最多 3 个动作（§19.7.10）。直接引用 conversation 的常量，不各写一份：
 # 原来两处各写一个 3，只靠注释「保持同一个口径」，改一处另一处不会跟着变
 # （2026-12-07，R2-19）。
 from app.services.conversation import MAX_ACTIONS_PER_TURN  # noqa: E402
+
+# v1.1.4 熔断阈值：同一工具同参数连续失败 3 次即触发熔断中止本轮
+CIRCUIT_BREAKER_THRESHOLD = 3
+
+
+class ToolCircuitBreaker:
+    """单轮工具调用熔断器（v1.1.4）：防模型对同一个失败调用死循环重试。
+
+    仅按 `(tool, canonical_args)` 计数，不把参数值写日志；成功一次即清零对应签名计数。
+    """
+
+    def __init__(self, threshold: int = CIRCUIT_BREAKER_THRESHOLD) -> None:
+        self.threshold = max(1, int(threshold))
+        self._failures: dict[tuple[str, str], int] = {}
+
+    @staticmethod
+    def _signature(tool: str, args: dict[str, Any] | None) -> tuple[str, str]:
+        try:
+            canonical = json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
+        except TypeError:
+            canonical = str(args or {})
+        return (str(tool or ""), canonical)
+
+    def record_failure(self, tool: str, args: dict[str, Any] | None = None) -> tuple[bool, int]:
+        """记录一次工具失败，返回 `(is_tripped, consecutive_failures)`。"""
+        sig = self._signature(tool, args)
+        count = self._failures.get(sig, 0) + 1
+        self._failures[sig] = count
+        return count >= self.threshold, count
+
+    def record_success(self, tool: str, args: dict[str, Any] | None = None) -> None:
+        """同签名工具调用成功后重置计数，避免偶发抖动累积误熔断。"""
+        self._failures.pop(self._signature(tool, args), None)
+
+    def reset(self) -> None:
+        self._failures.clear()
 
 _lock = threading.Lock()
 # user_id -> 当前活跃轮的 run_id
