@@ -6,6 +6,19 @@
 
 ---
 
+## [1.1.4] - 2026-12-26
+
+### Added（【评测驱动第 1 轮】Harness 提速翻倍 + Prompt 精准度迭代）
+- **全景复合工具 `keeper_person_brief`**：新增 `GET /api/assistant/persons/{person_id}/brief`（RLS 404 跨用户隔离）与 `harness/keeper-tools/index.js` 只读复合工具，单次调用拉齐档案、身份标签、禁忌、近 12 个月往来聚合与关系温度，将 4–5 跳压至 1–2 跳。
+- **真逐字增量流式 + 停止生成 + 3 次熔断**：接入 `dsh` `session.delta` 逐字 SSE 流式（实测温启 **TTFT `682ms` < 1s**）；前端 `AssistantChatView.vue` 新增「停止生成」按钮与按请求隔离 `AbortController`，后端 `SIGUSR2` 协同取消并自动清理会话文件零进程泄漏、记录 `stop_reason="aborted"`；新增 `ToolCircuitBreaker` 连续 3 次同工具失败熔断并返回稳定错误码 `TOOL_CIRCUIT_OPEN`。
+- **Prompt v4/v5 迭代与评测实验台账**：新建 `backend/prompts/v4_harness_task.md`（`assistant_stream` v3→v4）与 `backend/prompts/v5_assistant.md`（`conversation` v4→v5，旧版不动）；实跑 `harness` Live + Judge + Pairwise 入库 PG（runs #37–#39，总计 ¥0.58）并建立 [`docs/评测记录/AI引擎迭代实验台账.md`](./docs/评测记录/AI引擎迭代实验台账.md)：`pass@1` 从 **`0.7857 → 1.0000`（28/28）**，Judge 从 **`3.54 → 4.59`**，p95 延迟 **`-19.8%`**，Taboo Veto **`0.0%`**。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **170/170 端点零漂移**、`node --check harness/keeper-tools/index.js` 通过、后端 `pytest` **975 passed**、前端 `vue-tsc` + `vitest` **159 passed** + PWA 构建通过；
+- 独立 Strict Code Review（`v114-reviewer`）检出 0 P0 / 3 P1 / 4 P2 并 100% 清零+补齐回归单测。
+
+---
+
 ## [1.1.3] - 2026-12-26
 
 ### Added（全站 Apple 级微交互与动效体系 · 9 项零重依赖动效）
