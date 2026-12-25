@@ -1,0 +1,133 @@
+name: Desktop Sync Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run dry-run verification without uploading a GitHub Release"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test desktop-sync
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop-sync
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run ruff and unit tests
+        run: |
+          uv run ruff check .
+          uv run pytest -q
+          uv run python build_package.py --dry-run --target darwin
+          uv run python build_package.py --dry-run --target windows
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin
+            label: macOS (.app.zip)
+            artifact_name: KeeperSync-macos
+          - os: windows-latest
+            target: windows
+            label: Windows (.exe)
+            artifact_name: KeeperSync-windows
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop-sync
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Build binary via build_package.py
+        run: uv run --with pyinstaller python build_package.py --target ${{ matrix.target }}
+
+      - name: Package macOS bundle
+        if: matrix.target == 'darwin'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          ditto -c -k --sequesterRsrc --keepParent dist/KeeperSync.app release-assets/KeeperSync-macos.zip
+          shasum -a 256 release-assets/KeeperSync-macos.zip > release-assets/KeeperSync-macos.zip.sha256
+
+      - name: Package Windows executable
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item dist/KeeperSync.exe release-assets/KeeperSync-windows.exe
+          $hash = (Get-FileHash release-assets/KeeperSync-windows.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  KeeperSync-windows.exe" | Out-File -Encoding ascii release-assets/KeeperSync-windows.exe.sha256
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: desktop-sync/release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-assets
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist-assets
+          cat *.sha256 > SHA256SUMS.txt
+          ls -la
+
+      - name: Attach binaries to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-assets/KeeperSync-macos.zip
+            dist-assets/KeeperSync-windows.exe
+            dist-assets/SHA256SUMS.txt
+          generate_release_notes: true
