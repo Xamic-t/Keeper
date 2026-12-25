@@ -553,8 +553,25 @@ async def merge_persons(
             ErrorCode.VALIDATION_ERROR, "不能把同一个人合并给自己", status_code=400
         )
 
-    primary = await session.get(Person, primary_id)
-    duplicate = await session.get(Person, duplicate_id)
+    # 按主键升序加 FOR UPDATE 行锁，消除并发互换主次/重复合并时的死锁与竞态
+    first_id, second_id = (
+        (primary_id, duplicate_id) if primary_id < duplicate_id else (duplicate_id, primary_id)
+    )
+    locked_rows = (
+        (
+            await session.execute(
+                select(Person)
+                .where(Person.id.in_((first_id, second_id)))
+                .order_by(Person.id.asc())
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    locked_by_id = {int(row.id or 0): row for row in locked_rows}
+    primary = locked_by_id.get(primary_id)
+    duplicate = locked_by_id.get(duplicate_id)
     if (
         primary is None
         or duplicate is None
@@ -663,16 +680,24 @@ async def merge_persons(
 
     p_note = (primary.note or "").strip()
     d_note = (duplicate.note or "").strip()
+    note_truncated = False
     if p_note and d_note and d_note not in p_note:
-        primary.note = f"{p_note}\n---\n{d_note}"[:2000]
+        combined_note = f"{p_note}\n---\n{d_note}"
+        if len(combined_note) > 2000:
+            note_truncated = True
+        primary.note = combined_note[:2000]
     elif not p_note and d_note:
+        if len(d_note) > 2000:
+            note_truncated = True
         primary.note = d_note[:2000]
 
-    recalculated_persona_tags, _ = merge_persona_tags(
-        primary.persona_tags,
-        [*(duplicate.persona_tags or []), *merged_pt_labels],
-        max_tags=MAX_PERSONA_TAGS,
+    # 对齐 persona_tags 上限：保留 MAX_PERSONA_TAGS 条，并显式返回溢出标签列表供前端提示
+    all_persona_candidates = normalize_persona_tags(
+        [*(primary.persona_tags or []), *(duplicate.persona_tags or []), *merged_pt_labels],
+        max_tags=1000,
     )
+    recalculated_persona_tags = all_persona_candidates[:MAX_PERSONA_TAGS]
+    dropped_persona_tags = all_persona_candidates[MAX_PERSONA_TAGS:]
     primary.persona_tags = recalculated_persona_tags
     primary.summary_stale = True
     session.add(primary)
@@ -687,11 +712,14 @@ async def merge_persons(
     await session.commit()
 
     logger.info(
-        "merge_persons primary_id=%s merged_from_id=%s moved_facts=%s moved_ledger=%s",
+        "merge_persons primary_id=%s merged_from_id=%s moved_facts=%s moved_ledger=%s "
+        "dropped_persona_tags=%s note_truncated=%s",
         primary_id,
         duplicate_id,
         moved_facts,
         moved_ledger,
+        len(dropped_persona_tags),
+        note_truncated,
     )
     return {
         "primary_id": primary_id,
@@ -699,6 +727,8 @@ async def merge_persons(
         "nickname": primary.nickname,
         "aliases": list(primary.aliases),
         "persona_tags": list(primary.persona_tags),
+        "dropped_persona_tags": dropped_persona_tags,
+        "note_truncated": note_truncated,
         "circle": primary_rel.circle,
         "moved": {
             "facts": int(moved_facts),

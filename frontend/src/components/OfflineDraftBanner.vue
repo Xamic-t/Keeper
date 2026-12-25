@@ -126,25 +126,36 @@ async function retryAll(silent = false): Promise<number> {
   if (queue.value.length === 0) return 0
 
   retrying.value = true
-  let succeeded = 0
-  const remaining: OfflineIngestDraft[] = []
+  const snapshot = [...queue.value]
+  const succeededIds = new Set<string>()
+  const failureUpdates = new Map<string, { attempts: number; lastError: string }>()
   const submit = props.submitDraft ?? defaultSubmit
 
   try {
-    for (const draft of queue.value) {
+    for (const draft of snapshot) {
       try {
         await submit(draft)
-        succeeded += 1
+        succeededIds.add(draft.id)
       } catch (err) {
-        remaining.push({
-          ...draft,
+        failureUpdates.set(draft.id, {
           attempts: draft.attempts + 1,
           lastError: err instanceof Error ? err.message : '网络仍不稳定',
         })
       }
     }
-    saveOfflineDrafts(remaining)
-    queue.value = remaining
+    // 重读最新队列，仅移除已成功补传的 ID，保留并发新增草稿且不复活并发丢弃草稿
+    const latest = listOfflineDrafts()
+    const merged: OfflineIngestDraft[] = latest
+      .filter((item) => !succeededIds.has(item.id))
+      .map((item) => {
+        const failed = failureUpdates.get(item.id)
+        return failed
+          ? { ...item, attempts: failed.attempts, lastError: failed.lastError }
+          : item
+      })
+    saveOfflineDrafts(merged)
+    queue.value = merged
+    const succeeded = succeededIds.size
     if (succeeded > 0) {
       emit('flushed', succeeded)
       if (!silent) {
@@ -154,7 +165,7 @@ async function retryAll(silent = false): Promise<number> {
   } finally {
     retrying.value = false
   }
-  return succeeded
+  return succeededIds.size
 }
 
 function discardDraft(id: string): void {

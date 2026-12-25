@@ -48,6 +48,8 @@ export interface PersonMergeOut {
   nickname: string
   aliases: string[]
   persona_tags: string[]
+  dropped_persona_tags?: string[]
+  note_truncated?: boolean
   circle: Circle
   moved: Record<string, number>
 }

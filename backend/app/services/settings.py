@@ -170,22 +170,43 @@ async def create_channel(
     priority: int,
     webhook: str | None,
     token: str | None,
+    chat_id: str | None = None,
+    provider: str | None = None,
 ) -> NotificationChannel:
-    """新增通道；密钥存 config，列表接口不回显。"""
+    """新增通道；密钥存 config，不回显。ClawBot 落为 kind='wecom'+provider='clawbot'。"""
     config: dict[str, Any] = {}
-    if kind == "wecom":
+    is_clawbot = kind == "clawbot" or (
+        kind == "wecom" and str(provider or "").strip().lower() == "clawbot"
+    )
+    if is_clawbot:
+        if not webhook and not token:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                "ClawBot 通道至少要填 webhook 或 token",
+                status_code=400,
+            )
+        if webhook:
+            config["webhook"] = notify_service.validate_clawbot_url(webhook)
+        if token:
+            config["token"] = token
+        if chat_id:
+            config["chat_id"] = chat_id
+        stored_kind, config = notify_service.normalize_channel_for_storage("clawbot", config)
+    elif kind == "wecom":
         if not webhook:
             raise AppError(ErrorCode.VALIDATION_ERROR, "企微通道要填 webhook", status_code=400)
         # D-19：防 SSRF
         config["webhook"] = validate_webhook(webhook)
+        stored_kind = "wecom"
     else:
         if not token:
             raise AppError(ErrorCode.VALIDATION_ERROR, "PushPlus 通道要填 token", status_code=400)
         config["token"] = token
+        stored_kind = kind
 
     channel = NotificationChannel(
         user_id=user_id,
-        kind=kind,
+        kind=stored_kind,
         name=name,
         config=config,
         priority=priority,
@@ -211,7 +232,11 @@ async def test_channel(session: AsyncSession, channel_id: int) -> tuple[bool, st
     if channel is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个通道", status_code=404)
     # D-19：存量通道可能是白名单之前建的，测试前再校验一次，避免拿旧数据打内网。
-    if channel.kind == "wecom":
+    if notify_service.is_clawbot_channel(channel):
+        raw_webhook = str((channel.config or {}).get("webhook") or "").strip()
+        if raw_webhook:
+            notify_service.validate_clawbot_url(raw_webhook)
+    elif channel.kind == "wecom":
         validate_webhook(str((channel.config or {}).get("webhook") or ""))
 
     message = notify_service.Outgoing(

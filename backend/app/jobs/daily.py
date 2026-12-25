@@ -20,6 +20,7 @@ from app.jobs import catalog_reindex, memory_consolidation
 from app.models.user import User
 from app.services import data_hub as data_hub_service
 from app.services import job_queue, profile, reminder
+from app.services import notify as notify_service
 from app.services import temperature as temperature_service
 from app.services import todo as todo_service
 from app.services import trash_sample as trash_sample_service
@@ -67,13 +68,15 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
                         user_id,
                         type(purge_exc).__name__,
                     )
+                # v1.1.8：早间任务顺带冲刷已离开勿扰窗口的暂存推送
+                dnd_sent = await notify_service.flush_deferred(session, user_id)
         except Exception as exc:  # noqa: BLE001 - 定时任务必须隔离单用户故障
             # 只记异常类型：异常字符串可能带 SQL 参数（隐私红线 §14.3）
             logger.exception("daily failed for user=%s error=%s", user_id, type(exc).__name__)
             result.failed += 1
             continue
         result.created += partial.created
-        result.sent += partial.sent + todo_sent
+        result.sent += partial.sent + todo_sent + dnd_sent
         result.failed += partial.failed + todo_pending
         logger.info(
             "daily for user=%s weights_updated=%s created=%s sent=%s failed=%s "
@@ -105,8 +108,25 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
     return result
 
 
+async def flush_dnd_deferred() -> int:
+    """扫描持久化勿扰队列，按租户开 RLS 会话冲刷已离开静默窗的待发推送。"""
+    user_ids = notify_service.list_deferred_user_ids()
+    if not user_ids:
+        return 0
+    total_sent = 0
+    for user_id in user_ids:
+        try:
+            async with scoped_session(user_id) as session:
+                total_sent += await notify_service.flush_deferred(session, user_id)
+        except Exception as exc:  # noqa: BLE001 - 单用户故障隔离
+            logger.warning("dnd flush failed user_id=%s error=%s", user_id, type(exc).__name__)
+    if total_sent:
+        logger.info("dnd deferred flush sent=%s users=%s", total_sent, len(user_ids))
+    return total_sent
+
+
 def _serve() -> None:
-    """常驻模式：每天 08:00 跑一次。"""
+    """常驻模式：每天 08:00 跑一次；每 30s 跑队列 worker；每 5 分钟冲刷勿扰待发队列。"""
     from apscheduler.schedulers.blocking import BlockingScheduler
 
     from app.core.clock import BUSINESS_TZ
@@ -143,9 +163,16 @@ def _serve() -> None:
         id="keeper-catalog-reindex",
         max_instances=1,
     )
+    scheduler.add_job(
+        lambda: asyncio.run(flush_dnd_deferred()),
+        "interval",
+        minutes=5,
+        id="keeper-dnd-flush",
+        max_instances=1,
+    )
     logger.info(
         "daily scheduler started (03:00 memory consolidation + 03:30 catalog reindex + "
-        "08:00 Asia/Shanghai daily + 30s job queue worker)"
+        "08:00 Asia/Shanghai daily + 30s job queue worker + 5m dnd flush)"
     )
     scheduler.start()
 

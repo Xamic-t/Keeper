@@ -39,6 +39,8 @@ SLO_TARGETS: dict[str, Any] = {
 
 _STALE_LOCK_SECONDS = 300
 _MAX_API_SAMPLES = 2000
+# 跨租户 SLO 统计严守逐账号 scoped_session 隔离（零 RLS 旁路），设上限防止 N+1 拖慢后台面板
+_MAX_SLO_USERS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,174 +204,200 @@ async def _collect_pg_health() -> dict[str, Any]:
     }
     try:
         async with SessionLocal() as raw:
-            # 1) 缓存命中率（pg_stat_database，当前库）
-            hit_row = (
-                await raw.execute(
-                    text(
-                        """
-                        SELECT
-                            CASE
-                                WHEN (blks_hit + blks_read) > 0
-                                THEN ROUND((blks_hit::numeric / (blks_hit + blks_read)) * 100, 2)
-                                ELSE 100.0
-                            END AS hit_ratio
-                        FROM pg_stat_database
-                        WHERE datname = current_database()
-                        """
-                    )
-                )
-            ).first()
-            if hit_row is not None and hit_row[0] is not None:
-                result["cache_hit_ratio"] = float(hit_row[0])
-
-            # 2) 用户表扫描与死元组健康（只看 public schema）
-            table_rows = (
-                await raw.execute(
-                    text(
-                        """
-                        SELECT
-                            relname,
-                            COALESCE(n_live_tup, 0) AS live_tuples,
-                            COALESCE(n_dead_tup, 0) AS dead_tuples,
-                            COALESCE(seq_scan, 0) AS seq_scan,
-                            COALESCE(idx_scan, 0) AS idx_scan
-                        FROM pg_stat_user_tables
-                        WHERE schemaname = 'public'
-                        ORDER BY (COALESCE(n_live_tup, 0) + COALESCE(n_dead_tup, 0)) DESC, relname
-                        LIMIT 20
-                        """
-                    )
-                )
-            ).mappings().all()
-
-            tables: list[dict[str, Any]] = []
             warnings: list[str] = []
-            for row in table_rows:
-                live = int(row["live_tuples"])
-                dead = int(row["dead_tuples"])
-                seq_scan = int(row["seq_scan"])
-                idx_scan = int(row["idx_scan"])
-                total_scans = seq_scan + idx_scan
-                idx_usage = round((idx_scan / total_scans) * 100, 1) if total_scans > 0 else None
-                dead_ratio = round((dead / (live + dead)) * 100, 1) if (live + dead) > 0 else 0.0
-                seq_heavy = live >= 500 and seq_scan > idx_scan and (idx_usage or 0.0) < 50.0
-                bloat_warn = (live + dead) >= 1000 and dead_ratio >= 20.0
-                if seq_heavy:
-                    warnings.append(f"table_seq_scan_heavy:{row['relname']}")
-                if bloat_warn:
-                    warnings.append(f"table_dead_tuples_high:{row['relname']}")
-                tables.append(
-                    {
-                        "table": str(row["relname"]),
-                        "live_tuples": live,
-                        "dead_tuples": dead,
-                        "dead_ratio_pct": dead_ratio,
-                        "seq_scan": seq_scan,
-                        "idx_scan": idx_scan,
-                        "index_usage_pct": idx_usage,
-                        "seq_scan_heavy": seq_heavy,
-                        "bloat_warning": bloat_warn,
-                    }
-                )
-            result["tables"] = tables
 
-            # 3) 低频/未使用非主键非唯一索引
-            unused_rows = (
-                await raw.execute(
-                    text(
-                        """
-                        SELECT
-                            s.relname AS table_name,
-                            s.indexrelname AS index_name,
-                            COALESCE(s.idx_scan, 0) AS idx_scan,
-                            pg_relation_size(s.indexrelid) AS size_bytes
-                        FROM pg_stat_user_indexes s
-                        JOIN pg_index i ON i.indexrelid = s.indexrelid
-                        WHERE s.schemaname = 'public'
-                          AND NOT i.indisprimary
-                          AND NOT i.indisunique
-                          AND COALESCE(s.idx_scan, 0) = 0
-                        ORDER BY pg_relation_size(s.indexrelid) DESC, s.indexrelname
-                        LIMIT 15
-                        """
-                    )
-                )
-            ).mappings().all()
-            result["unused_indexes"] = [
-                {
-                    "table": str(r["table_name"]),
-                    "index": str(r["index_name"]),
-                    "idx_scan": int(r["idx_scan"]),
-                    "size_bytes": int(r["size_bytes"] or 0),
-                }
-                for r in unused_rows
-            ]
-
-            # 4) 当前慢查询数量（绝不返回 query 原文，防止泄漏客户信息）
-            active_slow = 0
+            # 1) 缓存命中率（pg_stat_database，当前库；子事务隔离避免单条权限报错污染整事务）
             try:
-                active_slow = int(
-                    (
-                        await raw.execute(
-                            text(
-                                """
-                                SELECT count(*)
-                                FROM pg_stat_activity
-                                WHERE datname = current_database()
-                                  AND state = 'active'
-                                  AND pid <> pg_backend_pid()
-                                  AND now() - query_start > interval '2 seconds'
-                                """
-                            )
-                        )
-                    ).scalar_one()
-                    or 0
-                )
-            except Exception:  # noqa: BLE001 - 权限受限时降级为 0
-                active_slow = 0
-
-            slow_source = "pg_stat_activity"
-            top_mean: list[dict[str, Any]] = []
-            try:
-                has_pgss = (
-                    await raw.execute(
-                        text(
-                            "SELECT EXISTS(SELECT 1 FROM pg_extension "
-                            "WHERE extname = 'pg_stat_statements')"
-                        )
-                    )
-                ).scalar_one()
-                if has_pgss:
-                    pgss_rows = (
+                async with raw.begin_nested():
+                    hit_row = (
                         await raw.execute(
                             text(
                                 """
                                 SELECT
-                                    queryid::text AS query_id,
-                                    calls,
-                                    ROUND(mean_exec_time::numeric, 2) AS mean_ms,
-                                    ROUND(max_exec_time::numeric, 2) AS max_ms
-                                FROM pg_stat_statements
-                                WHERE dbid = (
-                                    SELECT oid FROM pg_database WHERE datname = current_database()
-                                )
-                                ORDER BY mean_exec_time DESC
-                                LIMIT 5
+                                    CASE
+                                        WHEN (blks_hit + blks_read) > 0
+                                        THEN ROUND(
+                                            (blks_hit::numeric / (blks_hit + blks_read)) * 100, 2
+                                        )
+                                        ELSE 100.0
+                                    END AS hit_ratio
+                                FROM pg_stat_database
+                                WHERE datname = current_database()
+                                """
+                            )
+                        )
+                    ).first()
+                    if hit_row is not None and hit_row[0] is not None:
+                        result["cache_hit_ratio"] = float(hit_row[0])
+            except Exception as exc:  # noqa: BLE001 - 权限受限时仅降级该项
+                warnings.append(f"pg_stat_database_unavailable:{type(exc).__name__}")
+
+            # 2) 用户表扫描与死元组健康（只看 public schema）
+            tables: list[dict[str, Any]] = []
+            try:
+                async with raw.begin_nested():
+                    table_rows = (
+                        await raw.execute(
+                            text(
+                                """
+                                SELECT
+                                    relname,
+                                    COALESCE(n_live_tup, 0) AS live_tuples,
+                                    COALESCE(n_dead_tup, 0) AS dead_tuples,
+                                    COALESCE(seq_scan, 0) AS seq_scan,
+                                    COALESCE(idx_scan, 0) AS idx_scan
+                                FROM pg_stat_user_tables
+                                WHERE schemaname = 'public'
+                                ORDER BY
+                                    (COALESCE(n_live_tup, 0) + COALESCE(n_dead_tup, 0)) DESC,
+                                    relname
+                                LIMIT 20
                                 """
                             )
                         )
                     ).mappings().all()
-                    slow_source = "pg_stat_statements"
-                    top_mean = [
+                    for row in table_rows:
+                        live = int(row["live_tuples"])
+                        dead = int(row["dead_tuples"])
+                        seq_scan = int(row["seq_scan"])
+                        idx_scan = int(row["idx_scan"])
+                        total_scans = seq_scan + idx_scan
+                        idx_usage = (
+                            round((idx_scan / total_scans) * 100, 1) if total_scans > 0 else None
+                        )
+                        dead_ratio = (
+                            round((dead / (live + dead)) * 100, 1) if (live + dead) > 0 else 0.0
+                        )
+                        seq_heavy = (
+                            live >= 500 and seq_scan > idx_scan and (idx_usage or 0.0) < 50.0
+                        )
+                        bloat_warn = (live + dead) >= 1000 and dead_ratio >= 20.0
+                        if seq_heavy:
+                            warnings.append(f"table_seq_scan_heavy:{row['relname']}")
+                        if bloat_warn:
+                            warnings.append(f"table_dead_tuples_high:{row['relname']}")
+                        tables.append(
+                            {
+                                "table": str(row["relname"]),
+                                "live_tuples": live,
+                                "dead_tuples": dead,
+                                "dead_ratio_pct": dead_ratio,
+                                "seq_scan": seq_scan,
+                                "idx_scan": idx_scan,
+                                "index_usage_pct": idx_usage,
+                                "seq_scan_heavy": seq_heavy,
+                                "bloat_warning": bloat_warn,
+                            }
+                        )
+            except Exception as exc:  # noqa: BLE001 - 权限受限时仅降级该项
+                warnings.append(f"pg_stat_user_tables_unavailable:{type(exc).__name__}")
+            result["tables"] = tables
+
+            # 3) 低频/未使用非主键非唯一索引
+            try:
+                async with raw.begin_nested():
+                    unused_rows = (
+                        await raw.execute(
+                            text(
+                                """
+                                SELECT
+                                    s.relname AS table_name,
+                                    s.indexrelname AS index_name,
+                                    COALESCE(s.idx_scan, 0) AS idx_scan,
+                                    pg_relation_size(s.indexrelid) AS size_bytes
+                                FROM pg_stat_user_indexes s
+                                JOIN pg_index i ON i.indexrelid = s.indexrelid
+                                WHERE s.schemaname = 'public'
+                                  AND NOT i.indisprimary
+                                  AND NOT i.indisunique
+                                  AND COALESCE(s.idx_scan, 0) = 0
+                                ORDER BY pg_relation_size(s.indexrelid) DESC, s.indexrelname
+                                LIMIT 15
+                                """
+                            )
+                        )
+                    ).mappings().all()
+                    result["unused_indexes"] = [
                         {
-                            "query_id": str(r["query_id"]),
-                            "calls": int(r["calls"]),
-                            "mean_ms": float(r["mean_ms"]),
-                            "max_ms": float(r["max_ms"]),
+                            "table": str(r["table_name"]),
+                            "index": str(r["index_name"]),
+                            "idx_scan": int(r["idx_scan"]),
+                            "size_bytes": int(r["size_bytes"] or 0),
                         }
-                        for r in pgss_rows
+                        for r in unused_rows
                     ]
-            except Exception:  # noqa: BLE001 - 扩展未加载或无权限时静默降级
+            except Exception as exc:  # noqa: BLE001 - 权限受限时仅降级该项
+                warnings.append(f"pg_stat_user_indexes_unavailable:{type(exc).__name__}")
+
+            # 4) 当前慢查询数量（绝不返回 query 原文，防止泄漏客户信息；独立 savepoint）
+            active_slow = 0
+            slow_source = "pg_stat_activity"
+            try:
+                async with raw.begin_nested():
+                    active_slow = int(
+                        (
+                            await raw.execute(
+                                text(
+                                    """
+                                    SELECT count(*)
+                                    FROM pg_stat_activity
+                                    WHERE datname = current_database()
+                                      AND state = 'active'
+                                      AND pid <> pg_backend_pid()
+                                      AND now() - query_start > interval '2 seconds'
+                                    """
+                                )
+                            )
+                        ).scalar_one()
+                        or 0
+                    )
+            except Exception:  # noqa: BLE001 - 权限受限时降级为 0 且不中止事务
+                active_slow = 0
+                slow_source = "pg_stat_activity_unavailable"
+
+            top_mean: list[dict[str, Any]] = []
+            try:
+                async with raw.begin_nested():
+                    has_pgss = (
+                        await raw.execute(
+                            text(
+                                "SELECT EXISTS(SELECT 1 FROM pg_extension "
+                                "WHERE extname = 'pg_stat_statements')"
+                            )
+                        )
+                    ).scalar_one()
+                    if has_pgss:
+                        pgss_rows = (
+                            await raw.execute(
+                                text(
+                                    """
+                                    SELECT
+                                        queryid::text AS query_id,
+                                        calls,
+                                        ROUND(mean_exec_time::numeric, 2) AS mean_ms,
+                                        ROUND(max_exec_time::numeric, 2) AS max_ms
+                                    FROM pg_stat_statements
+                                    WHERE dbid = (
+                                        SELECT oid FROM pg_database
+                                        WHERE datname = current_database()
+                                    )
+                                    ORDER BY mean_exec_time DESC
+                                    LIMIT 5
+                                    """
+                                )
+                            )
+                        ).mappings().all()
+                        slow_source = "pg_stat_statements"
+                        top_mean = [
+                            {
+                                "query_id": str(r["query_id"]),
+                                "calls": int(r["calls"]),
+                                "mean_ms": float(r["mean_ms"]),
+                                "max_ms": float(r["max_ms"]),
+                            }
+                            for r in pgss_rows
+                        ]
+            except Exception:  # noqa: BLE001 - 扩展未加载或无权限时静默降级且不中止事务
                 slow_source = "pg_stat_activity_fallback"
 
             result["slow_queries"] = {
@@ -400,12 +428,19 @@ async def get_slo_health(
     user_ids = [
         int(uid)
         for uid in (
-            await session.execute(select(User.id).where(User.is_active.is_(True)))
+            await session.execute(
+                select(User.id)
+                .where(User.is_active.is_(True))
+                .order_by(User.id.asc())
+                .limit(_MAX_SLO_USERS)
+            )
         )
         .scalars()
         .all()
         if uid is not None
     ]
+    if len(user_ids) >= _MAX_SLO_USERS:
+        logger.warning("slo_health user sampling capped limit=%s", _MAX_SLO_USERS)
 
     llm_latencies: list[int] = []
     llm_total = 0

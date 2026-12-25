@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -500,65 +503,81 @@ async def test_notify_dnd_quiet_hours_and_urgent_override(
     monkeypatch: pytest.MonkeyPatch,
     single_user: Account,
 ) -> None:
-    notify_service.clear_deferred_pushes()
-    sent_titles: list[str] = []
+    tmp_dir = tempfile.mkdtemp(prefix="keeper_dnd_ops_")
+    monkeypatch.setattr(notify_service, "_DND_QUEUE_FILE", Path(tmp_dir) / "dnd.json")
+    try:
+        notify_service.clear_deferred_pushes()
+        sent_titles: list[str] = []
 
-    fake_channel = NotificationChannel(
-        id=11,
-        user_id=single_user.id,
-        kind="clawbot",
-        name="ClawBot",
-        config={"token": "tok", "dnd_start": "22:00", "dnd_end": "08:00"},
-        priority=1,
-        is_active=True,
-    )
+        fake_channel = NotificationChannel(
+            id=11,
+            user_id=single_user.id,
+            kind="clawbot",
+            name="ClawBot",
+            config={"token": "tok", "dnd_start": "22:00", "dnd_end": "08:00"},
+            priority=1,
+            is_active=True,
+        )
 
-    async def _fake_effective(session: object, user_id: int) -> list[NotificationChannel]:
-        return [fake_channel]
+        async def _fake_effective(session: object, user_id: int) -> list[NotificationChannel]:
+            return [fake_channel]
 
-    async def _fake_send(channel: NotificationChannel, message: notify_service.Outgoing) -> bool:
-        sent_titles.append(message.title)
-        return True
+        async def _fake_send(
+            channel: NotificationChannel, message: notify_service.Outgoing
+        ) -> bool:
+            sent_titles.append(message.title)
+            return True
 
-    monkeypatch.setattr(notify_service, "effective_channels", _fake_effective)
-    monkeypatch.setattr(notify_service, "send_via", _fake_send)
+        monkeypatch.setattr(notify_service, "effective_channels", _fake_effective)
+        monkeypatch.setattr(notify_service, "send_via", _fake_send)
 
-    # 校验 BUSINESS_TZ 跨夜窗口（23:30 属于 22:00-08:00；09:00 不属于）
-    night_local = datetime(2026, 12, 25, 23, 30, tzinfo=BUSINESS_TZ)
-    morning_local = datetime(2026, 12, 26, 9, 0, tzinfo=BUSINESS_TZ)
-    # 对应 UTC 15:30 = 上海 23:30
-    night_utc = datetime(2026, 12, 25, 15, 30, tzinfo=UTC)
+        # 校验 BUSINESS_TZ 跨夜窗口（23:30 属于 22:00-08:00；09:00 不属于）
+        night_local = datetime(2026, 12, 25, 23, 30, tzinfo=BUSINESS_TZ)
+        morning_local = datetime(2026, 12, 26, 9, 0, tzinfo=BUSINESS_TZ)
+        # 对应 UTC 15:30 = 上海 23:30
+        night_utc = datetime(2026, 12, 25, 15, 30, tzinfo=UTC)
 
-    assert notify_service.is_in_dnd_window("22:00", "08:00", now=night_local) is True
-    assert notify_service.is_in_dnd_window("22:00", "08:00", now=night_utc) is True
-    assert notify_service.is_in_dnd_window("22:00", "08:00", now=morning_local) is False
-    noon_local = datetime(2026, 12, 25, 13, 0, tzinfo=BUSINESS_TZ)
-    assert notify_service.is_in_dnd_window("12:00", "14:00", now=noon_local) is True
+        assert notify_service.is_in_dnd_window("22:00", "08:00", now=night_local) is True
+        assert notify_service.is_in_dnd_window("22:00", "08:00", now=night_utc) is True
+        assert notify_service.is_in_dnd_window("22:00", "08:00", now=morning_local) is False
+        noon_local = datetime(2026, 12, 25, 13, 0, tzinfo=BUSINESS_TZ)
+        assert notify_service.is_in_dnd_window("12:00", "14:00", now=noon_local) is True
 
-    normal_msg = notify_service.Outgoing(title="普通日提醒", markdown="m", text="t")
-    urgent_msg = notify_service.Outgoing(title="紧急告警", markdown="m", text="t", urgent=True)
+        normal_msg = notify_service.Outgoing(title="普通日提醒", markdown="m", text="t")
+        urgent_msg = notify_service.Outgoing(title="紧急告警", markdown="m", text="t", urgent=True)
 
-    async with rls_session(single_user.id) as session:
-        # 1) 夜间非紧急推送被静默入队，不外发
-        res_night = await notify_service.push(session, single_user.id, normal_msg, now=night_local)
-        assert res_night is None
-        assert sent_titles == []
-        assert notify_service.peek_deferred_count(single_user.id) == 1
+        async with rls_session(single_user.id) as session:
+            # 1) 夜间非紧急推送被静默入队，不外发
+            res_night = await notify_service.push(
+                session, single_user.id, normal_msg, now=night_local
+            )
+            assert res_night is None
+            assert sent_titles == []
+            assert notify_service.peek_deferred_count(single_user.id) == 1
 
-        # 2) 夜间紧急推送不受 DND 抑制，立即送达
-        res_urgent = await notify_service.push(session, single_user.id, urgent_msg, now=night_local)
-        assert res_urgent == "ClawBot"
-        assert sent_titles == ["紧急告警"]
+            # 2) 夜间紧急推送不受 DND 抑制，立即送达
+            res_urgent = await notify_service.push(
+                session, single_user.id, urgent_msg, now=night_local
+            )
+            assert res_urgent == "ClawBot"
+            assert sent_titles == ["紧急告警"]
 
-        # 3) 仍在夜间 flush 不会发出
-        assert await notify_service.flush_deferred(session, single_user.id, now=night_local) == 0
-        assert notify_service.peek_deferred_count(single_user.id) == 1
+            # 3) 仍在夜间 flush 不会发出
+            night_flushed = await notify_service.flush_deferred(
+                session, single_user.id, now=night_local
+            )
+            assert night_flushed == 0
+            assert notify_service.peek_deferred_count(single_user.id) == 1
 
-        # 4) 早上 09:00 离开静默窗后 flush 成功发出
-        flushed = await notify_service.flush_deferred(session, single_user.id, now=morning_local)
-        assert flushed == 1
-        assert sent_titles == ["紧急告警", "普通日提醒"]
-        assert notify_service.peek_deferred_count(single_user.id) == 0
+            # 4) 早上 09:00 离开静默窗后 flush 成功发出
+            flushed = await notify_service.flush_deferred(
+                session, single_user.id, now=morning_local
+            )
+            assert flushed == 1
+            assert sent_titles == ["紧急告警", "普通日提醒"]
+            assert notify_service.peek_deferred_count(single_user.id) == 0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def test_slo_health_metrics_and_pg_fallback(

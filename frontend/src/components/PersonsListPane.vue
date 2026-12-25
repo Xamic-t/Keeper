@@ -77,6 +77,14 @@ const VIRTUAL_ROW_HEIGHT = 64
 const VIRTUAL_OVERSCAN = 8
 const VIRTUAL_VIEWPORT_HEIGHT = 560
 const virtualScrollTop = ref(0)
+const listContainerRef = ref<HTMLElement | null>(null)
+
+function resetListScroll(): void {
+  virtualScrollTop.value = 0
+  if (listContainerRef.value) {
+    listContainerRef.value.scrollTop = 0
+  }
+}
 
 const CORE_SOFT_LIMIT = 50
 const PRESET_BATCH_TAGS = [
@@ -245,22 +253,42 @@ function toggleSelectAllVisible(): void {
 }
 
 function applyLocalCircleChange(ids: Set<number>, targetCircle: Circle): void {
-  if (!isSearching.value && circle.value !== targetCircle) {
-    const movedItems = items.value.filter((p) => ids.has(p.id)).map((p) => ({ ...p, circle: targetCircle }))
-    items.value = items.value.filter((p) => !ids.has(p.id))
-    personsStore.byCircle[circle.value] = items.value
-    const delta = movedItems.length
+  const fromCircle: Circle = targetCircle === 'core' ? 'pool' : 'core'
+  const known = new Map<number, PersonListItem>()
+  for (const p of [...personsStore.byCircle.core, ...personsStore.byCircle.pool, ...items.value]) {
+    if (ids.has(p.id)) known.set(p.id, p)
+  }
+  const movedItems: PersonListItem[] = []
+  for (const p of known.values()) {
+    if (p.circle !== targetCircle) {
+      movedItems.push({ ...p, circle: targetCircle })
+    }
+  }
+  const movedIds = new Set(movedItems.map((p) => p.id))
+
+  personsStore.byCircle[fromCircle] = personsStore.byCircle[fromCircle].filter((p) => !movedIds.has(p.id))
+  const existingTargetIds = new Set(personsStore.byCircle[targetCircle].map((p) => p.id))
+  const toAdd = movedItems.filter((p) => !existingTargetIds.has(p.id))
+  personsStore.byCircle[targetCircle] = [
+    ...toAdd,
+    ...personsStore.byCircle[targetCircle].map((p) => (ids.has(p.id) ? { ...p, circle: targetCircle } : p)),
+  ]
+
+  const delta = movedItems.length
+  if (delta > 0) {
     if (targetCircle === 'core') {
       coreCount.value += delta
       poolCount.value = Math.max(0, poolCount.value - delta)
-      personsStore.byCircle.core = [...movedItems, ...personsStore.byCircle.core]
     } else {
       poolCount.value += delta
       coreCount.value = Math.max(0, coreCount.value - delta)
-      personsStore.byCircle.pool = [...movedItems, ...personsStore.byCircle.pool]
     }
     personsStore.coreCount = coreCount.value
     personsStore.poolCount = poolCount.value
+  }
+
+  if (!isSearching.value && circle.value !== targetCircle) {
+    items.value = items.value.filter((p) => !ids.has(p.id))
   } else {
     items.value = items.value.map((p) => (ids.has(p.id) ? { ...p, circle: targetCircle } : p))
   }
@@ -373,28 +401,65 @@ async function confirmMergePair(pair: DuplicateCandidateOut): Promise<void> {
   try {
     const res = await v118Api.mergePersons(pair.primary.id, pair.duplicate.id)
     const movedTotal = Object.values(res.moved).reduce((acc, n) => acc + n, 0)
-    // 本地移除已合并的重复人，避免整页重排抖动
+    // 本地移除已合并的重复人并按后端最终圈层同步缓存，避免整页重排抖动与计数偏移
+    const allCached = [...personsStore.byCircle.core, ...personsStore.byCircle.pool, ...items.value]
+    const prevPrimary = allCached.find((p) => p.id === res.primary_id)
+    const updatedPrimary: PersonListItem | null = prevPrimary
+      ? { ...prevPrimary, nickname: res.nickname, persona_tags: res.persona_tags, circle: res.circle }
+      : null
+
     items.value = items.value
       .filter((p) => p.id !== res.merged_from_id)
       .map((p) =>
         p.id === res.primary_id
-          ? { ...p, persona_tags: res.persona_tags, circle: res.circle }
+          ? { ...p, nickname: res.nickname, persona_tags: res.persona_tags, circle: res.circle }
           : p,
       )
-    personsStore.byCircle.core = personsStore.byCircle.core.filter((p) => p.id !== res.merged_from_id)
-    personsStore.byCircle.pool = personsStore.byCircle.pool.filter((p) => p.id !== res.merged_from_id)
-    if (pair.duplicate.circle === 'pool') {
-      poolCount.value = Math.max(0, poolCount.value - 1)
-    } else {
-      coreCount.value = Math.max(0, coreCount.value - 1)
+    if (!isSearching.value && updatedPrimary && circle.value !== res.circle) {
+      items.value = items.value.filter((p) => p.id !== res.primary_id)
     }
+
+    const filterAndUpdate = (list: PersonListItem[]) =>
+      list.filter((p) => p.id !== res.merged_from_id && p.id !== res.primary_id)
+    const nextCore = filterAndUpdate(personsStore.byCircle.core)
+    const nextPool = filterAndUpdate(personsStore.byCircle.pool)
+    if (updatedPrimary) {
+      if (res.circle === 'core') {
+        nextCore.unshift(updatedPrimary)
+      } else {
+        nextPool.unshift(updatedPrimary)
+      }
+    }
+    personsStore.byCircle.core = nextCore
+    personsStore.byCircle.pool = nextPool
+
+    // 统一按 (原 primary 圈层 + 原 duplicate 圈层) -> 最终 res.circle 差值重算计数，覆盖 pool->core 升格
+    let coreDelta = res.circle === 'core' ? 1 : 0
+    let poolDelta = res.circle === 'pool' ? 1 : 0
+    if (pair.primary.circle === 'core') coreDelta -= 1
+    else poolDelta -= 1
+    if (pair.duplicate.circle === 'core') coreDelta -= 1
+    else poolDelta -= 1
+    coreCount.value = Math.max(0, coreCount.value + coreDelta)
+    poolCount.value = Math.max(0, poolCount.value + poolDelta)
     personsStore.coreCount = coreCount.value
     personsStore.poolCount = poolCount.value
     duplicates.value = duplicates.value.filter(
       (item) =>
         item.primary.id !== res.merged_from_id && item.duplicate.id !== res.merged_from_id,
     )
-    toast.success(`已无损合并到「${res.nickname}」（迁移 ${movedTotal} 条关联记录）`)
+    const warnings: string[] = []
+    if (res.dropped_persona_tags?.length) {
+      warnings.push(`超出上限未保留标签：${res.dropped_persona_tags.join('、')}`)
+    }
+    if (res.note_truncated) {
+      warnings.push('合并后备注已截断至 2000 字')
+    }
+    if (warnings.length) {
+      toast.info(`已合并到「${res.nickname}」（迁移 ${movedTotal} 条），${warnings.join('；')}`)
+    } else {
+      toast.success(`已无损合并到「${res.nickname}」（迁移 ${movedTotal} 条关联记录）`)
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '合并失败')
   } finally {
@@ -475,7 +540,7 @@ function switchCircle(next: string) {
   if (circle.value === target) return
   circle.value = target
   showPromotions.value = false
-  virtualScrollTop.value = 0
+  resetListScroll()
   void load()
 }
 
@@ -546,12 +611,16 @@ function search() {
 }
 
 watch(keyword, () => {
-  virtualScrollTop.value = 0
+  resetListScroll()
   clearSearchTimer()
   searchTimer = window.setTimeout(() => {
     searchTimer = null
     void load()
   }, 250)
+})
+
+watch([personaFilter, tagFilter], () => {
+  resetListScroll()
 })
 
 onMounted(() => {
@@ -813,6 +882,7 @@ defineExpose({
 
     <div
       v-else-if="visibleItems.length"
+      ref="listContainerRef"
       class="k-fade-in mt-1 overflow-hidden rounded-[var(--radius-lg)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[900px]/app:bg-transparent @[900px]/app:shadow-none"
       :class="useVirtualized ? 'overflow-y-auto' : ''"
       :style="useVirtualized ? { maxHeight: `${VIRTUAL_VIEWPORT_HEIGHT}px` } : undefined"
@@ -826,7 +896,8 @@ defineExpose({
           data-testid="person-card"
           role="button"
           tabindex="0"
-          class="flex min-h-[56px] w-full cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3 transition-colors last:border-b-0 @[900px]/app:mb-0.5 @[900px]/app:rounded-[var(--radius-sm)] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:py-2.5 @[900px]/app:hover:bg-[var(--bg-grouped)]"
+          class="flex w-full cursor-pointer items-center gap-3 border-b border-[var(--border-subtle)] px-4 transition-colors last:border-b-0 @[900px]/app:mb-0.5 @[900px]/app:rounded-[var(--radius-sm)] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:hover:bg-[var(--bg-grouped)]"
+          :class="useVirtualized ? 'h-[64px] overflow-hidden py-2' : 'min-h-[56px] py-3 @[900px]/app:py-2.5'"
           @click="toggleSelectPerson(person.id)"
           @keydown.enter.prevent="toggleSelectPerson(person.id)"
           @keydown.space.prevent="toggleSelectPerson(person.id)"
@@ -838,7 +909,10 @@ defineExpose({
             @update:model-value="toggleSelectPerson(person.id)"
           />
           <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div
+              class="flex items-center gap-1.5"
+              :class="useVirtualized ? 'flex-nowrap overflow-hidden' : 'flex-wrap'"
+            >
               <span class="truncate text-[15px] font-semibold leading-[1.3] text-[var(--text-primary)]">
                 <template v-for="(seg, si) in buildHighlightSpans(person.nickname, keyword)" :key="si">
                   <mark v-if="seg.highlight" class="rounded-[3px] bg-seal-soft px-0.5 text-seal">{{ seg.text }}</mark>
@@ -867,15 +941,19 @@ defineExpose({
           v-else
           :to="{ name: 'person', params: { id: person.id } }"
           data-testid="person-card"
-          class="flex min-h-[56px] w-full items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3 transition-colors last:border-b-0 @[900px]/app:mb-0.5 @[900px]/app:rounded-[var(--radius-sm)] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:py-2.5 @[900px]/app:hover:bg-[var(--bg-grouped)]"
-          :class="
+          class="flex w-full items-center gap-3 border-b border-[var(--border-subtle)] px-4 transition-colors last:border-b-0 @[900px]/app:mb-0.5 @[900px]/app:rounded-[var(--radius-sm)] @[900px]/app:border-b-0 @[900px]/app:px-3 @[900px]/app:hover:bg-[var(--bg-grouped)]"
+          :class="[
+            useVirtualized ? 'h-[64px] overflow-hidden py-2' : 'min-h-[56px] py-3 @[900px]/app:py-2.5',
             selectedId === person.id
               ? '@[900px]/app:bg-[var(--accent-soft)] @[900px]/app:text-[var(--accent)]'
-              : ''
-          "
+              : '',
+          ]"
         >
           <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div
+              class="flex items-center gap-1.5"
+              :class="useVirtualized ? 'flex-nowrap overflow-hidden' : 'flex-wrap'"
+            >
               <span class="truncate text-[15px] font-semibold leading-[1.3] text-[var(--text-primary)]">
                 <template v-for="(seg, si) in buildHighlightSpans(person.nickname, keyword)" :key="si">
                   <mark v-if="seg.highlight" class="rounded-[3px] bg-seal-soft px-0.5 text-seal">{{ seg.text }}</mark>

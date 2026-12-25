@@ -68,6 +68,8 @@ class PersonMergeOut(BaseModel):
     nickname: str
     aliases: list[str]
     persona_tags: list[str]
+    dropped_persona_tags: list[str] = Field(default_factory=list)
+    note_truncated: bool = False
     circle: str
     moved: dict[str, int]
 

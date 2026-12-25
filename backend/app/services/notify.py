@@ -9,13 +9,24 @@
   ④ 非紧急推送在勿扰时段（如 22:00–08:00，按 BUSINESS_TZ 判定）自动静默入队，不打扰用户
 """
 
+import asyncio
 import ipaddress
+import json
 import logging
-from collections import defaultdict, deque
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows 兜底
+    fcntl = None  # type: ignore[assignment]
 
 import httpx
 from sqlalchemy import func, select
@@ -38,10 +49,11 @@ CLAWBOT_HOST_ALLOWLIST = frozenset(
         "claw.qq.com",
         "clawbot.tencent.com",
         "bot.qq.com",
-        "qyapi.weixin.qq.com",
     }
 )
 _MAX_DEFERRED_PER_USER = 50
+_DND_QUEUE_FILENAME = "dnd_deferred_queue.json"
+_DND_QUEUE_FILE: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,9 +77,131 @@ class DeferredPush:
     queued_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-_DND_DEFERRED_QUEUE: dict[int, deque[DeferredPush]] = defaultdict(
-    lambda: deque(maxlen=_MAX_DEFERRED_PER_USER)
-)
+def _dnd_queue_path() -> Path:
+    if _DND_QUEUE_FILE is not None:
+        return _DND_QUEUE_FILE
+    return Path(settings.data_dir) / _DND_QUEUE_FILENAME
+
+
+@contextmanager
+def _dnd_file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(".lock")
+    with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+        if fcntl is not None:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _read_dnd_store(path: Path) -> dict[str, list[dict[str, Any]]]:
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        cleaned: dict[str, list[dict[str, Any]]] = {}
+        for key, items in raw.items():
+            if isinstance(items, list):
+                cleaned[str(key)] = [x for x in items if isinstance(x, dict)]
+        return cleaned
+    except Exception as exc:  # noqa: BLE001 - 队列文件损坏时降级为空，不阻塞提醒主流程
+        logger.warning("dnd queue read degraded error=%s", type(exc).__name__)
+        return {}
+
+
+def _write_dnd_store(path: Path, data: dict[str, list[dict[str, Any]]]) -> None:
+    non_empty = {k: v[-_MAX_DEFERRED_PER_USER:] for k, v in data.items() if v}
+    if not non_empty:
+        if path.exists():
+            path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".dnd_queue_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+            json.dump(non_empty, tmp_fh, ensure_ascii=False)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def _serialize_deferred(item: DeferredPush) -> dict[str, Any]:
+    return {
+        "user_id": int(item.user_id),
+        "title": item.message.title,
+        "markdown": item.message.markdown,
+        "text": item.message.text,
+        "urgent": bool(item.message.urgent),
+        "dnd_start": item.dnd_start,
+        "dnd_end": item.dnd_end,
+        "queued_at": item.queued_at.isoformat(),
+    }
+
+
+def _deserialize_deferred(entry: dict[str, Any]) -> DeferredPush | None:
+    try:
+        queued_raw = str(entry.get("queued_at") or "")
+        queued_at = datetime.fromisoformat(queued_raw) if queued_raw else datetime.now(UTC)
+        return DeferredPush(
+            user_id=int(entry["user_id"]),
+            message=Outgoing(
+                title=str(entry["title"]),
+                markdown=str(entry["markdown"]),
+                text=str(entry["text"]),
+                urgent=bool(entry.get("urgent", False)),
+            ),
+            dnd_start=str(entry["dnd_start"]),
+            dnd_end=str(entry["dnd_end"]),
+            queued_at=queued_at,
+        )
+    except Exception:  # noqa: BLE001 - 单条损坏记录跳过，不影响其余待发项
+        return None
+
+
+def _enqueue_deferred(item: DeferredPush) -> None:
+    path = _dnd_queue_path()
+    try:
+        with _dnd_file_lock(path):
+            store = _read_dnd_store(path)
+            key = str(int(item.user_id))
+            bucket = store.get(key, [])
+            bucket.append(_serialize_deferred(item))
+            store[key] = bucket[-_MAX_DEFERRED_PER_USER:]
+            _write_dnd_store(path, store)
+    except Exception as exc:  # noqa: BLE001 - 落盘失败只记 WARNING，不带崩提醒流程
+        logger.warning(
+            "dnd queue persist failed user_id=%s error=%s",
+            item.user_id,
+            type(exc).__name__,
+        )
+
+
+def is_clawbot_channel(channel: NotificationChannel) -> bool:
+    """识别 ClawBot 通道：兼容 kind='clawbot' 或 kind='wecom' + config.provider='clawbot'。"""
+    if channel.kind == "clawbot":
+        return True
+    cfg = channel.config or {}
+    return channel.kind == "wecom" and str(cfg.get("provider") or "").strip().lower() == "clawbot"
+
+
+def normalize_channel_for_storage(
+    kind: str,
+    config: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """把 ClawBot 归一为 kind='wecom' + config['provider']='clawbot' 以遵循 DB 约束。"""
+    cleaned = dict(config or {})
+    if kind == "clawbot":
+        cleaned["provider"] = "clawbot"
+        return "wecom", cleaned
+    return kind, cleaned
 
 
 def parse_hhmm(raw: str | None) -> time | None:
@@ -111,18 +245,59 @@ def is_in_dnd_window(
 
 def peek_deferred_count(user_id: int) -> int:
     """查看某用户当前处于勿扰静默队列中的待发推送条数。"""
-    return len(_DND_DEFERRED_QUEUE.get(user_id, ()))
+    path = _dnd_queue_path()
+    if not path.exists():
+        return 0
+    with _dnd_file_lock(path):
+        store = _read_dnd_store(path)
+    return len(store.get(str(int(user_id)), []))
+
+
+def list_deferred_user_ids() -> list[int]:
+    """返回当前勿扰队列中仍有待冲刷消息的用户 ID 列表（供 scheduler 定时调用）。"""
+    path = _dnd_queue_path()
+    if not path.exists():
+        return []
+    with _dnd_file_lock(path):
+        store = _read_dnd_store(path)
+    user_ids: list[int] = []
+    for raw_uid, items in store.items():
+        if items and raw_uid.isdigit():
+            user_ids.append(int(raw_uid))
+    return sorted(user_ids)
 
 
 def pop_deferred_pushes(user_id: int) -> list[DeferredPush]:
-    """取出并清空某用户暂存的勿扰推送。"""
-    bucket = _DND_DEFERRED_QUEUE.pop(user_id, None)
-    return list(bucket) if bucket else []
+    """原子取出并清空某用户暂存的勿扰推送。"""
+    path = _dnd_queue_path()
+    if not path.exists():
+        return []
+    with _dnd_file_lock(path):
+        store = _read_dnd_store(path)
+        raw_items = store.pop(str(int(user_id)), [])
+        _write_dnd_store(path, store)
+    out: list[DeferredPush] = []
+    for entry in raw_items:
+        item = _deserialize_deferred(entry)
+        if item is not None:
+            out.append(item)
+    return out
 
 
 def clear_deferred_pushes() -> None:
-    """清空全局内存勿扰队列（测试夹具用）。"""
-    _DND_DEFERRED_QUEUE.clear()
+    """清空持久化勿扰队列（测试夹具用）。"""
+    path = _dnd_queue_path()
+    if not path.exists():
+        return
+    with _dnd_file_lock(path):
+        path.unlink(missing_ok=True)
+
+
+async def _assert_safe_resolved_ips_async(host: str, *, port: int = 443) -> list[str]:
+    """在工作线程执行 DNS 解析与内网 IP 拦截，避免阻塞 asyncio 事件循环。"""
+    from app.services import settings as settings_service
+
+    return await asyncio.to_thread(settings_service.assert_safe_resolved_ips, host, port=port)
 
 
 def validate_clawbot_url(url: str, *, resolve_dns: bool = False) -> str:
@@ -196,7 +371,7 @@ def _fallback_channels(user_id: int) -> list[NotificationChannel]:
     clawbot_webhook = getattr(settings, "clawbot_webhook", None)
     clawbot_token = getattr(settings, "clawbot_token", None)
     if clawbot_webhook or clawbot_token:
-        cfg: dict[str, Any] = {}
+        cfg: dict[str, Any] = {"provider": "clawbot"}
         if clawbot_webhook:
             cfg["webhook"] = clawbot_webhook
         if clawbot_token:
@@ -209,7 +384,7 @@ def _fallback_channels(user_id: int) -> list[NotificationChannel]:
             NotificationChannel(
                 id=0,
                 user_id=user_id,
-                kind="clawbot",
+                kind="wecom",
                 name="环境变量·ClawBot",
                 config=cfg,
                 priority=2,
@@ -272,7 +447,9 @@ def _redacted() -> Outgoing:
 async def _send_wecom(webhook: str, message: Outgoing) -> bool:
     from app.services.settings import validate_webhook
 
-    safe_url = validate_webhook(webhook, resolve_dns=True)
+    safe_url = validate_webhook(webhook, resolve_dns=False)
+    host = (urlparse(safe_url).hostname or "").lower()
+    await _assert_safe_resolved_ips_async(host, port=443)
     payload: dict[str, Any] = {
         "msgtype": "markdown",
         "markdown": {"content": f"**{message.title}**\n{message.markdown}"},
@@ -302,7 +479,9 @@ async def _send_clawbot(
     chat_id: str | None = None,
 ) -> bool:
     """腾讯 ClawBot 零配置推送适配器：支持 webhook 直推或官方 endpoint + Bearer token。"""
-    target_url = validate_clawbot_url(webhook or CLAWBOT_DEFAULT_ENDPOINT, resolve_dns=True)
+    target_url = validate_clawbot_url(webhook or CLAWBOT_DEFAULT_ENDPOINT, resolve_dns=False)
+    host = (urlparse(target_url).hostname or "").lower()
+    await _assert_safe_resolved_ips_async(host, port=443)
     headers: dict[str, str] = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -319,20 +498,43 @@ async def _send_clawbot(
         response = await client.post(target_url, json=payload, headers=headers)
     if response.status_code != 200:
         return False
-    body = response.json()
+    try:
+        body = response.json()
+    except ValueError:
+        return False
     if not isinstance(body, dict):
         return False
     if "errcode" in body:
-        return int(body["errcode"]) == 0
+        try:
+            return int(body["errcode"]) == 0
+        except (TypeError, ValueError):
+            return False
     if "code" in body:
-        return int(body["code"]) in (0, 200)
-    return bool(body.get("ok", True))
+        try:
+            return int(body["code"]) in (0, 200)
+        except (TypeError, ValueError):
+            return False
+    if "ok" in body:
+        return body["ok"] is True
+    if "success" in body:
+        return body["success"] is True
+    # Fail-closed：未返回明确成功标志的 HTTP 200 响应一律按失败处理
+    return False
 
 
 async def send_via(channel: NotificationChannel, message: Outgoing) -> bool:
     """按通道类型发一条。任何异常都吞掉，返回 False。"""
     try:
         cfg = channel.config or {}
+        if is_clawbot_channel(channel):
+            webhook = str(cfg.get("webhook") or "").strip() or None
+            token = str(cfg.get("token") or "").strip() or None
+            chat_id = str(cfg.get("chat_id") or "").strip() or None
+            if not webhook and not token:
+                return False
+            return await _send_clawbot(
+                webhook=webhook, token=token, message=message, chat_id=chat_id
+            )
         if channel.kind == "wecom":
             webhook = str(cfg.get("webhook") or "")
             if not webhook:
@@ -343,15 +545,6 @@ async def send_via(channel: NotificationChannel, message: Outgoing) -> bool:
             if not token:
                 return False
             return await _send_pushplus(token, message)
-        if channel.kind == "clawbot":
-            webhook = str(cfg.get("webhook") or "").strip() or None
-            token = str(cfg.get("token") or "").strip() or None
-            chat_id = str(cfg.get("chat_id") or "").strip() or None
-            if not webhook and not token:
-                return False
-            return await _send_clawbot(
-                webhook=webhook, token=token, message=message, chat_id=chat_id
-            )
         logger.warning("unknown channel kind=%s", channel.kind)
         return False
     except Exception as exc:  # noqa: BLE001 — 推送失败不能影响主流程
@@ -395,7 +588,7 @@ async def push(
     """
     is_urgent = bool(urgent or message.urgent)
     if not is_urgent and is_in_dnd_window(dnd_start, dnd_end, now=now):
-        _DND_DEFERRED_QUEUE[user_id].append(
+        _enqueue_deferred(
             DeferredPush(
                 user_id=user_id,
                 message=message,
@@ -439,7 +632,7 @@ async def push(
         logger.warning("push failed, trying next channel=%s", channel.name)
 
     if deferred_window is not None:
-        _DND_DEFERRED_QUEUE[user_id].append(
+        _enqueue_deferred(
             DeferredPush(
                 user_id=user_id,
                 message=message,
@@ -463,7 +656,7 @@ async def flush_deferred(
     sent = 0
     for item in queued:
         if is_in_dnd_window(item.dnd_start, item.dnd_end, now=now):
-            _DND_DEFERRED_QUEUE[user_id].append(item)
+            _enqueue_deferred(item)
             continue
         result = await push(session, user_id, item.message, now=now)
         if result is not None:

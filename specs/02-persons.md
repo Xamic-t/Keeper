@@ -108,6 +108,9 @@ DELETE /api/persons/19
 | `data_export.render_csv_table` | 将表头与多行数据渲染为防公式注入的 RFC 4180 CSV 文本 | `data_export` 表格导出与单测 |
 | `data_export.export_person_dossier` | 导出单人完整私域记忆档案（Markdown / JSON 附件，严格 RLS） | `GET /api/persons/{person_id}/export` |
 | `data_export.export_user_backup` | 导出当前用户全量个人业务数据备份（JSON / Markdown，可选确定性脱敏） | `GET /api/settings/export-data` |
+| `person_batch.batch_update_persons` | 批量增删已确认联系人的 `persona_tags` 或切换圈层（`core`/`pool`） | `POST /api/persons/batch` |
+| `person_batch.find_duplicate_persons` | 扫描当前账号下疑似重复的已确认联系人对并推荐主档案 | `GET /api/persons/duplicates` |
+| `person_batch.merge_persons` | 单事务无损合并重复联系人（升序 `FOR UPDATE` 行锁 + 全子表迁并 + 溢标签/截断提示） | `POST /api/persons/merge` |
 
 ---
 
@@ -445,3 +448,34 @@ service 再写 `session.begin()` 会抛 `A transaction is already begun`。
    - 空账号（0 联系人）→ 正常返回结构完整的空备份（不 404）；
    - 非法 `fmt` → 抛 `AppError(VALIDATION_ERROR, 400)`；
    - 跨用户隔离：在用户 B 的 RLS session 下绝不包含用户 A 的任何记录。
+
+---
+
+## v1.1.8 增补 · 批量打标换圈与无损去重合并（`services/person_batch.py`）
+
+### `person_batch.batch_update_persons(session, person_ids, *, add_persona_tags=None, remove_persona_tags=None, circle=None) -> dict[str, Any]`
+
+1) **WHAT** —— 批量为已确认联系人增删 `persona_tags` 与/或切换所属圈层（`core` / `pool`）。
+2) **WHO** —— `POST /api/persons/batch`。
+3) **INPUT** —— `session`（带 RLS）、`person_ids`（1–200 个正整数，去重）、可选 `add_persona_tags` / `remove_persona_tags` / `circle`。
+4) **OUTPUT** —— `{updated_count, updated_ids, skipped_ids, circle, added_tags, removed_tags}`。
+5) **HAPPY** —— 按 RLS 批量查出 confirmed 联系人与关系，依次移除/合并 `persona_tags`（上限 `MAX_PERSONA_TAGS=12`）、更新圈层（移入 `core` 时清空升格冷却字段），单事务提交；日志仅记录计数。
+6) **EDGE** —— 空 ID / 超 200 人 / 非法圈层 / 未提供任何变更均抛 400 `VALIDATION_ERROR`；不存在、pending 或跨用户 ID 自动归入 `skipped_ids` 且不泄露存在性。
+
+### `person_batch.find_duplicate_persons(session) -> list[dict[str, Any]]`
+
+1) **WHAT** —— 扫描当前账号下疑似重复的已确认联系人对，按匹配度倒序返回并推荐主档案。
+2) **WHO** —— `GET /api/persons/duplicates`。
+3) **INPUT** —— `session`（带 RLS）。
+4) **OUTPUT** —— 候选列表，每项含 `primary` / `duplicate`（id、nickname、aliases、circle、stage、persona_tags、record_count）、`reasons` 与 `score`。
+5) **HAPPY** —— 基于归一化昵称/别名重叠、平台 ID 交集、联系方式交集与去后缀前缀相似度打分，按 `(circle=='core', record_count, -id)` 推荐保留主档案。
+6) **EDGE** —— 联系人少于 2 位或无命中返回 `[]`；跨用户数据由 RLS 隔离绝不可见。
+
+### `person_batch.merge_persons(session, primary_id: int, duplicate_id: int) -> dict[str, Any]`
+
+1) **WHAT** —— 单事务无损合并两名已确认联系人：迁移全部 14 张子表与关系字段、去重唯一约束表、重算累计往来金额并删除重复壳。
+2) **WHO** —— `POST /api/persons/merge`。
+3) **INPUT** —— `session`（带 RLS）、`primary_id`、`duplicate_id`。
+4) **OUTPUT** —— `{primary_id, merged_from_id, nickname, aliases, persona_tags, dropped_persona_tags, note_truncated, circle, moved}`。
+5) **HAPPY** —— 先按主键升序执行 `SELECT ... FROM persons WHERE id IN (...) ORDER BY id ASC FOR UPDATE` 行锁防死锁/竞态；迁移全部事实/事件/提醒/待办/模板/往来/原始材料/片段/向量及 5 张带唯一约束子表；保留更活跃感知态与置顶标签；合并 `note`（超 2000 字显式标记 `note_truncated=True`）；重算 `persona_tags`（上限 12 条，溢出标签通过 `dropped_persona_tags` 显式返回）；删除重复壳并调用 `recalc_totals`。
+6) **EDGE** —— `primary_id == duplicate_id` 抛 400；任一方不存在、pending 或跨用户（RLS 不可见）统一抛 404；并发互换主次合并按升序行锁串行化，后者见已删行返 404。
