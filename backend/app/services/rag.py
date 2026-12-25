@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -182,7 +182,15 @@ _PRICE_MAX_CN_RE = re.compile(
 _NEGATED_TERM_RE = re.compile(
     r"(?:不要|不含|别放|不能吃|不吃|不喝|别含|忌|无|零|0)\s*"
     r"(坚果|核桃|花生|杏仁|蔗糖|高糖|糖|乳制品|乳糖|牛奶|奶油|芝士|麸质|酒精|咖啡因|咖啡|精油|香薰|海鲜|辣|麻辣)"
+    r"|(坚果|核桃|花生|杏仁|牛奶|乳糖|麸质|酒精|海鲜|芒果|鸡蛋|大豆|虾|蟹)\s*(?:过敏|不耐)"
 )
+_NEGATED_TERM_CANONICAL: dict[str, str] = {
+    "糖": "控糖",
+    "蔗糖": "控糖",
+    "高糖": "控糖",
+    "乳制品": "不吃乳制品",
+    "海鲜": "海鲜过敏",
+}
 _PRODUCT_INTENT_HINTS = (
     "推荐",
     "礼盒",
@@ -257,9 +265,12 @@ def rewrite_query_intent(query: str) -> QueryIntent:
 
     negated_terms: list[str] = []
     for match in _NEGATED_TERM_RE.finditer(cleaned):
-        term = match.group(1)
-        # 避免把「无糖/0蔗糖」当作「高糖」以外的广义「糖」误拦截；统一映射为高糖禁忌语义
-        mapped = "高糖" if term in ("糖", "蔗糖") else term
+        if match.group(1):
+            term = match.group(1)
+            # 映射到 `product_guard._IMPLICIT_TABOO_RULES` 触发词，防止含蔗糖/奶油/芝士/虾/蟹穿透
+            mapped = _NEGATED_TERM_CANONICAL.get(term, term)
+        else:
+            mapped = re.sub(r"\s+", "", match.group(0))
         if mapped not in negated_terms:
             negated_terms.append(mapped)
 
@@ -1080,6 +1091,7 @@ async def _hybrid_search(
     categories: Sequence[str] | None = None,
     exclude_categories: Sequence[str] | None = None,
     scopes: Sequence[str] | None = None,
+    max_limit: int = _MAX_LIMIT,
 ) -> list[dict[str, Any]]:
     """pgvector 稠密向量 + Okapi BM25 词面 + Reciprocal Rank Fusion (RRF) + 事实衰减混合排序。"""
     core_terms, syn_terms = expand_query_terms(query)
@@ -1093,7 +1105,9 @@ async def _hybrid_search(
         "scopes": scopes,
     }
     vec_hits = await _vector_search(session, vector, candidate_limit, **filter_kwargs)
-    bm25_hits = await _keyword_search(session, query, max(limit * 3, 15), **filter_kwargs)
+    bm25_hits = await _keyword_search(
+        session, query, candidate_limit, max_limit=candidate_limit, **filter_kwargs
+    )
 
     # 构建候选并集并在统一候选池上重算 Okapi BM25（保证稠密独有候选也有准确词面得分）
     row_by_id: dict[int, dict[str, Any]] = {}
@@ -1197,6 +1211,7 @@ async def _vector_search(
     categories: Sequence[str] | None = None,
     exclude_categories: Sequence[str] | None = None,
     scopes: Sequence[str] | None = None,
+    max_limit: int = _MAX_LIMIT,
 ) -> list[dict[str, Any]]:
     """余弦距离排序。`<=>` 是 pgvector 的余弦距离算子（越小越像）。
 
@@ -1262,6 +1277,7 @@ async def _keyword_search(
     categories: Sequence[str] | None = None,
     exclude_categories: Sequence[str] | None = None,
     scopes: Sequence[str] | None = None,
+    max_limit: int = _MAX_LIMIT,
 ) -> list[dict[str, Any]]:
     """没有向量时的退路：把查询按空格/标点切开，任意一个词命中就算。
 
@@ -1295,8 +1311,8 @@ async def _keyword_search(
     if scopes is not None:
         stmt = stmt.where(VectorChunk.scope.in_(list(scopes)))
 
-    capped = min(max(limit, 1), _MAX_LIMIT)
-    fetch_limit = min(max(capped * 4, 30), 100)
+    capped = min(max(limit, 1), max_limit)
+    fetch_limit = min(max(capped * 4, 30), max(100, capped * 2))
     rows = list((await session.execute(stmt.limit(fetch_limit))).scalars().all())
     if not rows:
         return []
@@ -1388,10 +1404,16 @@ async def _score_live_products(
             clauses.append("category = :category")
             params["category"] = category.strip()
         if price_max is not None:
-            clauses.append("(price_min IS NULL OR price_min <= :price_max)")
+            clauses.append(
+                "(COALESCE(price_max, price_min) IS NULL "
+                "OR COALESCE(price_max, price_min) <= :price_max)"
+            )
             params["price_max"] = price_max
         if price_min is not None:
-            clauses.append("(price_max IS NULL OR price_max >= :price_min)")
+            clauses.append(
+                "(COALESCE(price_min, price_max) IS NULL "
+                "OR COALESCE(price_min, price_max) >= :price_min)"
+            )
             params["price_min"] = price_min
         where_sql = " AND ".join(clauses)
         vec_rows = (
@@ -1419,15 +1441,27 @@ async def _score_live_products(
     if category and category.strip():
         stmt = stmt.where(Product.category == category.strip())
     if price_max is not None:
-        stmt = stmt.where(or_(Product.price_min.is_(None), Product.price_min <= price_max))
+        ceiling = func.coalesce(Product.price_max, Product.price_min)
+        stmt = stmt.where(or_(ceiling.is_(None), ceiling <= price_max))
     if price_min is not None:
-        stmt = stmt.where(or_(Product.price_max.is_(None), Product.price_max >= price_min))
+        floor = func.coalesce(Product.price_min, Product.price_max)
+        stmt = stmt.where(or_(floor.is_(None), floor >= price_min))
 
     all_live = list(
         (await session.execute(stmt.order_by(Product.updated_at.desc()).limit(100)))
         .scalars()
         .all()
     )
+    if dense_ids:
+        loaded_ids = {int(p.id) for p in all_live if p.id is not None}
+        missing_dense_ids = [pid for pid in dense_ids if pid not in loaded_ids]
+        if missing_dense_ids:
+            extra_rows = list(
+                (await session.execute(stmt.where(Product.id.in_(missing_dense_ids))))
+                .scalars()
+                .all()
+            )
+            all_live.extend(extra_rows)
     if not all_live:
         return []
 
@@ -2178,6 +2212,9 @@ async def incremental_reindex_catalog_chunks(
         vectors = await embedding.embed([content for _, content, _, _ in to_upsert])
         for idx, (item, content, meta, action) in enumerate(to_upsert):
             vec = vectors[idx] if (vectors and idx < len(vectors)) else None
+            if action == "backfill" and vec is None:
+                skipped += 1
+                continue
             vec_literal = (
                 "[" + ",".join(f"{float(v):.8f}" for v in vec) + "]"
                 if vec is not None
@@ -2229,7 +2266,7 @@ async def incremental_reindex_catalog_chunks(
             )
             pruned = len(orphan_codes)
 
-    if to_upsert or pruned:
+    if inserted or updated or backfilled or pruned:
         await session.commit()
 
     logger.info(

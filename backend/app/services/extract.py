@@ -878,7 +878,11 @@ async def extract_from_raw_input(
                 text=raw_input.raw_text or raw_input.ocr_text,
                 schema={"type": "object"},
             )
-            result = parse_result(reply.parsed, candidates)
+            result = parse_result(
+                reply.parsed,
+                candidates,
+                source_text=raw_input.raw_text or raw_input.ocr_text,
+            )
             if forced_person_id is not None:
                 result.person_id = forced_person_id
 

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Any
@@ -46,7 +47,8 @@ WEIGHT_EPSILON = 0.005
 _CN_FILLER_PARTICLES = ("的", "了", "着", "呢", "吧", "啊", "呀")
 
 # 高风险字段关键词：已确认事实命中任意词时受保护，不自动衰减归档也不被自动合并抹除
-_HIGH_STAKES_MARKERS: tuple[str, ...] = (
+# 与 `product_guard._IMPLICIT_TABOO_RULES` 客户档案触发词对齐，防止隐性禁忌/养猫事实被衰减
+_BASE_HIGH_STAKES_MARKERS: tuple[str, ...] = (
     "生日",
     "农历",
     "阴历",
@@ -80,6 +82,73 @@ _HIGH_STAKES_MARKERS: tuple[str, ...] = (
     "养猫",
     "忌精油",
 )
+_HIGH_STAKES_MARKERS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        [
+            *_BASE_HIGH_STAKES_MARKERS,
+            *(
+                marker
+                for _product_markers, profile_markers in product_guard._IMPLICIT_TABOO_RULES
+                for marker in profile_markers
+            ),
+        ]
+    )
+)
+
+# 否定极性检测：防止「喜欢喝绿茶」与「不喜欢喝绿茶」等反义事实被 bigram/向量相似度误合并
+_NON_NEGATION_BU_RE = re.compile(
+    r"不错|不过|不仅|不只|不断|不管|不论|不时|不少|不小|不同|不见得|不得不"
+    r"|差不多|要不然|好不好|能不能|会不会|是不是"
+)
+_NEGATION_MARKERS: tuple[str, ...] = (
+    "不喜欢",
+    "不爱",
+    "不适合",
+    "不打算",
+    "不想",
+    "不需要",
+    "不要",
+    "不再",
+    "不是",
+    "不能",
+    "不会",
+    "不应",
+    "不太",
+    "不怎么",
+    "不常",
+    "不习惯",
+    "不感兴趣",
+    "讨厌",
+    "反感",
+    "排斥",
+    "拒绝",
+    "避免",
+    "没有",
+    "从未",
+    "并未",
+    "尚未",
+    "绝不",
+    "千万别",
+    "无糖",
+    "无蔗糖",
+    "无奶",
+    "无酒精",
+    "无咖啡因",
+    "无坚果",
+    "无辣",
+    "无烟",
+    "无宠",
+    "未婚",
+    "已离",
+)
+
+
+def _has_negation_polarity(text: str) -> bool:
+    """粗粒度判定事实文本是否携带否定/排斥极性（宁保守不误合并反义事实）。"""
+    cleaned = _NON_NEGATION_BU_RE.sub("", text or "")
+    if any(marker in cleaned for marker in _NEGATION_MARKERS):
+        return True
+    return ("不" in cleaned) or ("没" in cleaned)
 
 
 @dataclass(slots=True)
@@ -147,10 +216,14 @@ def _facts_are_semantic_duplicates(
     if not norm_cand or not norm_ref:
         return False
 
-    # 数值或年级不同（如「预算200→500」「高二→高三」）属于状态更新而非冗余重复
+    # 否定极性不同（如「喜欢喝绿茶」vs「不喜欢喝绿茶」）绝不能视为冗余重复
+    if _has_negation_polarity(cand_text) != _has_negation_polarity(ref_text):
+        return False
+
+    # 数值或年级不同（如「预算200→500」「高二→高三」或单侧含数值）属于状态更新，而非重复
     cand_vals = denoise._extract_value_tokens(cand_text)
     ref_vals = denoise._extract_value_tokens(ref_text)
-    if cand_vals and ref_vals and cand_vals != ref_vals:
+    if cand_vals != ref_vals:
         return False
 
     if norm_cand == norm_ref:

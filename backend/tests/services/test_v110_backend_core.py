@@ -85,7 +85,7 @@ def test_persona_tags_merge_tracks_only_newly_added() -> None:
 
 
 def test_extract_prompt_uses_v8_and_parses_new_fields() -> None:
-    assert extract.PROMPT_VERSION == "v8"
+    assert extract.PROMPT_VERSION == "v9"
     prompt = extract.build_prompt([{"id": 1, "nickname": "王姐", "aliases": []}], "screenshot")
     assert "persona_tags" in prompt
     assert "scene_role" in prompt

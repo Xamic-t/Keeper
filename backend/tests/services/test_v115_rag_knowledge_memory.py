@@ -19,12 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config import settings
 from app.jobs import memory_consolidation
 from app.models.fact import Fact
+from app.models.input import RawInput
 from app.models.person import Person
 from app.models.product import Product
 from app.models.relationship import Relationship
 from app.models.vector import VectorChunk
 from app.services import embedding, extract, memory_cleanup, rag
 from app.services import general_knowledge as kb
+from app.services.vision import ModelReply, vision
 from tests.conftest import Account, rls_session
 
 
@@ -43,7 +45,7 @@ def test_rewrite_query_intent_extracts_price_bounds_negations_and_intent() -> No
     assert intent1.price_max == Decimal("200")
     assert intent1.price_min is None
     assert "坚果" in intent1.negated_terms
-    assert "高糖" in intent1.negated_terms
+    assert "控糖" in intent1.negated_terms
     assert intent1.in_stock_only is True
     assert "白茶" in intent1.rewritten_query
 
@@ -756,3 +758,460 @@ async def test_memory_cleanup_rls_isolation_between_two_users(
     )
     assert job_summary["users_failed"] == 0
     assert job_summary["stale_archived"] >= 1
+
+
+# ── 5. v1.1.5 评审回归测试（4 P1 + 5 P2） ───────────────────────────────
+
+
+async def test_p1_extract_from_raw_input_filters_hallucinated_evidence(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-1: extract_from_raw_input 必须传入 source_text，生产链路拦截伪造 evidence。"""
+    source_text = "林姐说最近平时爱喝福鼎老白茶，周末打算约朋友品茶。"
+
+    async def _fake_vision_extract(  # type: ignore[no-untyped-def]
+        *, prompt: str, image: bytes | None, text: str | None, schema: dict
+    ):
+        return ModelReply(
+            parsed={
+                "person_id": None,
+                "is_chat": True,
+                "segments": [],
+                "facts": [
+                    {
+                        "content": "林姐平时爱喝福鼎老白茶",
+                        "category": "preference",
+                        "layer": "attitude",
+                        "confidence": 0.92,
+                        "evidence": "平时爱喝福鼎老白茶",
+                    },
+                    {
+                        "content": "林姐喜欢去北海道滑雪",
+                        "category": "preference",
+                        "layer": "attitude",
+                        "confidence": 0.95,
+                        "evidence": "原文里根本没有的滑雪记录",
+                    },
+                ],
+                "events": [],
+                "ledgers": [],
+            },
+            raw="{}",
+            provider="fake",
+            model="fake-v9",
+        )
+
+    monkeypatch.setattr(vision, "extract", _fake_vision_extract)
+    monkeypatch.setattr(settings, "rag_enabled", False)
+
+    async with rls_session(single_user.id) as session:
+        person = Person(user_id=single_user.id, nickname="林姐", status="confirmed")
+        session.add(person)
+        await session.flush()
+        assert person.id is not None
+        session.add(
+            Relationship(
+                user_id=single_user.id,
+                person_id=person.id,
+                circle="core",
+                stage="familiar",
+            )
+        )
+        raw = RawInput(
+            user_id=single_user.id,
+            person_id=person.id,
+            kind="text",
+            raw_text=source_text,
+            status="pending",
+        )
+        session.add(raw)
+        await session.commit()
+        raw_id = raw.id
+        person_id = person.id
+
+    assert raw_id is not None
+    res = await extract.extract_from_raw_input(
+        raw_id, single_user.id, forced_person_id=person_id, skip_denoise=True
+    )
+    assert len(res.facts) == 1
+    assert res.facts[0].content == "林姐平时爱喝福鼎老白茶"
+
+    async with rls_session(single_user.id) as session:
+        facts = list((await session.execute(select(Fact))).scalars().all())
+        assert [f.content for f in facts] == ["林姐平时爱喝福鼎老白茶"]
+
+
+async def test_p1_memory_cleanup_refuses_negation_flip_and_protects_cats_and_numbers(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2 + P2-1 + P2-2: 反义否定绝不合并；单侧含数值绝不合并；隐性养猫词受保护。"""
+    monkeypatch.setattr(settings, "embedding_api_key", None)
+    assert (
+        memory_cleanup._facts_are_semantic_duplicates(
+            "喜欢喝绿茶", "不喜欢喝绿茶", None, None
+        )
+        is False
+    )
+    assert (
+        memory_cleanup._facts_are_semantic_duplicates(
+            "适合送白茶礼盒", "不适合送白茶礼盒", None, None
+        )
+        is False
+    )
+    assert (
+        memory_cleanup._facts_are_semantic_duplicates(
+            "喝茶单次预算200", "喝茶单次预算", None, None
+        )
+        is False
+    )
+
+    for text_val in ("家里有猫", "两只猫咪很怕香", "养了只英短", "家里有一只蓝猫", "布偶很可爱"):
+        sample = Fact(
+            user_id=single_user.id,
+            person_id=1,
+            content=text_val,
+            category="structure",
+            half_life_days=365,
+            captured_by="ai_auto",
+        )
+        assert memory_cleanup.is_protected_fact(sample) is True, f"应受保护：{text_val}"
+
+    async with rls_session(single_user.id) as session:
+        person = Person(user_id=single_user.id, nickname="陈先生", status="confirmed")
+        session.add(person)
+        await session.flush()
+        assert person.id is not None
+
+        f_pos = Fact(
+            user_id=single_user.id,
+            person_id=person.id,
+            content="喜欢喝绿茶",
+            category="preference",
+            half_life_days=180,
+            weight=0.9,
+            confidence=0.9,
+            source_type="text",
+            status="confirmed",
+            captured_by="ai_auto",
+        )
+        f_neg = Fact(
+            user_id=single_user.id,
+            person_id=person.id,
+            content="不喜欢喝绿茶",
+            category="preference",
+            half_life_days=180,
+            weight=0.85,
+            confidence=0.88,
+            source_type="text",
+            status="confirmed",
+            captured_by="ai_auto",
+        )
+        session.add_all([f_pos, f_neg])
+        await session.commit()
+
+        merged, _protected, _cleaned = await memory_cleanup.deduplicate_person_facts(
+            session, person.id, dry_run=False
+        )
+        await session.commit()
+        assert merged == 0
+
+        await session.refresh(f_pos)
+        await session.refresh(f_neg)
+        assert f_pos.status == "confirmed"
+        assert f_neg.status == "confirmed"
+
+
+async def test_p1_product_price_hard_filter_coalesce_bounds(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-3: 单价/仅上限/区间价在 SQL 与 SQLAlchemy 两路均严格遵守 COALESCE 价格硬过滤。"""
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake-key"))
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+
+    vec = _unit_vec(7)
+
+    async def _fake_embed(texts: list[str]) -> list[list[float]]:
+        return [vec for _ in texts]
+
+    monkeypatch.setattr(embedding, "embed", _fake_embed)
+
+    async with rls_session(single_user.id) as session:
+        prods = [
+            Product(
+                user_id=single_user.id,
+                name="单价180茶礼",
+                category="茶饮礼盒",
+                price_min=Decimal("180"),
+                price_max=None,
+                status="active",
+                selling_points="清香茶礼",
+                embedding=vec,
+            ),
+            Product(
+                user_id=single_user.id,
+                name="仅上限500茶礼",
+                category="茶饮礼盒",
+                price_min=None,
+                price_max=Decimal("500"),
+                status="active",
+                selling_points="清香茶礼",
+                embedding=vec,
+            ),
+            Product(
+                user_id=single_user.id,
+                name="区间180到320茶礼",
+                category="茶饮礼盒",
+                price_min=Decimal("180"),
+                price_max=Decimal("320"),
+                status="active",
+                selling_points="清香茶礼",
+                embedding=vec,
+            ),
+            Product(
+                user_id=single_user.id,
+                name="单价360茶礼",
+                category="茶饮礼盒",
+                price_min=Decimal("360"),
+                price_max=None,
+                status="active",
+                selling_points="清香茶礼",
+                embedding=vec,
+            ),
+        ]
+        session.add_all(prods)
+        await session.commit()
+
+        # price_max=200：仅 180 单价合规；仅上限500 与 区间180-320 必须被拦截
+        under_200 = await rag.search_products(
+            session, "茶礼", limit=10, price_max=Decimal("200"), query_vector=vec
+        )
+        names_under_200 = {h["product_meta"]["name"] for h in under_200}
+        assert names_under_200 == {"单价180茶礼"}
+
+        # price_min=300：单价180 与 区间180-320 必须被拦截；仅上限500 与 单价360 合规
+        over_300 = await rag.search_products(
+            session, "茶礼", limit=10, price_min=Decimal("300"), query_vector=vec
+        )
+        names_over_300 = {h["product_meta"]["name"] for h in over_300}
+        assert names_over_300 == {"仅上限500茶礼", "单价360茶礼"}
+
+
+async def test_p1_query_extracted_taboos_block_implicit_ingredients(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-4: 查询中的无糖/不要乳制品/不要海鲜/坚果过敏必须拦截隐性成分商品。"""
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "embedding_api_key", None)
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+
+    i_sugar = rag.rewrite_query_intent("不要糖 0蔗糖 无糖礼盒")
+    assert "控糖" in i_sugar.negated_terms
+    i_dairy = rag.rewrite_query_intent("不要乳制品礼盒")
+    assert "不吃乳制品" in i_dairy.negated_terms
+    i_seafood = rag.rewrite_query_intent("不要海鲜礼盒")
+    assert "海鲜过敏" in i_seafood.negated_terms
+    i_nut = rag.rewrite_query_intent("坚果过敏伴手礼")
+    assert "坚果过敏" in i_nut.negated_terms
+
+    async with rls_session(single_user.id) as session:
+        session.add_all(
+            [
+                Product(
+                    user_id=single_user.id,
+                    name="清香纯茶礼盒",
+                    category="茶饮礼盒",
+                    status="active",
+                    selling_points="0蔗糖原叶伴手礼",
+                ),
+                Product(
+                    user_id=single_user.id,
+                    name="古法甜点伴手礼",
+                    category="糕点礼盒",
+                    status="active",
+                    selling_points="含蔗糖全糖甜腻口感伴手礼",
+                ),
+                Product(
+                    user_id=single_user.id,
+                    name="海盐芝士曲奇伴手礼",
+                    category="糕点礼盒",
+                    status="active",
+                    selling_points="进口芝士奶油牛奶烘焙伴手礼",
+                ),
+                Product(
+                    user_id=single_user.id,
+                    name="鲜虾脆饼伴手礼",
+                    category="零食礼盒",
+                    status="active",
+                    selling_points="现烤鲜虾蟹味脆饼伴手礼",
+                ),
+                Product(
+                    user_id=single_user.id,
+                    name="法式核桃曲奇伴手礼",
+                    category="糕点礼盒",
+                    status="active",
+                    selling_points="精选核桃仁杏仁伴手礼",
+                ),
+            ]
+        )
+        await session.commit()
+
+        no_sugar = {
+            h["product_meta"]["name"]
+            for h in await rag.search_products(session, "不要糖的伴手礼", limit=10)
+        }
+        assert "古法甜点伴手礼" not in no_sugar
+        assert "清香纯茶礼盒" in no_sugar
+
+        no_dairy = {
+            h["product_meta"]["name"]
+            for h in await rag.search_products(session, "不要乳制品的伴手礼", limit=10)
+        }
+        assert "海盐芝士曲奇伴手礼" not in no_dairy
+
+        no_seafood = {
+            h["product_meta"]["name"]
+            for h in await rag.search_products(session, "不要海鲜的伴手礼", limit=10)
+        }
+        assert "鲜虾脆饼伴手礼" not in no_seafood
+
+        nut_allergy = {
+            h["product_meta"]["name"]
+            for h in await rag.search_products(session, "坚果过敏伴手礼", limit=10)
+        }
+        assert "法式核桃曲奇伴手礼" not in nut_allergy
+
+
+async def test_p2_backfill_skip_on_empty_embed_and_dense_ids_beyond_100(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-3: backfill embedding 失败时跳过不bump updated_at；P2-4: 超过100款商品不丢老向量命中。"""
+    # P2-3
+    async def _empty_embed(texts: list[str]) -> list[list[float]]:
+        return []
+
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake-key"))
+    monkeypatch.setattr(embedding, "embed", _empty_embed)
+
+    db_url = settings.database_url_migrate or settings.database_url
+    engine = create_async_engine(db_url, pool_pre_ping=True)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    code = "v115_p2_backfill_skip"
+    item = {
+        "code": code,
+        "label": "回填跳过测试卡",
+        "scene_tags": ["测试"],
+        "affinity_clues": "测试用",
+        "budget_band": "100-200",
+        "avoid_taboos": [],
+    }
+    try:
+        async with factory() as session:
+            await session.execute(
+                text("DELETE FROM catalog_chunks WHERE code = :code"), {"code": code}
+            )
+            await session.commit()
+            s1 = await rag.incremental_reindex_catalog_chunks(session, items=[item])
+            assert s1["inserted"] == 1
+            before = (
+                await session.execute(
+                    text("SELECT updated_at FROM catalog_chunks WHERE code = :code"),
+                    {"code": code},
+                )
+            ).scalar_one()
+
+            s2 = await rag.incremental_reindex_catalog_chunks(session, items=[item])
+            assert s2["backfilled"] == 0
+            assert s2["skipped"] == 1
+            after = (
+                await session.execute(
+                    text("SELECT updated_at FROM catalog_chunks WHERE code = :code"),
+                    {"code": code},
+                )
+            ).scalar_one()
+            assert after == before
+    finally:
+        async with factory() as session:
+            await session.execute(
+                text("DELETE FROM catalog_chunks WHERE code = :code"), {"code": code}
+            )
+            await session.commit()
+        await engine.dispose()
+
+    # P2-4
+    target_vec = _unit_vec(9)
+    other_vec = _unit_vec(10)
+    now = datetime.now(UTC)
+    async with rls_session(single_user.id) as session:
+        old_target = Product(
+            user_id=single_user.id,
+            name="远古高匹配向量礼盒",
+            category="茶饮礼盒",
+            status="active",
+            selling_points="稀有典藏",
+            embedding=target_vec,
+            updated_at=now - timedelta(days=365),
+        )
+        session.add(old_target)
+        for idx in range(105):
+            session.add(
+                Product(
+                    user_id=single_user.id,
+                    name=f"近期常规品{idx}",
+                    category="日用",
+                    status="active",
+                    selling_points="日常",
+                    embedding=other_vec,
+                    updated_at=now - timedelta(minutes=idx),
+                )
+            )
+        await session.commit()
+        scored = await rag._score_live_products(
+            session, query="典藏", query_vector=target_vec, fetch_limit=5
+        )
+        assert any(p.name == "远古高匹配向量礼盒" for p, _ in scored)
+
+
+async def test_p2_hybrid_search_bm25_not_capped_at_20(
+    single_user: Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-5: _hybrid_search 传入 limit=10 时，BM25 召回池不被 _MAX_LIMIT=20 截断。"""
+    vec = _unit_vec(11)
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(settings, "embedding_api_key", SecretStr("fake-key"))
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+
+    seen_limits: list[int] = []
+    orig_kw = rag._keyword_search
+
+    async def _spy_kw(*args, **kwargs):  # type: ignore[no-untyped-def]
+        seen_limits.append(int(args[2]))
+        rows = await orig_kw(*args, **kwargs)
+        assert len(rows) > 20
+        return rows
+
+    monkeypatch.setattr(rag, "_keyword_search", _spy_kw)
+
+    async with rls_session(single_user.id) as session:
+        for idx in range(26):
+            session.add(
+                VectorChunk(
+                    user_id=single_user.id,
+                    scope="memory",
+                    content=f"客户偏好乌龙茶记录{idx}",
+                    source_type="fact",
+                    source_id=5000 + idx,
+                    embedding=None,
+                )
+            )
+        await session.commit()
+
+        hits = await rag._hybrid_search(session, "乌龙茶", vec, limit=10)
+        assert seen_limits and seen_limits[0] >= 30
+        assert len(hits) == 10
