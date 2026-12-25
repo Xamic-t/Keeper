@@ -73,6 +73,7 @@ export interface EventUpdatePayload {
   rrule?: string | null
   lunar?: { month: number; day: number; is_leap?: boolean } | null
   is_done?: boolean
+  scope?: 'all'
 }
 
 export interface EventSavedOut {
@@ -107,6 +108,19 @@ export function localTodayString(): string {
   const now = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+function diffIsoDays(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number)
+  const [ty, tm, td] = toIso.split('-').map(Number)
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000)
+}
+
+function shiftIsoDays(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + delta))
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`
 }
 
 export const useScheduleStore = defineStore('schedule', () => {
@@ -238,12 +252,24 @@ export const useScheduleStore = defineStore('schedule', () => {
     payload: TodoUpdatePayload,
     opts?: { personNickname?: string | null },
   ): Promise<TodoOut> {
+    const previous = findTodo(todoId)
+    const oldDue = previous?.due_date ?? null
+    const oldRrule = previous?.rrule ?? null
+
     const updated = await api.patch<TodoOut>(`/todos/${todoId}`, payload)
     upsertTodoInMemory(updated)
 
-    // 如果本次是 scope='all'，顺手把同系列未完成兄弟待办的共享字段也在本地对齐
+    // 如果本次是 scope='all'，把同系列未完成兄弟待办的共享字段、日期偏移与提醒策略都在本地对齐
     if (payload.scope === 'all') {
       const rootId = updated.parent_todo_id ?? updated.id
+      const dueDelta =
+        payload.due_date !== undefined && oldDue && updated.due_date && updated.due_date !== oldDue
+          ? diffIsoDays(oldDue, updated.due_date)
+          : 0
+      const rruleChanged = payload.rrule !== undefined || updated.rrule !== oldRrule
+      const remindChanged =
+        payload.remind_policy !== undefined || payload.remind_offsets !== undefined
+
       todos.value = todos.value.map((item) => {
         if (item.id === updated.id || item.status !== 'open') return item
         const itemRoot = item.parent_todo_id ?? item.id
@@ -252,11 +278,19 @@ export const useScheduleStore = defineStore('schedule', () => {
           ...item,
           title: payload.title !== undefined ? updated.title : item.title,
           detail: payload.detail !== undefined ? updated.detail : item.detail,
+          due_date: dueDelta !== 0 && item.due_date ? shiftIsoDays(item.due_date, dueDelta) : item.due_date,
           due_time: payload.due_time !== undefined ? updated.due_time : item.due_time,
-          rrule: payload.rrule !== undefined ? updated.rrule : item.rrule,
-          lunar: payload.lunar !== undefined ? updated.lunar : item.lunar,
-          recur_end_on: payload.recur_end_on !== undefined ? updated.recur_end_on : item.recur_end_on,
+          rrule: rruleChanged ? updated.rrule : item.rrule,
+          lunar: payload.lunar !== undefined || rruleChanged ? updated.lunar : item.lunar,
+          recur_end_on:
+            payload.recur_end_on !== undefined || rruleChanged
+              ? updated.recur_end_on
+              : item.recur_end_on,
           person_id: payload.person_id !== undefined ? updated.person_id : item.person_id,
+          remind_policy: remindChanged ? updated.remind_policy : item.remind_policy,
+          remind_offsets: remindChanged
+            ? [...(updated.remind_offsets ?? [])]
+            : item.remind_offsets,
         }
         useTodayStore().syncTodoLocal(synced, opts?.personNickname)
         return synced
@@ -333,13 +367,45 @@ export const useScheduleStore = defineStore('schedule', () => {
     return saved
   }
 
-  /** 编辑 / 拖拽改期日历事件 → 本地增量替换（不调 await load()）。 */
+  /** 编辑 / 拖拽改期日历事件 → 本地增量替换；若重复日程的 rrule/occurs_on 变化则仅刷新当前区间 /events（绝不重载 todos）。 */
   async function updateEvent(
     eventId: number,
     oldDay: string | null,
     payload: EventUpdatePayload,
   ): Promise<EventSavedOut> {
+    const existingForEvent = items.value.filter((item) => item.event_id === eventId)
+    const wasRecurring =
+      existingForEvent.length > 1 || existingForEvent.some((item) => Boolean(item.rrule))
+
     const saved = await api.patch<EventSavedOut>(`/events/${eventId}`, payload)
+    const isNowRecurring = Boolean(saved.rrule)
+
+    if (
+      (wasRecurring || isNowRecurring) &&
+      (payload.rrule !== undefined || payload.occurs_on !== undefined)
+    ) {
+      if (range.value.from && range.value.to) {
+        items.value = await api.get<CalendarItem[]>('/events', {
+          from: range.value.from,
+          to: range.value.to,
+        })
+        return saved
+      }
+      if (!isNowRecurring) {
+        const nextSingle: CalendarItem = {
+          day: saved.occurs_on,
+          title: saved.title,
+          type: saved.type,
+          person_id: saved.person_id,
+          event_id: saved.id,
+          lunar: Boolean(saved.lunar),
+          rrule: null,
+        }
+        items.value = [...items.value.filter((item) => item.event_id !== eventId), nextSingle]
+        return saved
+      }
+    }
+
     items.value = items.value.map((item) => {
       if (item.event_id !== eventId) return item
       const isMovedInstance = oldDay === null || item.day === oldDay
@@ -358,8 +424,15 @@ export const useScheduleStore = defineStore('schedule', () => {
   }
 
   /** 拖拽改期快捷方法。 */
-  async function patchEventDate(eventId: number, oldDay: string, newDay: string): Promise<void> {
-    await updateEvent(eventId, oldDay, { occurs_on: newDay })
+  async function patchEventDate(
+    eventId: number,
+    oldDay: string,
+    newDay: string,
+    scope?: 'all',
+  ): Promise<void> {
+    const body: EventUpdatePayload = { occurs_on: newDay }
+    if (scope) body.scope = scope
+    await updateEvent(eventId, oldDay, body)
   }
 
   /** 删除日历事件 → 本地过滤（不调 await load()）。 */

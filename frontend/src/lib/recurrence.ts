@@ -39,10 +39,17 @@ export interface RecurrenceState {
   preset: RecurrencePreset
   weekdays: WeekdayCode[]
   monthDay: number
+  monthDays?: number[]
+  interval?: number
   lunar: boolean
   endMode: RecurrenceEndMode
   endOn: string | null
   count: number | null
+}
+
+export interface BuildRruleOptions {
+  /** 为 true 时把 endMode='until' 编码为 RRULE 内的 UNTIL=YYYYMMDD（供无 recur_end_on 列的 Event 与 Template 使用）。 */
+  encodeUntilInRrule?: boolean
 }
 
 export interface RecurrencePayload {
@@ -115,6 +122,7 @@ export function parseRrule(
     preset: 'none',
     weekdays: [fallbackWeekday],
     monthDay: fallbackMonthDay,
+    interval: 1,
     lunar: Boolean(options.lunar),
     endMode: 'never',
     endOn: options.recur_end_on ?? null,
@@ -140,16 +148,20 @@ export function parseRrule(
     return { ...base, lunar: false, endMode: 'never', endOn: null, count: null }
   }
 
+  const intervalRaw = Number(parts.get('INTERVAL') ?? '')
+  const interval = Number.isInteger(intervalRaw) && intervalRaw >= 1 ? intervalRaw : 1
+
   let preset: RecurrencePreset = 'none'
   let weekdays: WeekdayCode[] = [fallbackWeekday]
   let monthDay = fallbackMonthDay
+  let monthDays: number[] | undefined
 
   if (freq === 'DAILY') {
     preset = 'daily'
   } else if (freq === 'WEEKLY') {
     const byday = parts.get('BYDAY')
     const parsedDays = byday ? sortWeekdays(byday.split(',')) : []
-    if (parsedDays.length > 0 && isExactWorkdays(parsedDays)) {
+    if (interval === 1 && parsedDays.length > 0 && isExactWorkdays(parsedDays)) {
       preset = 'weekdays'
       weekdays = [...WORKDAYS]
     } else {
@@ -158,10 +170,19 @@ export function parseRrule(
     }
   } else if (freq === 'MONTHLY') {
     preset = 'monthly'
-    const byMonthDay = Number(parts.get('BYMONTHDAY') ?? '')
-    monthDay = Number.isInteger(byMonthDay) && byMonthDay >= 1 && byMonthDay <= 31
-      ? byMonthDay
-      : fallbackMonthDay
+    const rawMdays = (parts.get('BYMONTHDAY') ?? '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 31)
+    const uniqueMdays = Array.from(new Set(rawMdays)).sort((a, b) => a - b)
+    if (uniqueMdays.length > 0) {
+      monthDay = uniqueMdays[0]
+      if (uniqueMdays.length > 1) {
+        monthDays = uniqueMdays
+      }
+    } else {
+      monthDay = fallbackMonthDay
+    }
   } else if (freq === 'YEARLY') {
     preset = 'yearly'
   } else {
@@ -184,6 +205,8 @@ export function parseRrule(
     preset,
     weekdays,
     monthDay,
+    ...(monthDays ? { monthDays } : {}),
+    interval,
     lunar: preset === 'yearly' ? Boolean(options.lunar) : false,
     endMode,
     endOn: endMode === 'until' ? endOn : null,
@@ -194,32 +217,52 @@ export function parseRrule(
 /**
  * Build canonical backend RRULE payload (`rrule`, `lunar`, `recur_end_on`) from UI state.
  */
-export function buildRrule(state: RecurrenceState): RecurrencePayload {
+export function buildRrule(
+  state: RecurrenceState,
+  options: BuildRruleOptions = {},
+): RecurrencePayload {
   if (state.preset === 'none') {
     return { rrule: null, lunar: false, recur_end_on: null }
   }
+
+  const iv =
+    state.interval !== undefined && Number.isInteger(state.interval) && state.interval > 1
+      ? state.interval
+      : 1
 
   const tokens: string[] = []
   switch (state.preset) {
     case 'daily':
       tokens.push('FREQ=DAILY')
+      if (iv > 1) tokens.push(`INTERVAL=${iv}`)
       break
     case 'weekdays':
-      tokens.push('FREQ=WEEKLY', 'BYDAY=MO,TU,WE,TH,FR')
+      tokens.push('FREQ=WEEKLY')
+      if (iv > 1) tokens.push(`INTERVAL=${iv}`)
+      tokens.push('BYDAY=MO,TU,WE,TH,FR')
       break
     case 'weekly': {
       tokens.push('FREQ=WEEKLY')
+      if (iv > 1) tokens.push(`INTERVAL=${iv}`)
       const sorted = sortWeekdays(state.weekdays)
       if (sorted.length > 0) {
         tokens.push(`BYDAY=${sorted.join(',')}`)
       }
       break
     }
-    case 'monthly':
-      tokens.push('FREQ=MONTHLY', `BYMONTHDAY=${clampMonthDay(state.monthDay)}`)
+    case 'monthly': {
+      tokens.push('FREQ=MONTHLY')
+      if (iv > 1) tokens.push(`INTERVAL=${iv}`)
+      const multi =
+        state.monthDays && state.monthDays.length > 1
+          ? Array.from(new Set(state.monthDays.map(clampMonthDay))).sort((a, b) => a - b)
+          : [clampMonthDay(state.monthDay)]
+      tokens.push(`BYMONTHDAY=${multi.join(',')}`)
       break
+    }
     case 'yearly':
       tokens.push('FREQ=YEARLY')
+      if (iv > 1) tokens.push(`INTERVAL=${iv}`)
       break
   }
 
@@ -228,7 +271,11 @@ export function buildRrule(state: RecurrenceState): RecurrencePayload {
     const n = state.count !== null && Number.isFinite(state.count) ? Math.max(1, Math.trunc(state.count)) : 1
     tokens.push(`COUNT=${n}`)
   } else if (state.endMode === 'until' && state.endOn && /^\d{4}-\d{2}-\d{2}$/.test(state.endOn)) {
-    recurEndOn = state.endOn
+    if (options.encodeUntilInRrule) {
+      tokens.push(`UNTIL=${state.endOn.replace(/-/g, '')}`)
+    } else {
+      recurEndOn = state.endOn
+    }
   }
 
   return {
@@ -248,31 +295,38 @@ export function formatRruleZh(
   const parsed = parseRrule(rrule, options)
   if (parsed.preset === 'none') return '不重复'
 
+  const iv = parsed.interval ?? 1
   let head = ''
   switch (parsed.preset) {
     case 'daily':
-      head = '每天'
+      head = iv === 1 ? '每天' : `每 ${iv} 天`
       break
     case 'weekdays':
-      head = '工作日'
+      head = iv === 1 ? '工作日' : `每 ${iv} 周工作日`
       break
     case 'weekly': {
       const sorted = sortWeekdays(parsed.weekdays)
-      if (sorted.length === 7) {
+      if (iv === 1 && sorted.length === 7) {
         head = '每天'
       } else if (sorted.length > 0) {
-        head = `每周${sorted.map((d) => WEEKDAY_SHORT_MAP[d]).join('、')}`
+        const prefix = iv === 1 ? '每周' : `每 ${iv} 周`
+        head = `${prefix}${sorted.map((d) => WEEKDAY_SHORT_MAP[d]).join('、')}`
       } else {
-        head = '每周'
+        head = iv === 1 ? '每周' : `每 ${iv} 周`
       }
       break
     }
-    case 'monthly':
-      head = `每月 ${parsed.monthDay} 日`
+    case 'monthly': {
+      const prefix = iv === 1 ? '每月' : `每 ${iv} 个月`
+      const days = parsed.monthDays && parsed.monthDays.length > 0 ? parsed.monthDays : [parsed.monthDay]
+      head = `${prefix} ${days.map((d) => `${d} 日`).join('、')}`
       break
-    case 'yearly':
-      head = parsed.lunar ? '每年农历' : '每年'
+    }
+    case 'yearly': {
+      const prefix = iv === 1 ? '每年' : `每 ${iv} 年`
+      head = parsed.lunar ? `${prefix}农历` : prefix
       break
+    }
   }
 
   if (parsed.endMode === 'count' && parsed.count) {

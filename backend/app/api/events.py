@@ -40,7 +40,7 @@ class EventCreateIn(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     occurs_on: date
     person_id: int | None = None
-    rrule: str | None = Field(default=None, max_length=200)
+    rrule: str | None = Field(default=None, max_length=255)
     lunar: LunarIn | None = None
 
 
@@ -49,7 +49,7 @@ class EventUpdateIn(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=100)
     occurs_on: date | None = None
     person_id: int | None = None
-    rrule: str | None = Field(default=None, max_length=200)
+    rrule: str | None = Field(default=None, max_length=255)
     lunar: LunarIn | None = None
     is_done: bool | None = None
     scope: Literal["single", "all"] | None = None

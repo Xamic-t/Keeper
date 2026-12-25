@@ -101,11 +101,12 @@ function enrichedTask(task: TaskItem): TaskItem {
     ...task,
     title: full.title,
     due: full.due_date,
-    due_time: full.due_time ?? task.due_time ?? null,
-    rrule: full.rrule ?? task.rrule ?? null,
-    lunar: full.lunar ?? task.lunar ?? false,
-    recur_end_on: full.recur_end_on ?? task.recur_end_on ?? null,
-    parent_todo_id: full.parent_todo_id ?? task.parent_todo_id ?? null,
+    due_time: full.due_time !== undefined ? full.due_time : (task.due_time ?? null),
+    rrule: full.rrule !== undefined ? full.rrule : (task.rrule ?? null),
+    lunar: full.lunar !== undefined ? full.lunar : (task.lunar ?? false),
+    recur_end_on: full.recur_end_on !== undefined ? full.recur_end_on : (task.recur_end_on ?? null),
+    parent_todo_id:
+      full.parent_todo_id !== undefined ? full.parent_todo_id : (task.parent_todo_id ?? null),
     detail: full.detail,
     remind_policy: full.remind_policy,
     remind_offsets: full.remind_offsets,
@@ -156,7 +157,13 @@ async function loadToday(opts?: { silent?: boolean }) {
   if (showLoader) loading.value = true
   try {
     const data = await todayStore.fetchToday()
-    todayBadge.syncFromToday(data)
+    todayBadge.syncFromToday(data, schedule.completedTodoIds, schedule.completedReminderIds)
+    const hasMissingTodo = data.tasks.some(
+      (t) => t.type === 'todo' && t.source_id !== null && !schedule.findTodo(t.source_id),
+    )
+    if (hasMissingTodo) {
+      void schedule.loadTodos({ force: true }).catch(() => undefined)
+    }
   } catch (err) {
     error.value = err instanceof Error ? err.message : '今日数据没取到，刷新试试'
   } finally {

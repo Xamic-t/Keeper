@@ -16,6 +16,7 @@ from lunar_python import Lunar, LunarYear
 from app.core.errors import AppError, ErrorCode
 from app.services.recurrence import (
     describe_rrule_zh,
+    expand_occurrences,
     matches_date,
     next_occurrence,
     validate_rrule,
@@ -226,3 +227,99 @@ def test_describe_rrule_zh() -> None:
         describe_rrule_zh("FREQ=DAILY;COUNT=5", recur_end_on=date(2026, 12, 31))
         == "每天，共 5 次，截至 2026-12-31"
     )
+
+
+# ── P0#2 & P1#4 regressions ────────────────────────────────
+
+
+def test_expand_occurrences_clamping_until_z_and_bounds() -> None:
+    # UNTIL=...Z 不抛 naive/aware TypeError，且严格遵守截止日期
+    days_until = expand_occurrences(
+        "FREQ=DAILY;UNTIL=20260605T235959Z",
+        anchor_date=date(2026, 6, 1),
+        start=date(2026, 6, 1),
+        end=date(2026, 6, 30),
+    )
+    assert days_until == [
+        date(2026, 6, 1),
+        date(2026, 6, 2),
+        date(2026, 6, 3),
+        date(2026, 6, 4),
+        date(2026, 6, 5),
+    ]
+
+    # MONTHLY BYMONTHDAY=31 钳位到 28/29/30，不跳过小月
+    days_m31 = expand_occurrences(
+        "FREQ=MONTHLY;BYMONTHDAY=31",
+        anchor_date=date(2026, 1, 31),
+        start=date(2026, 1, 1),
+        end=date(2026, 5, 31),
+    )
+    assert days_m31 == [
+        date(2026, 1, 31),
+        date(2026, 2, 28),
+        date(2026, 3, 31),
+        date(2026, 4, 30),
+        date(2026, 5, 31),
+    ]
+
+    # max_items 提前截断防 DoS
+    capped = expand_occurrences(
+        "FREQ=DAILY",
+        anchor_date=date(2026, 1, 1),
+        start=date(2026, 1, 1),
+        end=date(2026, 12, 31),
+        max_items=5,
+    )
+    assert len(capped) == 5
+    assert capped[-1] == date(2026, 1, 5)
+
+
+def test_next_occurrence_anchor_prevents_multistep_drift() -> None:
+    # 1) 公历 2 月 29 日跨平年不漂移，2028 闰年恢复 02-29
+    anchor_leap = date(2024, 2, 29)
+    cur = anchor_leap
+    seq = []
+    for _ in range(4):
+        nxt = next_occurrence("FREQ=YEARLY", cur, anchor_date=anchor_leap)
+        assert nxt is not None
+        seq.append(nxt)
+        cur = nxt
+    assert seq == [date(2025, 2, 28), date(2026, 2, 28), date(2027, 2, 28), date(2028, 2, 29)]
+
+    # 2) 无 BYMONTHDAY 的 FREQ=MONTHLY 从 01-31 -> 02-28 -> 03-31 不漂移
+    anchor_m = date(2026, 1, 31)
+    m2 = next_occurrence("FREQ=MONTHLY", anchor_m, anchor_date=anchor_m)
+    assert m2 == date(2026, 2, 28)
+    m3 = next_occurrence("FREQ=MONTHLY", m2, anchor_date=anchor_m)
+    assert m3 == date(2026, 3, 31)
+
+    # 3) 农历 2023 腊月三十（2024-02-09）：
+    # 2024-2028 连续小月钳位至廿九，2029 大月恢复腊月三十（2030-02-02）
+    anchor_l30 = date(2024, 2, 9)
+    cur_l = anchor_l30
+    for _ in range(6):
+        nxt_l = next_occurrence("FREQ=YEARLY", cur_l, lunar=True, anchor_date=anchor_l30)
+        assert nxt_l is not None
+        cur_l = nxt_l
+    assert cur_l == date(2030, 2, 2)
+
+    # 4) 农历闰月（2025 闰六月初一）：2026 回退常规六月，但 anchor_date 保留 is_leap，
+    # 下一个含闰六月的农历年（2036）仍落闰六月初一
+    s_leap25 = Lunar.fromYmd(2025, -6, 1).getSolar()
+    anchor_leap_lunar = date(s_leap25.getYear(), s_leap25.getMonth(), s_leap25.getDay())
+    d26 = next_occurrence(
+        "FREQ=YEARLY", anchor_leap_lunar, lunar=True, anchor_date=anchor_leap_lunar
+    )
+    assert d26 is not None
+    # 找到 2025 之后下一个含闰六月的年份
+    next_leap6_year = next(
+        y for y in range(2026, 2060) if LunarYear.fromYear(y).getLeapMonth() == 6
+    )
+    s_prev = Lunar.fromYmd(next_leap6_year - 1, 6, 1).getSolar()
+    d_prev = date(s_prev.getYear(), s_prev.getMonth(), s_prev.getDay())
+    d_leap_again = next_occurrence(
+        "FREQ=YEARLY", d_prev, lunar=True, anchor_date=anchor_leap_lunar
+    )
+    s_expected = Lunar.fromYmd(next_leap6_year, -6, 1).getSolar()
+    assert d_leap_again == date(s_expected.getYear(), s_expected.getMonth(), s_expected.getDay())

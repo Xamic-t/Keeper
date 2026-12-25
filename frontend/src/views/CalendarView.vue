@@ -457,11 +457,13 @@ async function deleteCalendarItemDirect(ev: CalendarEvent) {
   }
 }
 
-// ── 拖拽改期（重复待办弹 scope 确认框） ───────────────────
+// ── 拖拽改期（重复待办弹 scope 确认框，重复日程弹整系列确认框） ─
 interface PendingRecurringDrop {
   info: EventDropArg
-  todoId: number
+  kind: 'todo' | 'event'
+  rawId: number
   title: string
+  oldDay: string
   newDay: string
 }
 
@@ -477,6 +479,7 @@ async function handleEventDrop(info: EventDropArg) {
     return
   }
 
+  const oldDay = dayOf(oldStart)
   const nextDay = dayOf(start)
   if (props.kind === 'todo') {
     const full = schedule.findTodo(props.rawId)
@@ -484,19 +487,31 @@ async function handleEventDrop(info: EventDropArg) {
     if (isRecurring) {
       pendingRecurringDrop.value = {
         info,
-        todoId: props.rawId,
+        kind: 'todo',
+        rawId: props.rawId,
         title: info.event.title,
+        oldDay,
         newDay: nextDay,
       }
       return
     }
+  } else if (props.isRecurring) {
+    pendingRecurringDrop.value = {
+      info,
+      kind: 'event',
+      rawId: props.rawId,
+      title: info.event.title,
+      oldDay,
+      newDay: nextDay,
+    }
+    return
   }
 
   try {
     if (props.kind === 'todo') {
       await store.patchTodoDue(props.rawId, nextDay)
     } else {
-      await store.patchEventDate(props.rawId, dayOf(oldStart), nextDay)
+      await store.patchEventDate(props.rawId, oldDay, nextDay)
     }
     toast.success(`已改到 ${nextDay}`)
   } catch (err) {
@@ -510,7 +525,13 @@ async function confirmRecurringDrop(scope: TodoPatchScope) {
   if (!pending || dropScopeBusy.value) return
   dropScopeBusy.value = true
   try {
-    await store.patchTodoDue(pending.todoId, pending.newDay, scope)
+    if (pending.kind === 'event') {
+      await store.patchEventDate(pending.rawId, pending.oldDay, pending.newDay, 'all')
+      pendingRecurringDrop.value = null
+      toast.success(`已将重复日程系列改到 ${pending.newDay}`)
+      return
+    }
+    await store.patchTodoDue(pending.rawId, pending.newDay, scope)
     pendingRecurringDrop.value = null
     toast.success(
       scope === 'all' ? `已将重复系列改到 ${pending.newDay}` : `已将本次改到 ${pending.newDay}`,
@@ -634,7 +655,7 @@ onMounted(() => {
             <div class="group flex w-full items-start justify-between gap-1 leading-tight">
               <button
                 type="button"
-                class="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-ink-3 opacity-0 transition-opacity hover:bg-bg-2 hover:text-ink focus:opacity-100 group-hover:opacity-100 sm:opacity-35"
+                class="hidden h-5 w-5 items-center justify-center rounded-[5px] text-ink-3 transition-opacity hover:bg-bg-2 hover:text-ink focus:opacity-100 group-hover:opacity-100 sm:inline-flex sm:opacity-35"
                 :aria-label="`在 ${dayOf(arg.date)} 新建`"
                 data-testid="calendar-cell-add"
                 @click.stop="openCreateForDate(dayOf(arg.date))"
@@ -847,7 +868,12 @@ onMounted(() => {
                 <div class="truncate text-[13px] font-medium text-ink">{{ ev.title }}</div>
                 <div class="num truncate text-[11px] text-ink-3">
                   <span v-if="ev.extendedProps.dueTime" class="mr-1">{{ ev.extendedProps.dueTime }}</span>
-                  <span v-if="ev.extendedProps.rrule">{{ formatRruleZh(ev.extendedProps.rrule, { lunar: ev.extendedProps.lunar }) }}</span>
+                  <span v-if="ev.extendedProps.rrule">{{
+                    formatRruleZh(ev.extendedProps.rrule, {
+                      lunar: ev.extendedProps.lunar,
+                      recur_end_on: ev.extendedProps.recurEndOn,
+                    })
+                  }}</span>
                   <span v-else>{{ ev.extendedProps.hint }}</span>
                 </div>
               </button>
@@ -966,13 +992,15 @@ onMounted(() => {
       center
     />
 
-    <!-- 重复待办拖拽改期确认框 -->
+    <!-- 重复待办 / 重复日程拖拽改期确认框 -->
     <KSheet
       :open="Boolean(pendingRecurringDrop)"
-      title="修改重复待办日期"
+      :title="pendingRecurringDrop?.kind === 'event' ? '修改重复日程日期' : '修改重复待办日期'"
       :description="
         pendingRecurringDrop
-          ? `「${pendingRecurringDrop.title}」是一条重复待办，要改到 ${pendingRecurringDrop.newDay}：`
+          ? pendingRecurringDrop.kind === 'event'
+            ? `「${pendingRecurringDrop.title}」是一条重复日程，改期将调整整个重复系列到 ${pendingRecurringDrop.newDay}（暂不支持仅改单次）：`
+            : `「${pendingRecurringDrop.title}」是一条重复待办，要改到 ${pendingRecurringDrop.newDay}：`
           : ''
       "
       center
@@ -981,6 +1009,7 @@ onMounted(() => {
     >
       <div class="space-y-2.5">
         <KButton
+          v-if="pendingRecurringDrop?.kind === 'todo'"
           variant="line"
           class="w-full !justify-between"
           :loading="dropScopeBusy"
@@ -999,8 +1028,10 @@ onMounted(() => {
           data-testid="recurring-drop-all"
           @click="confirmRecurringDrop('all')"
         >
-          <span>修改所有重复项</span>
-          <span class="text-[12px] text-ink-3">后续重复将按新日期顺延</span>
+          <span>{{ pendingRecurringDrop?.kind === 'event' ? '修改整个重复系列' : '修改所有重复项' }}</span>
+          <span class="text-[12px] text-ink-3">
+            {{ pendingRecurringDrop?.kind === 'event' ? '系列起算日期将更新为新日期' : '后续重复将按新日期顺延' }}
+          </span>
         </KButton>
       </div>
       <template #footer>

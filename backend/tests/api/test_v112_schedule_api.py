@@ -9,10 +9,15 @@
   6. 跨用户 RLS 严格隔离（404 而非 403）
 """
 
-from datetime import date
+import asyncio
+from datetime import UTC, date, datetime
 
 import httpx
+from sqlalchemy import select
 
+from app.models.todo import Todo
+from app.models.todo_reminder import TodoReminder
+from app.models.todo_template import TodoTemplate
 from app.services import todo as todo_service
 from app.services.person import create_person
 from tests.conftest import Account, csrf_headers, login, new_client, rls_session
@@ -191,16 +196,30 @@ async def test_recurring_todo_scope_single_vs_all(
     all_after_all = {
         item["id"]: item for item in (await client.get("/api/todos?status=all")).json()["data"]
     }
-    # root（历史已完成）：元信息同步，历史日期 2026-06-01 保持不动
-    assert all_after_all[root["id"]]["title"] == "全系列新标题"
-    assert all_after_all[root["id"]]["rrule"] == "FREQ=WEEKLY;BYDAY=WE"
-    assert all_after_all[root["id"]]["due_time"] == "20:00"
+    # root（历史已完成）：绝不篡改，保持原样
+    assert all_after_all[root["id"]]["title"] == "每周回访"
+    assert all_after_all[root["id"]]["rrule"] == "FREQ=WEEKLY;BYDAY=MO"
+    assert all_after_all[root["id"]]["due_time"] == "10:00"
     assert all_after_all[root["id"]]["due_date"] == "2026-06-01"
     # child2（open 兄弟）：元信息同步 + 日期偏移 +2 天（06-15 -> 06-17）
     assert all_after_all[child2_id]["title"] == "全系列新标题"
     assert all_after_all[child2_id]["rrule"] == "FREQ=WEEKLY;BYDAY=WE"
     assert all_after_all[child2_id]["due_time"] == "20:00"
     assert all_after_all[child2_id]["due_date"] == "2026-06-17"
+
+    # 拖拽改期未显式传 rrule：BYDAY=WE 从周三 06-10 拖到周五 06-12，应自动同步为 BYDAY=FR
+    drag_resp = await client.patch(
+        f"/api/todos/{child1['id']}",
+        json={"due_date": "2026-06-12", "scope": "all"},
+        headers=headers,
+    )
+    assert drag_resp.status_code == 200
+    assert drag_resp.json()["data"]["rrule"] == "FREQ=WEEKLY;BYDAY=FR"
+    all_after_drag = {
+        item["id"]: item for item in (await client.get("/api/todos?status=all")).json()["data"]
+    }
+    assert all_after_drag[child2_id]["rrule"] == "FREQ=WEEKLY;BYDAY=FR"
+    assert all_after_drag[child2_id]["due_date"] == "2026-06-19"
 
 
 async def test_todo_templates_rrule_filtering_and_person_copy(
@@ -300,17 +319,20 @@ async def test_event_reschedule_and_scope(
     assert len(matched) == 1
     assert matched[0]["rrule"] == "FREQ=MONTHLY"
 
-    # scope="single" 拖拽改期 -> 派生独立一次性事件，原重复系列保持 06-10
-    detached_resp = await client.patch(
+    # scope="single" 对重复日程显式拒绝（400），绝不制造重复副本
+    bad_single = await client.patch(
         f"/api/events/{event_id}",
         json={"occurs_on": "2026-06-12", "scope": "single"},
         headers=headers,
     )
-    assert detached_resp.status_code == 200
-    detached = detached_resp.json()["data"]
-    assert detached["id"] != event_id
-    assert detached["occurs_on"] == "2026-06-12"
-    assert detached["rrule"] is None
+    assert bad_single.status_code == 400
+    assert bad_single.json()["error"]["code"] == "VALIDATION_ERROR"
+    listed_after_reject = (await client.get("/api/events?from=2026-06-01&to=2026-06-30")).json()[
+        "data"
+    ]
+    assert [i["day"] for i in listed_after_reject if i.get("event_id") == event_id] == [
+        "2026-06-10"
+    ]
 
     # scope="all" 拖拽改期 -> 原地改整个系列锚点到 06-15
     shifted_resp = await client.patch(
@@ -387,3 +409,192 @@ async def test_cross_user_rls_isolation_returns_404(two_users: tuple[Account, Ac
             headers=headers_b,
         )
         assert r_evt.status_code == 404
+
+
+# ── P0#1 / P0#2 / P1#4 / P1#6 / P2#7 regressions ───────────
+
+
+async def test_concurrent_complete_spawns_single_next_todo(single_user: Account) -> None:
+    """P0#1：两个并发事务同时完成同一重复待办，只能生成 1 条 next_todo 和 1 份提醒。"""
+    async with rls_session(single_user.id) as session:
+        todo = await todo_service.create_todo(
+            session,
+            single_user.id,
+            title="并发双击测试",
+            due_date=date(2030, 7, 1),
+            rrule="FREQ=DAILY",
+            remind_policy="once",
+            remind_offsets=[0],
+        )
+        assert todo.id is not None
+        todo_id = todo.id
+
+    async def complete_once() -> int | None:
+        async with rls_session(single_user.id) as session:
+            _updated, nxt = await todo_service.update_todo_with_next(
+                session, todo_id, {"status": "done"}
+            )
+            return nxt.id if nxt is not None else None
+
+    first_next, second_next = await asyncio.gather(complete_once(), complete_once())
+    spawned = [nid for nid in (first_next, second_next) if nid is not None]
+    assert len(spawned) == 1
+
+    async with rls_session(single_user.id) as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(Todo).where((Todo.id == todo_id) | (Todo.parent_todo_id == todo_id))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 2
+        next_reminders = list(
+            (
+                await session.execute(
+                    select(TodoReminder).where(TodoReminder.todo_id == spawned[0])
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(next_reminders) == 1
+
+
+async def test_events_rrule_blocks_dos_and_handles_until_z_and_clamping(
+    client: httpx.AsyncClient, single_user: Account
+) -> None:
+    """P0#2 & P2#7：拦截高频 RRULE DoS，正确展开 UNTIL=...Z 与 BYMONTHDAY=31 钳位。"""
+    csrf = await login(client, single_user)
+    headers = csrf_headers(csrf)
+
+    for bad in ("FREQ=SECONDLY", "FREQ=MINUTELY", "FREQ=HOURLY", "FREQ=DAILY;COUNT=999999"):
+        resp = await client.post(
+            "/api/events",
+            json={"type": "custom", "title": "DoS", "occurs_on": "2026-06-01", "rrule": bad},
+            headers=headers,
+        )
+        assert resp.status_code == 400, f"{bad} should be rejected"
+        assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    # UNTIL=...Z 不崩，且按日期截止
+    ev_until = await client.post(
+        "/api/events",
+        json={
+            "type": "custom",
+            "title": "带Z截止日程",
+            "occurs_on": "2026-06-01",
+            "rrule": "FREQ=DAILY;UNTIL=20260603T235959Z",
+        },
+        headers=headers,
+    )
+    assert ev_until.status_code == 201, ev_until.text
+    until_id = ev_until.json()["data"]["id"]
+    assert ev_until.json()["data"]["rrule"] == "FREQ=DAILY;UNTIL=20260603"
+
+    listed_until = (await client.get("/api/events?from=2026-06-01&to=2026-06-10")).json()["data"]
+    assert [i["day"] for i in listed_until if i.get("event_id") == until_id] == [
+        "2026-06-01",
+        "2026-06-02",
+        "2026-06-03",
+    ]
+
+    # BYMONTHDAY=31 在 2/4 月钳位到 28/30
+    ev_m31 = await client.post(
+        "/api/events",
+        json={
+            "type": "custom",
+            "title": "月末结账",
+            "occurs_on": "2026-01-31",
+            "rrule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        },
+        headers=headers,
+    )
+    assert ev_m31.status_code == 201
+    m31_id = ev_m31.json()["data"]["id"]
+    listed_m31 = (await client.get("/api/events?from=2026-01-01&to=2026-04-30")).json()["data"]
+    assert [i["day"] for i in listed_m31 if i.get("event_id") == m31_id] == [
+        "2026-01-31",
+        "2026-02-28",
+        "2026-03-31",
+        "2026-04-30",
+    ]
+
+
+async def test_todo_series_monthly_no_bymonthday_no_drift_and_dangling_cleanup(
+    client: httpx.AsyncClient, single_user: Account
+) -> None:
+    """P1#4 & P2#7：无 BYMONTHDAY 月重复不漂移；清/切 rrule 自动清理 lunar 与 recur_end_on。"""
+    csrf = await login(client, single_user)
+    headers = csrf_headers(csrf)
+
+    c1 = await client.post(
+        "/api/todos",
+        json={"title": "月底汇报", "due_date": "2026-01-31", "rrule": "FREQ=MONTHLY"},
+        headers=headers,
+    )
+    assert c1.status_code == 201
+    t1 = c1.json()["data"]
+
+    r1 = await client.patch(f"/api/todos/{t1['id']}", json={"status": "done"}, headers=headers)
+    t2 = r1.json()["data"]["next_todo"]
+    assert t2["due_date"] == "2026-02-28"
+
+    r2 = await client.patch(f"/api/todos/{t2['id']}", json={"status": "done"}, headers=headers)
+    t3 = r2.json()["data"]["next_todo"]
+    assert t3["due_date"] == "2026-03-31"
+
+    # P2#7：创建农历年重复 + 截止日 -> 切换为 MONTHLY 应清 lunar -> 清空 rrule 应清 recur_end_on
+    cy = await client.post(
+        "/api/todos",
+        json={
+            "title": "年检",
+            "due_date": "2026-05-01",
+            "rrule": "FREQ=YEARLY",
+            "lunar": True,
+            "recur_end_on": "2030-05-01",
+        },
+        headers=headers,
+    )
+    assert cy.status_code == 201
+    ty = cy.json()["data"]
+    assert ty["lunar"] is True
+    assert ty["recur_end_on"] == "2030-05-01"
+
+    pm = await client.patch(
+        f"/api/todos/{ty['id']}", json={"rrule": "FREQ=MONTHLY"}, headers=headers
+    )
+    assert pm.status_code == 200
+    assert pm.json()["data"]["lunar"] is False
+    assert pm.json()["data"]["recur_end_on"] == "2030-05-01"
+
+    pc = await client.patch(f"/api/todos/{ty['id']}", json={"rrule": None}, headers=headers)
+    assert pc.status_code == 200
+    assert pc.json()["data"]["rrule"] is None
+    assert pc.json()["data"]["lunar"] is False
+    assert pc.json()["data"]["recur_end_on"] is None
+
+
+async def test_ensure_daily_template_uses_local_tz_for_created_at_anchor(
+    single_user: Account,
+) -> None:
+    """P1#6：北京时间凌晨 02:00（UTC 前一天 18:00）建的 INTERVAL=2 模板，当天（day 0）必须命中。"""
+    async with rls_session(single_user.id) as session:
+        tpl = TodoTemplate(
+            user_id=single_user.id,
+            title="隔日凌晨巡检",
+            rrule="FREQ=DAILY;INTERVAL=2",
+            position=0,
+            is_active=True,
+            # UTC 2026-06-09 18:00 == Asia/Shanghai 2026-06-10 02:00
+            created_at=datetime(2026, 6, 9, 18, 0, tzinfo=UTC),
+        )
+        session.add(tpl)
+        await session.commit()
+
+        created = await todo_service.ensure_daily_template(
+            session, single_user.id, date(2026, 6, 10)
+        )
+    assert created == 1

@@ -148,4 +148,46 @@ describe('recurrence helpers (parseRrule / buildRrule / formatRruleZh)', () => {
       recur_end_on: null,
     })
   })
+
+  it('encodes UNTIL inside rrule when encodeUntilInRrule is true (P1#1)', () => {
+    const encoded = buildRrule(
+      {
+        preset: 'weekly',
+        weekdays: ['MO', 'FR'],
+        monthDay: 1,
+        lunar: false,
+        endMode: 'until',
+        endOn: '2027-08-15',
+        count: null,
+      },
+      { encodeUntilInRrule: true },
+    )
+    expect(encoded).toEqual({
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,FR;UNTIL=20270815',
+      lunar: false,
+      recur_end_on: null,
+    })
+    const reparsed = parseRrule(encoded.rrule)
+    expect(reparsed.endMode).toBe('until')
+    expect(reparsed.endOn).toBe('2027-08-15')
+    expect(formatRruleZh(encoded.rrule)).toBe('每周一、五 · 截至 2027-08-15')
+  })
+
+  it('preserves INTERVAL > 1 and multi-BYMONTHDAY without NaN (P2#1)', () => {
+    const pDaily = parseRrule('FREQ=DAILY;INTERVAL=3')
+    expect(pDaily.interval).toBe(3)
+    expect(buildRrule(pDaily).rrule).toBe('FREQ=DAILY;INTERVAL=3')
+    expect(formatRruleZh('FREQ=DAILY;INTERVAL=3')).toBe('每 3 天')
+
+    const pWeekly = parseRrule('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE')
+    expect(pWeekly.interval).toBe(2)
+    expect(buildRrule(pWeekly).rrule).toBe('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE')
+    expect(formatRruleZh('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE')).toBe('每 2 周一、三')
+
+    const pMonthly = parseRrule('FREQ=MONTHLY;BYMONTHDAY=1,15')
+    expect(pMonthly.monthDay).toBe(1)
+    expect(pMonthly.monthDays).toEqual([1, 15])
+    expect(buildRrule(pMonthly).rrule).toBe('FREQ=MONTHLY;BYMONTHDAY=1,15')
+    expect(formatRruleZh('FREQ=MONTHLY;BYMONTHDAY=1,15')).toBe('每月 1 日、15 日')
+  })
 })

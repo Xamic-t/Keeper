@@ -54,6 +54,7 @@ function todoToTaskItem(todo: TodoOut, fallbackSubtitle?: string): TaskItem {
 export const useTodayStore = defineStore('today', () => {
   const view = ref<TodayView | null>(null)
   const loadedAt = ref(0)
+  const completedTodoIds = ref<Set<number>>(new Set())
   let inflight: Promise<TodayView> | null = null
 
   async function fetchToday(): Promise<TodayView> {
@@ -63,7 +64,8 @@ export const useTodayStore = defineStore('today', () => {
       .then((data) => {
         view.value = data
         loadedAt.value = Date.now()
-        useTodayBadgeStore().syncFromToday(data)
+        completedTodoIds.value = new Set()
+        useTodayBadgeStore().syncFromToday(data, completedTodoIds.value)
         return data
       })
       .finally(() => {
@@ -77,6 +79,11 @@ export const useTodayStore = defineStore('today', () => {
    * 本地增量同步一条待办到今日视图（不触发 GET /today，避免列表跳动）。
    */
   function syncTodoLocal(todo: TodoOut, personNickname?: string | null): void {
+    const nextDone = new Set(completedTodoIds.value)
+    if (todo.status === 'done') nextDone.add(todo.id)
+    else nextDone.delete(todo.id)
+    completedTodoIds.value = nextDone
+
     if (!view.value) return
     const todayIso = view.value.date || localTodayIso()
     const tasks = [...view.value.tasks]
@@ -86,23 +93,34 @@ export const useTodayStore = defineStore('today', () => {
       if (idx >= 0) {
         tasks.splice(idx, 1)
         view.value = { ...view.value, tasks }
-        useTodayBadgeStore().syncFromToday(view.value)
+        useTodayBadgeStore().syncFromToday(view.value, completedTodoIds.value)
       }
       return
     }
 
     const existing = idx >= 0 ? tasks[idx] : null
+    let inheritedSubtitle: string | undefined
+    if (!existing && personNickname === undefined && todo.parent_todo_id && todo.person_id !== null) {
+      const sibling = tasks.find(
+        (t) =>
+          t.type === 'todo' &&
+          t.person_id === todo.person_id &&
+          (t.source_id === todo.parent_todo_id || t.parent_todo_id === todo.parent_todo_id) &&
+          Boolean(t.subtitle),
+      )
+      if (sibling) inheritedSubtitle = sibling.subtitle
+    }
     const subtitle =
       personNickname !== undefined
         ? (personNickname || todo.detail || '')
-        : (existing?.subtitle || todo.detail || '')
+        : (existing?.subtitle || inheritedSubtitle || todo.detail || '')
 
     const inWindow = isWithinTodayWindow(todo.due_date, todayIso)
     if (!inWindow && todo.status === 'open') {
       if (idx >= 0) {
         tasks.splice(idx, 1)
         view.value = { ...view.value, tasks }
-        useTodayBadgeStore().syncFromToday(view.value)
+        useTodayBadgeStore().syncFromToday(view.value, completedTodoIds.value)
       }
       return
     }
@@ -120,18 +138,23 @@ export const useTodayStore = defineStore('today', () => {
       }
     }
     view.value = { ...view.value, tasks }
-    useTodayBadgeStore().syncFromToday(view.value)
+    useTodayBadgeStore().syncFromToday(view.value, completedTodoIds.value)
   }
 
   /** 本地删除一条待办（不触发 GET /today）。 */
   function removeTodoLocal(todoId: number): void {
+    if (completedTodoIds.value.has(todoId)) {
+      const nextDone = new Set(completedTodoIds.value)
+      nextDone.delete(todoId)
+      completedTodoIds.value = nextDone
+    }
     if (!view.value) return
     const nextTasks = view.value.tasks.filter(
       (t) => !(t.type === 'todo' && t.source_id === todoId),
     )
     if (nextTasks.length === view.value.tasks.length) return
     view.value = { ...view.value, tasks: nextTasks }
-    useTodayBadgeStore().syncFromToday(view.value)
+    useTodayBadgeStore().syncFromToday(view.value, completedTodoIds.value)
   }
 
   /** 本地移除一条已处理的日历提醒。 */
@@ -142,12 +165,13 @@ export const useTodayStore = defineStore('today', () => {
     )
     if (nextTasks.length === view.value.tasks.length) return
     view.value = { ...view.value, tasks: nextTasks }
-    useTodayBadgeStore().syncFromToday(view.value)
+    useTodayBadgeStore().syncFromToday(view.value, completedTodoIds.value)
   }
 
   function reset() {
     view.value = null
     loadedAt.value = 0
+    completedTodoIds.value = new Set()
     inflight = null
   }
 

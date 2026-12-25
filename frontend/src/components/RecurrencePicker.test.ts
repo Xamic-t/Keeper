@@ -19,10 +19,15 @@ function mountPicker(initial: {
   recurEndOn?: string | null
   referenceDate?: string | null
   allowLunar?: boolean
+  allowNone?: boolean
+  encodeUntilInRrule?: boolean
+  bindRecurEndOn?: boolean
 } = {}) {
   const rrule = ref<string | null>(initial.rrule ?? null)
   const lunar = ref<boolean>(initial.lunar ?? false)
   const recurEndOn = ref<string | null>(initial.recurEndOn ?? null)
+  const referenceDate = ref<string | null>(initial.referenceDate ?? '2026-12-25')
+  const bindRecurEndOn = initial.bindRecurEndOn ?? true
 
   const Wrapper = defineComponent({
     setup() {
@@ -30,9 +35,11 @@ function mountPicker(initial: {
         h(RecurrencePicker, {
           rrule: rrule.value,
           lunar: lunar.value,
-          recurEndOn: recurEndOn.value,
-          referenceDate: initial.referenceDate ?? '2026-12-25',
+          ...(bindRecurEndOn ? { recurEndOn: recurEndOn.value } : {}),
+          referenceDate: referenceDate.value,
           allowLunar: initial.allowLunar ?? true,
+          allowNone: initial.allowNone ?? true,
+          encodeUntilInRrule: initial.encodeUntilInRrule ?? false,
           'onUpdate:rrule': (v: string | null) => {
             rrule.value = v
           },
@@ -40,7 +47,7 @@ function mountPicker(initial: {
             lunar.value = v
           },
           'onUpdate:recurEndOn': (v: string | null) => {
-            recurEndOn.value = v
+            if (bindRecurEndOn) recurEndOn.value = v
           },
         })
     },
@@ -51,7 +58,7 @@ function mountPicker(initial: {
   activeApp = createApp(Wrapper)
   activeApp.mount(host)
 
-  return { root: host, rrule, lunar, recurEndOn }
+  return { root: host, rrule, lunar, recurEndOn, referenceDate }
 }
 
 afterEach(() => {
@@ -167,5 +174,46 @@ describe('RecurrencePicker.vue', () => {
     expect(root.querySelector('[data-testid="recurrence-summary"]')?.textContent?.trim()).toBe(
       '每天 · 截至 2027-06-30',
     )
+  })
+
+  it('encodes UNTIL in rrule and hides none preset for templates/events (P1#1)', async () => {
+    const { root, rrule } = mountPicker({
+      rrule: 'FREQ=DAILY',
+      allowLunar: false,
+      allowNone: false,
+      encodeUntilInRrule: true,
+      bindRecurEndOn: false,
+    })
+    await flush()
+
+    expect(root.querySelector('[data-testid="recurrence-preset-none"]')).toBeNull()
+
+    const endModeButtons = Array.from(
+      root.querySelectorAll('[data-testid="recurrence-end-mode"] button'),
+    ) as HTMLButtonElement[]
+    endModeButtons.find((b) => b.textContent?.includes('截止日期'))!.click()
+    await flush()
+
+    const dateInput = root.querySelector('[data-testid="recurrence-end-date"]') as HTMLInputElement
+    dateInput.value = '2027-09-10'
+    dateInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    expect(rrule.value).toBe('FREQ=DAILY;UNTIL=20270910')
+    expect(root.querySelector('[data-testid="recurrence-summary"]')?.textContent?.trim()).toBe(
+      '每天 · 截至 2027-09-10',
+    )
+  })
+
+  it('refreshes monthDay and weekdays when referenceDate changes while preset is none (P2#2)', async () => {
+    const { root, rrule, referenceDate } = mountPicker({ referenceDate: '2026-06-01' }) // Mon
+    await flush()
+
+    referenceDate.value = '2026-06-17' // Wed, 17th
+    await flush()
+
+    ;(root.querySelector('[data-testid="recurrence-preset-monthly"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rrule.value).toBe('FREQ=MONTHLY;BYMONTHDAY=17')
   })
 })

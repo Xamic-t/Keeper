@@ -17,9 +17,26 @@ export const useTodayBadgeStore = defineStore('todayBadge', () => {
   const pendingCount = ref(0)
   const loaded = ref(false)
 
-  function syncFromToday(data: TodayView): void {
+  function syncFromToday(
+    data: TodayView,
+    completedTodoIds?: ReadonlySet<number>,
+    completedReminderIds?: ReadonlySet<number>,
+  ): void {
     const today = localTodayIso()
-    hasDueToday.value = data.tasks.some((t) => t.due === today)
+    hasDueToday.value = data.tasks.some((t) => {
+      if (t.due !== today) return false
+      if (t.type === 'todo' && t.source_id !== null && completedTodoIds?.has(t.source_id)) {
+        return false
+      }
+      if (
+        t.type === 'reminder' &&
+        t.source_id !== null &&
+        completedReminderIds?.has(t.source_id)
+      ) {
+        return false
+      }
+      return true
+    })
     pendingCount.value = data.pending_count ?? 0
     loaded.value = true
   }

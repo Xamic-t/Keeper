@@ -95,8 +95,13 @@ export const useCalendarStore = defineStore('calendar', () => {
     await schedule.rescheduleTodo(todoId, day, scope)
   }
 
-  async function patchEventDate(eventId: number, oldDay: string, newDay: string): Promise<void> {
-    await schedule.patchEventDate(eventId, oldDay, newDay)
+  async function patchEventDate(
+    eventId: number,
+    oldDay: string,
+    newDay: string,
+    scope?: 'all',
+  ): Promise<void> {
+    await schedule.patchEventDate(eventId, oldDay, newDay, scope)
   }
 
   async function createEvent(payload: EventCreatePayload): Promise<void> {

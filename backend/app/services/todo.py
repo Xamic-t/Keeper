@@ -12,6 +12,7 @@
      `UNIQUE (user_id, todo_id, remind_on)` 保证同一天只推一次（docs/50 E2/E3）
 """
 
+import calendar
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -19,7 +20,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import local_today
+from app.core.clock import BUSINESS_TZ, local_today
 from app.core.errors import AppError, ErrorCode
 from app.models.person import Person
 from app.models.todo import Todo
@@ -177,6 +178,13 @@ async def create_todo(
 
     normalized_rrule = recurrence.validate_rrule(rrule) if rrule is not None else None
     normalized_due_time = validate_due_time(due_time)
+    if normalized_rrule is None:
+        normalized_lunar = False
+        normalized_recur_end_on = None
+    else:
+        parsed_rule = recurrence.parse_rrule(normalized_rrule)
+        normalized_lunar = bool(lunar) if parsed_rule.freq == "YEARLY" else False
+        normalized_recur_end_on = recur_end_on
 
     policy, offsets = normalize_remind(remind_policy, remind_offsets)
     # 模板类待办默认不提醒：它每天都生成，再推一次纯属打扰
@@ -197,8 +205,8 @@ async def create_todo(
         remind_policy=policy,
         remind_offsets=offsets,
         rrule=normalized_rrule,
-        lunar=bool(lunar),
-        recur_end_on=recur_end_on,
+        lunar=normalized_lunar,
+        recur_end_on=normalized_recur_end_on,
         parent_todo_id=parent_todo_id,
     )
     session.add(todo)
@@ -221,13 +229,43 @@ _SERIES_PROPAGATE_FIELDS = (
 )
 
 
+def _shift_rrule_for_due_move(rrule_str: str, old_due: date, new_due: date) -> str:
+    """scope='all' 改期且未显式传 rrule 时，将单值 BYDAY / BYMONTHDAY 同步调整到新日期。"""
+    parsed = recurrence.parse_rrule(rrule_str)
+    if parsed.freq == "WEEKLY" and len(parsed.byday) == 1:
+        old_wd = recurrence.WEEKDAY_ORDER[old_due.weekday()]
+        if parsed.byday[0] == old_wd:
+            new_wd = recurrence.WEEKDAY_ORDER[new_due.weekday()]
+            return recurrence.ParsedRrule(
+                freq=parsed.freq,
+                interval=parsed.interval,
+                byday=(new_wd,),
+                bymonthday=parsed.bymonthday,
+                count=parsed.count,
+                until=parsed.until,
+            ).canonical()
+    if parsed.freq == "MONTHLY" and len(parsed.bymonthday) == 1:
+        old_last = calendar.monthrange(old_due.year, old_due.month)[1]
+        cur_md = parsed.bymonthday[0]
+        if cur_md == old_due.day or (old_due.day == old_last and cur_md >= old_due.day):
+            return recurrence.ParsedRrule(
+                freq=parsed.freq,
+                interval=parsed.interval,
+                byday=parsed.byday,
+                bymonthday=(new_due.day,),
+                count=parsed.count,
+                until=parsed.until,
+            ).canonical()
+    return rrule_str
+
+
 async def _propagate_series_changes(
     session: AsyncSession,
     todo: Todo,
     changes: dict[str, Any],
     old_due_date: date | None,
 ) -> None:
-    """scope='all' 时同步系列根任务及所有未完成兄弟实例。"""
+    """scope='all' 时同步同系列所有未完成（status='open'）兄弟实例，绝不篡改历史已完成记录。"""
     series_root_id = todo.parent_todo_id or todo.id
     if series_root_id is None:
         return
@@ -260,16 +298,16 @@ async def _propagate_series_changes(
     remind_changed = "remind_policy" in changes or "remind_offsets" in changes
 
     for other in siblings:
-        if other.id != series_root_id and other.status != "open":
+        if other.status != "open":
             continue
         for field_name in fields_to_sync:
             val = getattr(todo, field_name)
             setattr(other, field_name, list(val) if isinstance(val, list) else val)
         shifted = False
-        if other.status == "open" and due_delta is not None and other.due_date is not None:
+        if due_delta is not None and other.due_date is not None:
             other.due_date = other.due_date + due_delta
             shifted = True
-        if other.status == "open" and (shifted or remind_changed):
+        if shifted or remind_changed:
             await _replace_plans(session, other, other.remind_policy, other.remind_offsets)
         session.add(other)
 
@@ -282,17 +320,6 @@ async def _spawn_next_recurring(session: AsyncSession, todo: Todo) -> Todo | Non
     series_root_id = todo.parent_todo_id or todo.id
     anchor_due = todo.due_date or local_today()
 
-    # 先按单步算出理论下一日期，若同系列已存在该日期实例（例如 done->open->done）则幂等跳过
-    raw_next = recurrence.next_occurrence(
-        todo.rrule,
-        anchor_due,
-        lunar=todo.lunar,
-        recur_end_on=todo.recur_end_on,
-        occurrence_count=1,
-    )
-    if raw_next is None:
-        return None
-
     series_rows = list(
         (
             await session.execute(
@@ -304,6 +331,25 @@ async def _spawn_next_recurring(session: AsyncSession, todo: Todo) -> Todo | Non
         .scalars()
         .all()
     )
+    series_root = next((row for row in series_rows if row.id == series_root_id), None)
+    root_anchor = (
+        series_root.due_date
+        if series_root is not None and series_root.due_date is not None
+        else anchor_due
+    )
+
+    # 先按单步算出理论下一日期，若同系列已存在该日期实例（例如 done->open->done）则幂等跳过
+    raw_next = recurrence.next_occurrence(
+        todo.rrule,
+        anchor_due,
+        lunar=todo.lunar,
+        recur_end_on=todo.recur_end_on,
+        occurrence_count=1,
+        anchor_date=root_anchor,
+    )
+    if raw_next is None:
+        return None
+
     if any(row.id != todo.id and row.due_date == raw_next for row in series_rows):
         return None
 
@@ -313,6 +359,7 @@ async def _spawn_next_recurring(session: AsyncSession, todo: Todo) -> Todo | Non
         lunar=todo.lunar,
         recur_end_on=todo.recur_end_on,
         occurrence_count=len(series_rows),
+        anchor_date=root_anchor,
     )
     if next_due is None:
         return None
@@ -352,7 +399,22 @@ async def update_todo_with_next(
     if scope not in UPDATE_SCOPES:
         raise AppError(ErrorCode.VALIDATION_ERROR, "修改范围只能是 single 或 all", status_code=400)
 
-    todo = await session.get(Todo, todo_id)
+    # 先按不可变的 series_root_id 串行化事务级 advisory lock，再 FOR UPDATE 读最新行，
+    # 彻底防止双击并发完成派生重复 next_todo，同时避免锁顺序反转死锁。
+    row_meta = (
+        await session.execute(select(Todo.id, Todo.parent_todo_id).where(Todo.id == todo_id))
+    ).first()
+    if row_meta is None:
+        raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
+
+    series_root_id = row_meta[1] or row_meta[0]
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtext("todo_recur"), series_root_id))
+    )
+
+    todo = (
+        await session.execute(select(Todo).where(Todo.id == todo_id).with_for_update())
+    ).scalar_one_or_none()
     if todo is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这条待办", status_code=404)
 
@@ -399,6 +461,39 @@ async def update_todo_with_next(
             replan = True
         setattr(todo, key, value)
 
+    effective_changes = dict(changes)
+    if (
+        scope == "all"
+        and "rrule" not in changes
+        and "due_date" in changes
+        and old_due_date is not None
+        and todo.due_date is not None
+        and todo.due_date != old_due_date
+        and todo.rrule
+    ):
+        shifted_rrule = _shift_rrule_for_due_move(todo.rrule, old_due_date, todo.due_date)
+        if shifted_rrule != todo.rrule:
+            todo.rrule = shifted_rrule
+            effective_changes["rrule"] = shifted_rrule
+
+    # 清除 rrule 时同步清理悬挂的 lunar / recur_end_on；非 YEARLY 规则强制 lunar=False
+    if todo.rrule is None:
+        if todo.lunar:
+            todo.lunar = False
+            effective_changes["lunar"] = False
+        if todo.recur_end_on is not None:
+            todo.recur_end_on = None
+            effective_changes["recur_end_on"] = None
+        if "rrule" in changes:
+            effective_changes.setdefault("lunar", False)
+            effective_changes.setdefault("recur_end_on", None)
+    elif recurrence.parse_rrule(todo.rrule).freq != "YEARLY":
+        if todo.lunar:
+            todo.lunar = False
+            effective_changes["lunar"] = False
+        if "rrule" in changes:
+            effective_changes.setdefault("lunar", False)
+
     policy, offsets = normalize_remind(todo.remind_policy, todo.remind_offsets)
     todo.remind_policy = policy
     todo.remind_offsets = offsets
@@ -409,7 +504,7 @@ async def update_todo_with_next(
         await _replace_plans(session, todo, policy, offsets)
 
     if scope == "all":
-        await _propagate_series_changes(session, todo, changes, old_due_date)
+        await _propagate_series_changes(session, todo, effective_changes, old_due_date)
 
     next_todo: Todo | None = None
     if changes.get("status") == "done" and not was_done:
@@ -626,7 +721,13 @@ async def ensure_daily_template(session: AsyncSession, user_id: int, today: date
     templates = await active_templates(session, user_id)
     created_count = 0
     for template in templates:
-        created_day = template.created_at.date() if template.created_at else today
+        if template.created_at is not None:
+            created_at = template.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=UTC)
+            created_day = created_at.astimezone(BUSINESS_TZ).date()
+        else:
+            created_day = today
         if today >= created_day:
             anchor = created_day
         else:

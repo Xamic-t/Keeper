@@ -351,23 +351,29 @@ def next_occurrence(
     lunar: bool = False,
     recur_end_on: date | None = None,
     occurrence_count: int = 1,
+    anchor_date: date | None = None,
 ) -> date | None:
-    """计算严格晚于 current_date 的下一次发生日期；超限（COUNT/UNTIL/recur_end_on）返回 None。"""
+    """计算严格晚于 current_date 的下一次发生日期；超限（COUNT/UNTIL/recur_end_on）返回 None。
+
+    anchor_date 用于多步推进防漂移（如公历 2/29、月末无 BYMONTHDAY 31 日、农历大月 30 日与闰月）。
+    """
     parsed = parse_rrule(rrule)
     if parsed.count is not None and occurrence_count >= parsed.count:
         return None
 
+    anchor = anchor_date or current_date
     candidate: date | None = None
     if parsed.freq == "DAILY":
         candidate = current_date + timedelta(days=parsed.interval)
 
     elif parsed.freq == "WEEKLY":
-        rule = _weekly_rule(parsed, current_date)
+        dtstart_day = anchor if anchor <= current_date else current_date
+        rule = _weekly_rule(parsed, dtstart_day)
         nxt = rule.after(datetime.combine(current_date, time.min), inc=False)
         candidate = nxt.date() if nxt is not None else None
 
     elif parsed.freq == "MONTHLY":
-        raw_days = parsed.bymonthday or (current_date.day,)
+        raw_days = parsed.bymonthday or (anchor.day,)
         last_cur = calendar.monthrange(current_date.year, current_date.month)[1]
         later_in_month = sorted(
             {min(d, last_cur) for d in raw_days if min(d, last_cur) > current_date.day}
@@ -384,14 +390,15 @@ def next_occurrence(
 
     else:  # YEARLY
         if lunar:
-            ly, lm, ld, is_leap = _solar_to_lunar_parts(current_date)
-            next_ly = ly + parsed.interval
-            candidate = _lunar_to_solar_safe(next_ly, lm, ld, is_leap)
+            _, a_lm, a_ld, a_leap = _solar_to_lunar_parts(anchor)
+            cur_ly, _, _, _ = _solar_to_lunar_parts(current_date)
+            next_ly = cur_ly + parsed.interval
+            candidate = _lunar_to_solar_safe(next_ly, a_lm, a_ld, a_leap)
             if candidate is not None and candidate <= current_date:
-                candidate = _lunar_to_solar_safe(next_ly + parsed.interval, lm, ld, is_leap)
+                candidate = _lunar_to_solar_safe(next_ly + parsed.interval, a_lm, a_ld, a_leap)
         else:
             candidate = _clamp_solar_date(
-                current_date.year + parsed.interval, current_date.month, current_date.day
+                current_date.year + parsed.interval, anchor.month, anchor.day
             )
 
     if candidate is None:
@@ -402,6 +409,188 @@ def next_occurrence(
         return None
 
     return candidate
+
+
+def expand_occurrences(
+    rrule: str,
+    anchor_date: date,
+    start: date,
+    end: date,
+    *,
+    lunar: bool = False,
+    recur_end_on: date | None = None,
+    max_items: int = 500,
+) -> list[date]:
+    """在 [start, end] 内有界展开重复规则（支持月末钳位、UNTIL=...Z 与 max_items 提前终止）。"""
+    if max_items <= 0 or end < start or end < anchor_date:
+        return []
+
+    parsed = parse_rrule(rrule)
+    end_limit = _effective_end(parsed, recur_end_on)
+    bound = min(end, end_limit) if end_limit is not None else end
+    if bound < start or bound < anchor_date:
+        return []
+
+    out: list[date] = []
+    if parsed.freq == "DAILY":
+        step = (
+            0
+            if start <= anchor_date
+            else ((start - anchor_date).days + parsed.interval - 1) // parsed.interval
+        )
+        while len(out) < max_items:
+            if parsed.count is not None and step + 1 > parsed.count:
+                break
+            cand = anchor_date + timedelta(days=step * parsed.interval)
+            if cand > bound:
+                break
+            if cand >= start:
+                out.append(cand)
+            step += 1
+        return out
+
+    if parsed.freq == "WEEKLY":
+        target_wds = (
+            tuple(WEEKDAY_INDEX[code] for code in parsed.byday)
+            if parsed.byday
+            else (anchor_date.weekday(),)
+        )
+        anchor_monday = anchor_date - timedelta(days=anchor_date.weekday())
+        if parsed.count is None:
+            eff_start = max(start, anchor_date)
+            start_monday = eff_start - timedelta(days=eff_start.weekday())
+            week_diff = (start_monday - anchor_monday).days // 7
+            rem = week_diff % parsed.interval
+            if rem != 0:
+                week_diff += parsed.interval - rem
+            while len(out) < max_items:
+                week_mon = anchor_monday + timedelta(days=week_diff * 7)
+                if week_mon > bound:
+                    break
+                for wd in target_wds:
+                    cand = week_mon + timedelta(days=wd)
+                    if cand < anchor_date or cand < start:
+                        continue
+                    if cand > bound:
+                        return out
+                    out.append(cand)
+                    if len(out) >= max_items:
+                        return out
+                week_diff += parsed.interval
+            return out
+
+        seen = 0
+        week_diff = 0
+        while len(out) < max_items:
+            week_mon = anchor_monday + timedelta(days=week_diff * 7)
+            if week_mon > bound:
+                break
+            for wd in target_wds:
+                cand = week_mon + timedelta(days=wd)
+                if cand < anchor_date:
+                    continue
+                seen += 1
+                if seen > parsed.count:
+                    return out
+                if cand > bound:
+                    return out
+                if cand >= start:
+                    out.append(cand)
+                    if len(out) >= max_items:
+                        return out
+            week_diff += parsed.interval
+        return out
+
+    if parsed.freq == "MONTHLY":
+        raw_days = parsed.bymonthday or (anchor_date.day,)
+        seen = 0
+        if parsed.count is None:
+            m_diff = max(
+                0, (start.year - anchor_date.year) * 12 + (start.month - anchor_date.month)
+            )
+            rem = m_diff % parsed.interval
+            if rem != 0:
+                m_diff += parsed.interval - rem
+            step = m_diff
+        else:
+            step = 0
+        base_m = anchor_date.year * 12 + (anchor_date.month - 1)
+        while len(out) < max_items:
+            yy, mm0 = divmod(base_m + step, 12)
+            mm = mm0 + 1
+            if date(yy, mm, 1) > bound:
+                break
+            last_d = calendar.monthrange(yy, mm)[1]
+            for d_num in sorted({min(d, last_d) for d in raw_days}):
+                cand = date(yy, mm, d_num)
+                if cand < anchor_date:
+                    continue
+                if parsed.count is not None:
+                    seen += 1
+                    if seen > parsed.count:
+                        return out
+                if cand > bound:
+                    return out
+                if cand >= start:
+                    out.append(cand)
+                    if len(out) >= max_items:
+                        return out
+            step += parsed.interval
+        return out
+
+    # YEARLY
+    seen = 0
+    if lunar:
+        a_ly, a_lm, a_ld, a_leap = _solar_to_lunar_parts(anchor_date)
+        if parsed.count is None:
+            y_diff = max(0, start.year - 1 - a_ly)
+            step = (y_diff // parsed.interval) * parsed.interval
+        else:
+            step = 0
+        while len(out) < max_items:
+            cand = _lunar_to_solar_safe(a_ly + step, a_lm, a_ld, a_leap)
+            if cand is None:
+                break
+            if cand < anchor_date:
+                step += parsed.interval
+                continue
+            if parsed.count is not None:
+                seen += 1
+                if seen > parsed.count:
+                    break
+            if cand > bound:
+                break
+            if cand >= start:
+                out.append(cand)
+            step += parsed.interval
+        return out
+
+    if parsed.count is None:
+        y_diff = max(0, start.year - anchor_date.year)
+        rem = y_diff % parsed.interval
+        if rem != 0:
+            y_diff += parsed.interval - rem
+        step = y_diff
+    else:
+        step = 0
+    while len(out) < max_items:
+        yy = anchor_date.year + step
+        if yy > bound.year:
+            break
+        cand = _clamp_solar_date(yy, anchor_date.month, anchor_date.day)
+        if cand < anchor_date:
+            step += parsed.interval
+            continue
+        if parsed.count is not None:
+            seen += 1
+            if seen > parsed.count:
+                break
+        if cand > bound:
+            break
+        if cand >= start:
+            out.append(cand)
+        step += parsed.interval
+    return out
 
 
 def describe_rrule_zh(

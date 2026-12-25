@@ -48,9 +48,10 @@
 
 | 函数 | 一句话 | 被谁调用 |
 |---|---|---|
-| `validate_rrule` | 校验并规范化 RFC 5545 重复规则子集 | `create_todo` / `update_todo_with_next` / `create_template` / `update_template` |
+| `validate_rrule` | 校验并规范化 RFC 5545 重复规则子集 | `create_todo` / `update_todo_with_next` / `create_template` / `update_template` / `create_event` / `update_event` |
 | `matches_date` | 判断目标日期是否命中重复规则（含农历与截止日） | `ensure_daily_template` |
-| `next_occurrence` | 计算重复任务完成后的下一次日期（遵守 COUNT / UNTIL / recur_end_on） | `update_todo_with_next` |
+| `next_occurrence` | 计算重复任务完成后的下一次日期（支持 `anchor_date` 防漂移，遵守 COUNT / UNTIL / recur_end_on） | `update_todo_with_next` |
+| `expand_occurrences` | 在日期区间内有界展开重复规则（支持月末钳位、`UNTIL=...Z` 与 `max_items` 截断） | `services/event._expand_rrule` |
 | `describe_rrule_zh` | 把 RRULE 转成简洁中文描述 | 后端/前端展示辅助与测试 |
 | `validate_due_time` | 校验 `"HH:MM"`（00:00–23:59）时间格式 | `create_todo` / `update_todo_with_next` |
 | `list_todos` | 按状态和日期查 | `GET /api/todos` |
@@ -134,14 +135,25 @@
 
 ---
 
-#### `next_occurrence(rrule, current_date, lunar=False, recur_end_on=None, occurrence_count=1) -> date | None`
+#### `next_occurrence(rrule, current_date, lunar=False, recur_end_on=None, occurrence_count=1, anchor_date=None) -> date | None`
 
 1) **WHAT** —— 计算完成当前实例后下一次应发生的日期。
 2) **WHO** —— `update_todo_with_next`。
-3) **INPUT** —— `rrule: str`、`current_date: date`、`lunar: bool`、`recur_end_on: date | None`、`occurrence_count: int`。
+3) **INPUT** —— `rrule: str`、`current_date: date`、`lunar: bool`、`recur_end_on: date | None`、`occurrence_count: int`、`anchor_date: date | None`。
 4) **OUTPUT** —— 下一期 `date`，若已达 `COUNT` / `UNTIL` / `recur_end_on` 上限则返回 `None`。
-5) **HAPPY** —— 依据频率推进到严格大于 `current_date` 的下一有效日期并校验终止边界。
-6) **EDGE** —— `occurrence_count >= COUNT` 返回 `None`；推进后超过 `recur_end_on` 或 `UNTIL` 返回 `None`；月 31 日/闰日/农历闰月与小月安全钳位。
+5) **HAPPY** —— 依据频率与原始锚点 `anchor_date` 推进到严格大于 `current_date` 的下一有效日期并校验终止边界。
+6) **EDGE** —— `occurrence_count >= COUNT` 返回 `None`；推进后超过 `recur_end_on` 或 `UNTIL` 返回 `None`；公历 2/29、无 `BYMONTHDAY` 月末 31 日、农历大月 30 日与闰月始终基于 `anchor_date` 钳位不漂移。
+
+---
+
+#### `expand_occurrences(rrule, anchor_date, start, end, *, lunar=False, recur_end_on=None, max_items=500) -> list[date]`
+
+1) **WHAT** —— 在 `[start, end]` 区间内有界展开重复规则，用于日历事件渲染。
+2) **WHO** —— `services/event._expand_rrule`。
+3) **INPUT** —— `rrule: str`、`anchor_date: date`、`start: date`、`end: date`、`lunar: bool`、`recur_end_on: date | None`、`max_items: int`。
+4) **OUTPUT** —— 区间内有序公历 `date` 列表（最多 `max_items` 条）。
+5) **HAPPY** —— 经 `parse_rrule` 校验后按频率跳跃/步进生成日期，遇到 `bound` / `COUNT` / `max_items` 立即停止。
+6) **EDGE** —— `end < start` 或 `end < anchor_date` 返回空列表；`UNTIL=...Z` 正常解析为日期不抛时区异常；`BYMONTHDAY=31` 按当月天数钳位。
 
 ---
 
@@ -174,8 +186,8 @@
 3) **INPUT** —— `todo_id`、`changes`（支持 `rrule`/`lunar`/`recur_end_on`/`due_time` 等）、`scope: Literal["single", "all"]`。
 4) **OUTPUT** —— `(updated_todo, next_todo)`。
 5) **HAPPY** ——
-   - `scope="all"`：同步更新系列根任务及所有 `status='open'` 兄弟实例的 `title`/`detail`/`rrule`/`lunar`/`recur_end_on`/`due_time`/`person_id`/`remind_policy`/`remind_offsets`，并在 `due_date` 移动时按偏移平移所有 `open` 实例的 `due_date`；
-   - `status` 由非 `done` 变为 `done` 且含 `rrule`（非 `source='template'`）：保留当前已完成记录，按 `next_occurrence` 幂等创建下一期（`parent_todo_id = todo.parent_todo_id or todo.id`）并铺好提醒计划，返回 `(todo, next_todo)`。
+   - `scope="all"`：仅同步更新所有 `status='open'` 兄弟实例（绝不篡改已完成的 `done` 历史根任务）的 `title`/`detail`/`rrule`/`lunar`/`recur_end_on`/`due_time`/`person_id`/`remind_policy`/`remind_offsets`，并在 `due_date` 移动时按偏移平移所有 `open` 实例的 `due_date`（未显式改 `rrule` 时同步调整单值 `BYDAY`/`BYMONTHDAY`）；
+   - `status` 由非 `done` 变为 `done` 且含 `rrule`（非 `source='template'`）：在 `pg_advisory_xact_lock(hashtext('todo_recur'), series_root_id)` + `SELECT ... FOR UPDATE` 保护下保留当前已完成记录，以系列根任务 `due_date` 为 `anchor_date` 按 `next_occurrence` 幂等创建下一期（`parent_todo_id = todo.parent_todo_id or todo.id`）并铺好提醒计划，返回 `(todo, next_todo)`。
 6) **EDGE** ——
    - 重复对已 `done` 待办再设 `status='done'` → 幂等，不重复派生，`next_todo=None`；
    - 已存在同系列同日期后续实例 → 幂等不重复创建；

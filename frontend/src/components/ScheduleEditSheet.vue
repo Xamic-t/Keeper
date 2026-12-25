@@ -121,6 +121,7 @@ const activeKind = ref<'todo' | 'event'>('todo')
 const title = ref('')
 const detail = ref('')
 const dateStr = ref('')
+const originalEventDate = ref('')
 const dueTime = ref('')
 const personId = ref<number>(0)
 const eventType = ref<string>('custom')
@@ -224,6 +225,7 @@ function resetForm() {
     title.value = props.editingEvent.title
     detail.value = ''
     dateStr.value = props.editingEvent.occurs_on
+    originalEventDate.value = props.editingEvent.occurs_on
     dueTime.value = ''
     personId.value = props.editingEvent.person_id ?? 0
     eventType.value = props.editingEvent.type || 'custom'
@@ -237,6 +239,7 @@ function resetForm() {
   title.value = ''
   detail.value = ''
   dateStr.value = props.initialDate || localTodayString()
+  originalEventDate.value = ''
   dueTime.value = ''
   personId.value = 0
   eventType.value = 'custom'
@@ -315,9 +318,10 @@ function resolvedOffsets(): number[] {
   return [...new Set(merged)].slice(0, 5)
 }
 
-function selectedPersonNickname(): string | null {
+function selectedPersonNickname(): string | null | undefined {
   if (!personId.value) return null
-  return effectivePersons.value.find((p) => p.id === personId.value)?.nickname ?? null
+  const hit = effectivePersons.value.find((p) => p.id === personId.value)
+  return hit ? hit.nickname : undefined
 }
 
 async function save() {
@@ -390,25 +394,31 @@ async function save() {
       error.value = '生日日程需要关联一位联系人'
       return
     }
-    const eventPayload = {
+    const baseEventPayload = {
       title: cleanTitle,
-      occurs_on: dateStr.value,
       type: eventType.value,
       person_id: eventType.value === 'festival' ? null : (personId.value > 0 ? personId.value : null),
       ...(rrule.value ? { rrule: rrule.value } : isEditEvent.value ? { rrule: null } : {}),
     }
 
     if (isEditEvent.value && props.editingEvent) {
+      const editPayload = {
+        ...baseEventPayload,
+        ...(dateStr.value !== originalEventDate.value ? { occurs_on: dateStr.value } : {}),
+      }
       const updated = await schedule.updateEvent(
         props.editingEvent.id,
         props.editingEvent.occurs_on,
-        eventPayload,
+        editPayload,
       )
       toast.success('日程已保存')
       emit('update:open', false)
       emit('saved', { kind: 'event', id: updated.id })
     } else {
-      const created = await schedule.createEvent(eventPayload)
+      const created = await schedule.createEvent({
+        ...baseEventPayload,
+        occurs_on: dateStr.value,
+      })
       toast.success('已加上日程')
       emit('update:open', false)
       emit('saved', { kind: 'event', id: created.id })
@@ -513,6 +523,9 @@ async function applyPack(pack: ScenarioPack) {
       <div v-else class="flex items-center gap-2">
         <KBadge tone="mute">{{ activeKind === 'todo' ? '待办' : '日程' }}</KBadge>
         <span v-if="isRecurringTodoEdit" class="text-[12px] text-ink-3">重复待办</span>
+        <span v-else-if="isEditEvent && editingEvent?.rrule" class="text-[12px] text-ink-3">
+          重复日程（修改将作用于整个系列）
+        </span>
       </div>
 
       <div
@@ -594,7 +607,9 @@ async function applyPack(pack: ScenarioPack) {
         v-model:lunar="lunar"
         v-model:recur-end-on="recurEndOn"
         :reference-date="dateStr"
-        :allow-lunar="activeKind === 'todo'"
+        :allow-lunar="activeKind === 'todo' && !asStandingTemplate"
+        :allow-none="!asStandingTemplate"
+        :encode-until-in-rrule="activeKind === 'event' || asStandingTemplate"
       />
 
       <!-- 编辑重复待办时的生效范围 -->

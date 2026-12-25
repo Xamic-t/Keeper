@@ -7,6 +7,7 @@ import { SCENARIO_PACKS } from '@/lib/scenarioPacks'
 import { useCalendarStore } from '@/stores/calendar'
 import { localTodayString, useScheduleStore } from '@/stores/schedule'
 import { useTodayStore } from '@/stores/today'
+import { useTodayBadgeStore } from '@/stores/todayBadge'
 
 function makeTodo(overrides: Partial<TodoOut> = {}): TodoOut {
   return {
@@ -256,5 +257,190 @@ describe('useScheduleStore 3-way sync (Calendar × Today × Todos)', () => {
       '/todo-templates',
       expect.objectContaining({ rrule: 'FREQ=WEEKLY;BYDAY=MO' }),
     )
+  })
+
+  it('scope=all shifts open sibling due_date by day delta and syncs remind fields (P1#5)', async () => {
+    const schedule = useScheduleStore()
+    const todayStore = useTodayStore()
+    const root = makeTodo({
+      id: 40,
+      title: '双周回访',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      due_date: '2026-06-01',
+      status: 'done',
+      remind_policy: 'once',
+      remind_offsets: [0],
+    })
+    const c1 = makeTodo({
+      id: 41,
+      title: '双周回访',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      parent_todo_id: 40,
+      due_date: '2026-06-08',
+      remind_policy: 'once',
+      remind_offsets: [0],
+    })
+    const c2 = makeTodo({
+      id: 42,
+      title: '双周回访',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      parent_todo_id: 40,
+      due_date: '2026-06-15',
+      remind_policy: 'once',
+      remind_offsets: [0],
+    })
+    schedule.todos = [root, c1, c2]
+    todayStore.view = makeTodayView([c1, c2])
+
+    vi.spyOn(api, 'patch').mockResolvedValue({
+      ...c1,
+      due_date: '2026-06-10',
+      rrule: 'FREQ=WEEKLY;BYDAY=WE',
+      remind_policy: 'custom',
+      remind_offsets: [1, 3],
+    })
+
+    await schedule.updateTodo(41, {
+      due_date: '2026-06-10',
+      remind_policy: 'custom',
+      remind_offsets: [1, 3],
+      scope: 'all',
+    })
+
+    expect(schedule.findTodo(40)?.due_date).toBe('2026-06-01')
+    expect(schedule.findTodo(42)?.due_date).toBe('2026-06-17')
+    expect(schedule.findTodo(42)?.rrule).toBe('FREQ=WEEKLY;BYDAY=WE')
+    expect(schedule.findTodo(42)?.remind_policy).toBe('custom')
+    expect(schedule.findTodo(42)?.remind_offsets).toEqual([1, 3])
+  })
+
+  it('updateEvent refreshes only /events when recurring rrule/date changes & forwards scope (P1#2, P1#3)', async () => {
+    const schedule = useScheduleStore()
+    schedule.range = { from: '2026-06-01', to: '2026-06-30' }
+    schedule.items = [
+      {
+        day: '2026-06-01',
+        title: '周例会',
+        type: 'custom',
+        person_id: null,
+        event_id: 80,
+        lunar: false,
+        rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      },
+      {
+        day: '2026-06-08',
+        title: '周例会',
+        type: 'custom',
+        person_id: null,
+        event_id: 80,
+        lunar: false,
+        rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      },
+    ]
+
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({
+      id: 80,
+      type: 'custom',
+      title: '周例会（改为单次）',
+      occurs_on: '2026-06-01',
+      person_id: null,
+      rrule: null,
+      lunar: null,
+    })
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue([
+      {
+        day: '2026-06-01',
+        title: '周例会（改为单次）',
+        type: 'custom',
+        person_id: null,
+        event_id: 80,
+        lunar: false,
+        rrule: null,
+      },
+    ])
+
+    await schedule.updateEvent(80, '2026-06-08', {
+      title: '周例会（改为单次）',
+      rrule: null,
+    })
+
+    // Only /events refreshed (never /todos), removing stale 2026-06-08 ghost instance
+    expect(getSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy).toHaveBeenCalledWith('/events', { from: '2026-06-01', to: '2026-06-30' })
+    expect(schedule.items).toHaveLength(1)
+
+    await schedule.patchEventDate(80, '2026-06-01', '2026-06-05', 'all')
+    expect(patchSpy).toHaveBeenLastCalledWith('/events/80', {
+      occurs_on: '2026-06-05',
+      scope: 'all',
+    })
+  })
+
+  it('clears todayBadge red dot on completing last todo and preserves person subtitle on next_todo (P2#4, P2#5)', async () => {
+    const schedule = useScheduleStore()
+    const todayStore = useTodayStore()
+    const badge = useTodayBadgeStore()
+
+    const today = localTodayString()
+    const todo = makeTodo({
+      id: 90,
+      person_id: 7,
+      title: '回访林姐',
+      detail: null,
+      rrule: 'FREQ=DAILY',
+      due_date: today,
+    })
+    schedule.todos = [todo]
+    todayStore.view = {
+      ...makeTodayView([todo]),
+      tasks: [
+        {
+          ...makeTodayView([todo]).tasks[0],
+          subtitle: '林姐',
+        },
+      ],
+    }
+    badge.syncFromToday(todayStore.view)
+    expect(badge.hasDueToday).toBe(true)
+
+    // 1) 完成今日最后一条非重复待办 -> 红点立即熄灭
+    const nonRec = makeTodo({ id: 91, title: '一次性收尾', due_date: today })
+    schedule.todos = [nonRec]
+    todayStore.view = makeTodayView([nonRec])
+    badge.syncFromToday(todayStore.view)
+    expect(badge.hasDueToday).toBe(true)
+
+    vi.spyOn(api, 'patch').mockResolvedValueOnce({
+      ...nonRec,
+      status: 'done',
+      done_at: '2026-12-25T10:00:00Z',
+      next_todo: null,
+    })
+    await schedule.completeTodo(91, true)
+    expect(badge.hasDueToday).toBe(false)
+
+    // 2) 重复待办完成派生同人 next_todo -> 保留联系人昵称 subtitle
+    schedule.todos = [todo]
+    todayStore.view = {
+      ...makeTodayView([todo]),
+      tasks: [{ ...makeTodayView([todo]).tasks[0], subtitle: '林姐' }],
+    }
+    vi.spyOn(api, 'patch').mockResolvedValueOnce({
+      ...todo,
+      status: 'done',
+      done_at: '2026-12-25T10:00:00Z',
+      next_todo: makeTodo({
+        id: 92,
+        person_id: 7,
+        title: '回访林姐',
+        detail: null,
+        rrule: 'FREQ=DAILY',
+        parent_todo_id: 90,
+        due_date: today,
+      }),
+    })
+    await schedule.completeTodo(90, true)
+    const spawned = todayStore.view?.tasks.find((t) => t.source_id === 92)
+    expect(spawned?.subtitle).toBe('林姐')
   })
 })

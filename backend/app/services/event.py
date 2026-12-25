@@ -10,10 +10,9 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
-from dateutil.rrule import rrulestr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +21,7 @@ from app.models.event import Event
 from app.models.person import Person
 from app.models.relationship import Relationship
 from app.services import festival as festival_service
+from app.services import recurrence
 
 logger = logging.getLogger(__name__)
 
@@ -53,25 +53,21 @@ class CalendarItem:
 
 
 def _expand_rrule(event: Event, start: date, end: date) -> list[date]:
-    """把 rrule 展开到 [start, end]。规则非法就当没有，不让整页挂掉。"""
+    """把 rrule 有界展开到 [start, end]。规则非法就当没有，不让整页挂掉。"""
     if not event.rrule:
-        return [event.occurs_on]
+        return [event.occurs_on] if start <= event.occurs_on <= end else []
 
     try:
-        rule = rrulestr(event.rrule, dtstart=datetime.combine(event.occurs_on, datetime.min.time()))
-        days = [
-            item.date()
-            for item in rule.between(
-                datetime.combine(start, datetime.min.time()),
-                datetime.combine(end, datetime.max.time()),
-                inc=True,
-            )
-        ]
-    except (ValueError, TypeError) as exc:
-        logger.warning("bad rrule event_id=%s kind=%s", event.id, type(exc).__name__)
+        return recurrence.expand_occurrences(
+            event.rrule,
+            event.occurs_on,
+            start,
+            end,
+            max_items=MAX_ITEMS,
+        )
+    except AppError as exc:
+        logger.warning("bad rrule event_id=%s code=%s", event.id, exc.code)
         return []
-
-    return days[:MAX_ITEMS]
 
 
 async def expand_events(session: AsyncSession, start: date, end: date) -> list[CalendarItem]:
@@ -219,18 +215,11 @@ async def list_events(session: AsyncSession, start: date, end: date) -> list[Cal
     return await expand_events(session, start, end)
 
 
-def _validate_rrule(rrule_value: str | None, anchor: date) -> None:
-    """预校验 RRULE 语法，非法规则在写入时即报 400（B-09）。"""
+def _validate_rrule(rrule_value: str | None) -> str | None:
+    """用统一 recurrence 引擎校验并规范化 RRULE，拦截高频 DoS 与非法规则（400）。"""
     if not rrule_value:
-        return
-    try:
-        rrulestr(rrule_value, dtstart=datetime.combine(anchor, datetime.min.time()))
-    except (ValueError, TypeError) as exc:
-        raise AppError(
-            ErrorCode.VALIDATION_ERROR,
-            "重复规则格式不正确（示例：FREQ=YEARLY）",
-            status_code=400,
-        ) from exc
+        return None
+    return recurrence.validate_rrule(rrule_value)
 
 
 async def _sync_lunar_birthday(
@@ -268,8 +257,7 @@ async def create_event(
     if person_id is not None and await session.get(Person, person_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
-    resolved_rrule = rrule if rrule is not None else default_rrule(type)
-    _validate_rrule(resolved_rrule, occurs_on)
+    resolved_rrule = _validate_rrule(rrule if rrule is not None else default_rrule(type))
 
     event = Event(
         user_id=user_id,
@@ -303,41 +291,16 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
     if scope is not None and scope not in {"single", "all"}:
         raise AppError(ErrorCode.VALIDATION_ERROR, "修改范围只能是 single 或 all", status_code=400)
 
+    if scope == "single" and event.rrule:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "重复日程暂只支持修改整个系列，不支持仅改单次",
+            status_code=400,
+        )
+
     if "person_id" in changes and changes["person_id"] is not None:
         if await session.get(Person, changes["person_id"]) is None:
             raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
-
-    # 拖拽改期重复事件且显式选「仅改这一次」：派生独立一次性事件，保留原重复系列
-    if (
-        scope == "single"
-        and event.rrule
-        and "occurs_on" in changes
-        and changes["occurs_on"] is not None
-        and "rrule" not in changes
-    ):
-        detached_type = changes.get("type", event.type)
-        detached_person_id = changes.get("person_id", event.person_id)
-        if detached_type not in EVENT_TYPES:
-            raise AppError(ErrorCode.VALIDATION_ERROR, "事件类型不合法", status_code=400)
-        if detached_type == "festival" and detached_person_id is not None:
-            raise AppError(ErrorCode.VALIDATION_ERROR, "节日不能挂在人身上", status_code=400)
-        if detached_type == "birthday" and detached_person_id is None:
-            raise AppError(ErrorCode.VALIDATION_ERROR, "生日必须指定是谁", status_code=400)
-        detached = Event(
-            user_id=event.user_id,
-            person_id=detached_person_id,
-            type=detached_type,
-            title=changes.get("title", event.title),
-            occurs_on=changes["occurs_on"],
-            rrule=None,
-            lunar=None,
-            source_type="manual",
-            status=event.status,
-            is_done=bool(changes.get("is_done", False)),
-        )
-        session.add(detached)
-        await session.commit()
-        return detached
 
     before = {"type": event.type, "occurs_on": event.occurs_on, "status": event.status}
     allowed = {"type", "title", "occurs_on", "rrule", "lunar", "person_id", "is_done"}
@@ -353,7 +316,7 @@ async def update_event(session: AsyncSession, event_id: int, changes: dict[str, 
         raise AppError(ErrorCode.VALIDATION_ERROR, "节日不能挂在人身上", status_code=400)
     if event.type == "birthday" and event.person_id is None:
         raise AppError(ErrorCode.VALIDATION_ERROR, "生日必须指定是谁", status_code=400)
-    _validate_rrule(event.rrule, event.occurs_on)
+    event.rrule = _validate_rrule(event.rrule)
 
     session.add(event)
     if "lunar" in changes or "type" in changes or "person_id" in changes:

@@ -25,6 +25,8 @@ const props = withDefaults(
     recurEndOn?: string | null
     referenceDate?: string | null
     allowLunar?: boolean
+    allowNone?: boolean
+    encodeUntilInRrule?: boolean
     disabled?: boolean
   }>(),
   {
@@ -32,6 +34,8 @@ const props = withDefaults(
     recurEndOn: null,
     referenceDate: null,
     allowLunar: true,
+    allowNone: true,
+    encodeUntilInRrule: false,
     disabled: false,
   },
 )
@@ -62,12 +66,20 @@ const END_MODE_OPTIONS = [
   { label: '重复次数', value: 'count' },
 ]
 
+const visiblePresetOptions = computed(() =>
+  props.allowNone ? PRESET_OPTIONS : PRESET_OPTIONS.filter((item) => item.key !== 'none'),
+)
+
 function initialState() {
-  return parseRrule(props.rrule, {
+  const parsed = parseRrule(props.rrule, {
     lunar: props.lunar,
     recur_end_on: props.recurEndOn,
     fallbackDate: props.referenceDate,
   })
+  if (!props.allowNone && parsed.preset === 'none') {
+    parsed.preset = 'daily'
+  }
+  return parsed
 }
 
 const state = reactive(initialState())
@@ -78,30 +90,41 @@ function syncFromProps() {
     recur_end_on: props.recurEndOn,
     fallbackDate: props.referenceDate,
   })
-  state.preset = parsed.preset
+  state.preset = !props.allowNone && parsed.preset === 'none' ? 'daily' : parsed.preset
   state.weekdays = parsed.weekdays
   state.monthDay = parsed.monthDay
+  state.monthDays = parsed.monthDays
+  state.interval = parsed.interval ?? 1
   state.lunar = props.allowLunar ? parsed.lunar : false
   state.endMode = parsed.endMode
   state.endOn = parsed.endOn
   state.count = parsed.count
 }
 
-watch(
-  () => [props.rrule, props.lunar, props.recurEndOn, props.referenceDate, props.allowLunar],
-  () => {
-    const built = buildRrule({
+function buildCurrent() {
+  return buildRrule(
+    {
       preset: state.preset,
       weekdays: state.weekdays,
       monthDay: state.monthDay,
-      lunar: state.lunar,
+      monthDays: state.monthDays,
+      interval: state.interval,
+      lunar: props.allowLunar ? state.lunar : false,
       endMode: state.endMode,
       endOn: state.endOn,
       count: state.count,
-    })
+    },
+    { encodeUntilInRrule: props.encodeUntilInRrule },
+  )
+}
+
+watch(
+  () => [props.rrule, props.lunar, props.recurEndOn, props.allowLunar],
+  () => {
+    const built = buildCurrent()
     const propRrule = props.rrule ?? null
     const propLunar = props.allowLunar ? Boolean(props.lunar) : false
-    const propEndOn = props.recurEndOn ?? null
+    const propEndOn = props.encodeUntilInRrule ? null : (props.recurEndOn ?? null)
     if (
       built.rrule !== propRrule ||
       built.lunar !== propLunar ||
@@ -112,16 +135,38 @@ watch(
   },
 )
 
+watch(
+  () => props.referenceDate,
+  (nextRef) => {
+    if (state.preset !== 'none') return
+    const parsed = parseRrule(null, { fallbackDate: nextRef })
+    state.weekdays = parsed.weekdays
+    state.monthDay = parsed.monthDay
+    state.monthDays = undefined
+  },
+)
+
+watch(
+  () => props.encodeUntilInRrule,
+  () => {
+    if (state.preset !== 'none' && state.endMode === 'until' && state.endOn) {
+      emitCurrent()
+    }
+  },
+)
+
+watch(
+  () => props.allowNone,
+  (allowed) => {
+    if (!allowed && state.preset === 'none') {
+      state.preset = 'daily'
+      emitCurrent()
+    }
+  },
+)
+
 function emitCurrent() {
-  const next = buildRrule({
-    preset: state.preset,
-    weekdays: state.weekdays,
-    monthDay: state.monthDay,
-    lunar: props.allowLunar ? state.lunar : false,
-    endMode: state.endMode,
-    endOn: state.endOn,
-    count: state.count,
-  })
+  const next = buildCurrent()
   emit('update:rrule', next.rrule)
   emit('update:lunar', next.lunar)
   emit('update:recurEndOn', next.recur_end_on)
@@ -129,7 +174,10 @@ function emitCurrent() {
 
 function selectPreset(preset: RecurrencePreset) {
   if (props.disabled) return
+  if (preset === 'none' && !props.allowNone) return
   state.preset = preset
+  state.interval = 1
+  state.monthDays = undefined
   if (preset === 'none') {
     state.lunar = false
     state.endMode = 'never'
@@ -173,6 +221,7 @@ function onMonthDayInput(event: Event) {
   const val = Number((event.target as HTMLInputElement).value)
   if (!Number.isFinite(val)) return
   state.monthDay = Math.max(1, Math.min(31, Math.trunc(val)))
+  state.monthDays = undefined
   emitCurrent()
 }
 
@@ -223,15 +272,7 @@ function onCountInput(event: Event) {
 }
 
 const summaryText = computed(() => {
-  const built = buildRrule({
-    preset: state.preset,
-    weekdays: state.weekdays,
-    monthDay: state.monthDay,
-    lunar: props.allowLunar ? state.lunar : false,
-    endMode: state.endMode,
-    endOn: state.endOn,
-    count: state.count,
-  })
+  const built = buildCurrent()
   return formatRruleZh(built.rrule, {
     lunar: built.lunar,
     recur_end_on: built.recur_end_on,
@@ -256,10 +297,13 @@ const summaryText = computed(() => {
       </span>
     </div>
 
-    <!-- 预设规则选择（6 项单手网格） -->
-    <div class="grid grid-cols-3 gap-1.5 border-t border-line px-3 py-2.5 sm:grid-cols-6">
+    <!-- 预设规则选择（5/6 项单手网格） -->
+    <div
+      class="grid grid-cols-3 gap-1.5 border-t border-line px-3 py-2.5"
+      :class="allowNone ? 'sm:grid-cols-6' : 'sm:grid-cols-5'"
+    >
       <button
-        v-for="item in PRESET_OPTIONS"
+        v-for="item in visiblePresetOptions"
         :key="item.key"
         type="button"
         :disabled="disabled"

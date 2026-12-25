@@ -189,6 +189,8 @@ async function importPack(pack: ScenarioPack) {
               <RecurrencePicker
                 v-model:rrule="editRrule"
                 :allow-lunar="false"
+                :allow-none="false"
+                :encode-until-in-rrule="true"
               />
               <div class="flex items-center gap-2">
                 <KButton
@@ -257,6 +259,8 @@ async function importPack(pack: ScenarioPack) {
         <RecurrencePicker
           v-model:rrule="newRrule"
           :allow-lunar="false"
+          :allow-none="false"
+          :encode-until-in-rrule="true"
         />
         <KButton
           variant="primary"
