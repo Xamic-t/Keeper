@@ -56,6 +56,12 @@ class TaskItem:
     detail: str | None = None
     remind_policy: str | None = None
     remind_offsets: list[int] | None = None
+    # v1.1.2：重复规则与当日时间直接随任务带出，供统一编辑面板使用
+    rrule: str | None = None
+    lunar: bool = False
+    recur_end_on: date | None = None
+    parent_todo_id: int | None = None
+    due_time: str | None = None
 
 
 @dataclass(slots=True)
@@ -145,6 +151,11 @@ async def collect_tasks(session: AsyncSession, today: date) -> list[TaskItem]:
                 detail=todo.detail,
                 remind_policy=todo.remind_policy,
                 remind_offsets=list(todo.remind_offsets or []),
+                rrule=todo.rrule,
+                lunar=bool(todo.lunar),
+                recur_end_on=todo.recur_end_on,
+                parent_todo_id=todo.parent_todo_id,
+                due_time=todo.due_time,
             )
         )
 

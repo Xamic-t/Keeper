@@ -3,6 +3,8 @@
 对应文档：specs/10-todos.md 5.6
 """
 
+from __future__ import annotations
+
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
@@ -33,28 +35,47 @@ class TodoOut(BaseModel):
     # v3.8（docs/50 E2/E3）
     remind_policy: str = "once"
     remind_offsets: list[int] = Field(default_factory=lambda: [0])
+    # v1.1.2（迁移 0035）
+    rrule: str | None = None
+    lunar: bool = False
+    recur_end_on: date | None = None
+    parent_todo_id: int | None = None
+    due_time: str | None = None
+    next_todo: TodoOut | None = None
+
+
+TodoOut.model_rebuild()
 
 
 class TodoCreateIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     detail: str | None = Field(default=None, max_length=2000)
     due_date: date | None = None
+    due_time: str | None = Field(default=None, max_length=5)
     person_id: int | None = None
     source: Literal["template", "ai", "reminder", "manual"] = "manual"
     ai_reason: str | None = Field(default=None, max_length=2000)
     remind_policy: Literal["none", "once", "daily", "weekly", "custom"] | None = None
     remind_offsets: list[int] | None = Field(default=None, max_length=5)
+    rrule: str | None = Field(default=None, max_length=255)
+    lunar: bool = False
+    recur_end_on: date | None = None
 
 
 class TodoUpdateIn(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     detail: str | None = Field(default=None, max_length=2000)
     due_date: date | None = None
+    due_time: str | None = Field(default=None, max_length=5)
     person_id: int | None = None
     status: Literal["open", "done", "dropped"] | None = None
     ai_reason: str | None = Field(default=None, max_length=2000)
     remind_policy: Literal["none", "once", "daily", "weekly", "custom"] | None = None
     remind_offsets: list[int] | None = Field(default=None, max_length=5)
+    rrule: str | None = Field(default=None, max_length=255)
+    lunar: bool | None = None
+    recur_end_on: date | None = None
+    scope: Literal["single", "all"] = "single"
 
 
 class TodoReminderOut(BaseModel):
@@ -77,7 +98,7 @@ def _reminder_out(item: Any) -> TodoReminderOut:
     )
 
 
-def _out(item: Any) -> TodoOut:
+def _out(item: Any, *, next_todo: Any | None = None) -> TodoOut:
     return TodoOut(
         id=item.id or 0,
         person_id=item.person_id,
@@ -87,11 +108,17 @@ def _out(item: Any) -> TodoOut:
         source_id=item.source_id,
         ai_reason=item.ai_reason,
         due_date=item.due_date,
+        due_time=getattr(item, "due_time", None),
         status=item.status,
         done_at=item.done_at,
         created_at=item.created_at,
         remind_policy=item.remind_policy,
         remind_offsets=list(item.remind_offsets or []),
+        rrule=getattr(item, "rrule", None),
+        lunar=bool(getattr(item, "lunar", False)),
+        recur_end_on=getattr(item, "recur_end_on", None),
+        parent_todo_id=getattr(item, "parent_todo_id", None),
+        next_todo=_out(next_todo) if next_todo is not None else None,
     )
 
 
@@ -124,18 +151,7 @@ async def create_todo(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """手动新增一条待办。"""
-    item = await todo_service.create_todo(
-        session,
-        user.id,
-        title=payload.title,
-        detail=payload.detail,
-        due_date=payload.due_date,
-        person_id=payload.person_id,
-        source=payload.source,
-        ai_reason=payload.ai_reason,
-        remind_policy=payload.remind_policy,
-        remind_offsets=payload.remind_offsets,
-    )
+    item = await todo_service.create_todo(session, user.id, **payload.model_dump())
     return ok(_out(item))
 
 
@@ -150,19 +166,17 @@ async def update_todo(
     payload: TodoUpdateIn,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """status 改成 done 会自动写 done_at，改回 open 会清空。
-
-    title / status 是必填字段。它们不能置空；显式传 null 不是"没传"，
-    而是客户端写错了——以前会静默 200 什么也不改，又是一个假成功。
-    可空字段的 None 语义由 service 处理（显式清空）。
-    """
+    """改待办或勾选完成；支持 scope='single'|'all'，完成重复待办返回 next_todo。"""
     if payload.title is None and "title" in payload.model_fields_set:
         raise AppError(ErrorCode.VALIDATION_ERROR, "标题不能为空", status_code=400)
     if payload.status is None and "status" in payload.model_fields_set:
         raise AppError(ErrorCode.VALIDATION_ERROR, "状态不能为空", status_code=400)
 
-    item = await todo_service.update_todo(session, todo_id, payload.model_dump(exclude_unset=True))
-    return ok(_out(item))
+    changes = payload.model_dump(exclude_unset=True, exclude={"scope"})
+    item, next_item = await todo_service.update_todo_with_next(
+        session, todo_id, changes, scope=payload.scope
+    )
+    return ok(_out(item, next_todo=next_item))
 
 
 @router.get(

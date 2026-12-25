@@ -11,7 +11,18 @@
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, Column, DateTime, Index, Text, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlmodel import Field, SQLModel
 
 
@@ -32,6 +43,19 @@ class TodoTemplate(SQLModel, table=True):
     # 停用不删除：DELETE 接口只改这一列
     is_active: bool = Field(
         default=True, nullable=False, sa_column_kwargs={"server_default": "true"}
+    )
+    # v1.1.2（迁移 0035）：周期规则（默认每天）与可选关联联系人
+    rrule: str = Field(
+        default="FREQ=DAILY",
+        sa_column=Column(String(255), nullable=False, server_default=text("'FREQ=DAILY'")),
+    )
+    person_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            BigInteger,
+            ForeignKey("persons.id", name="fk_todo_templates_person_id", ondelete="SET NULL"),
+            nullable=True,
+        ),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -52,8 +52,9 @@
 | `lunar_to_solar` | 农历转公历 | `expand_events` |
 | `get_festivals` | 某年的节日与节气 | `expand_events` |
 | `expand_events` | 把事件展开到日期范围 | `list_events` |
-| `list_events` | 日历查询 | `GET /api/events` |
+| `list_events` | 日历查询（含 `rrule` 标识） | `GET /api/events` |
 | `create_event` | 新增事件 | `POST /api/events` |
+| `update_event` | 改事件（支持拖拽改期与重复事件 `scope: single\|all`） | `PATCH /api/events/{event_id}` |
 
 ---
 
@@ -127,6 +128,17 @@
 
 ---
 
+#### `update_event(session, event_id, changes, scope=None) -> Event`
+
+1) **WHAT** —— 修改事件内容或拖拽改期；重复事件支持 `scope="single"|"all"`。
+2) **WHO** —— `PATCH /api/events/{event_id}`。
+3) **INPUT** —— `event_id`、`changes`（`type/title/occurs_on/rrule/lunar/person_id/is_done`）、可选 `scope: "single" | "all"`。
+4) **OUTPUT** —— 更新后的 `Event`（当 `scope="single"` 且对重复事件改期时返回独立派生的一次性事件）。
+5) **HAPPY** —— 校验类型/归属/RRULE → 更新或派生 → 同步农历生日与纠偏审计 → commit。
+6) **EDGE** —— 事件不存在或跨用户返回 404；已撤销（`revoked`）事件返回 400 `INVALID_STATE`；未传 `scope` 或 `scope="all"` 原地更新以兼容存量调用。
+
+---
+
 ## 6. 验收标准
 
 | # | 检查 | 怎么验 |
@@ -144,3 +156,4 @@
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+| 2026-12-25 | v1.1 | v1.1.2：`CalendarItem` 暴露 `rrule`，`update_event` 支持拖拽改期与可选 `scope: single\|all` |

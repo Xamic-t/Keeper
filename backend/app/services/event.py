@@ -49,6 +49,7 @@ class CalendarItem:
     person_id: int | None = None
     event_id: int | None = None
     lunar: bool = False
+    rrule: str | None = None
 
 
 def _expand_rrule(event: Event, start: date, end: date) -> list[date]:
@@ -98,6 +99,7 @@ async def expand_events(session: AsyncSession, start: date, end: date) -> list[C
                         person_id=event.person_id,
                         event_id=event.id,
                         lunar=bool(event.lunar),
+                        rrule=event.rrule,
                     )
                 )
 
@@ -139,6 +141,7 @@ def _expand_lunar_birthday(event: Event, start: date, end: date) -> list[Calenda
                     person_id=event.person_id,
                     event_id=event.id,
                     lunar=True,
+                    rrule=event.rrule,
                 )
             )
     return items
@@ -289,12 +292,52 @@ async def create_event(
 
 
 async def update_event(session: AsyncSession, event_id: int, changes: dict[str, Any]) -> Event:
-    """改事件。只改传了的字段，校验 rrule、同步农历生日并记录纠偏审计。"""
+    """改事件。只改传了的字段，支持拖拽改期与重复事件可选 scope('single'|'all')。"""
     event = await session.get(Event, event_id)
     if event is None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个事件", status_code=404)
     if event.status == "revoked":
         raise AppError(ErrorCode.INVALID_STATE, "已撤销的事件不能编辑", status_code=400)
+
+    scope = changes.get("scope")
+    if scope is not None and scope not in {"single", "all"}:
+        raise AppError(ErrorCode.VALIDATION_ERROR, "修改范围只能是 single 或 all", status_code=400)
+
+    if "person_id" in changes and changes["person_id"] is not None:
+        if await session.get(Person, changes["person_id"]) is None:
+            raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
+
+    # 拖拽改期重复事件且显式选「仅改这一次」：派生独立一次性事件，保留原重复系列
+    if (
+        scope == "single"
+        and event.rrule
+        and "occurs_on" in changes
+        and changes["occurs_on"] is not None
+        and "rrule" not in changes
+    ):
+        detached_type = changes.get("type", event.type)
+        detached_person_id = changes.get("person_id", event.person_id)
+        if detached_type not in EVENT_TYPES:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "事件类型不合法", status_code=400)
+        if detached_type == "festival" and detached_person_id is not None:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "节日不能挂在人身上", status_code=400)
+        if detached_type == "birthday" and detached_person_id is None:
+            raise AppError(ErrorCode.VALIDATION_ERROR, "生日必须指定是谁", status_code=400)
+        detached = Event(
+            user_id=event.user_id,
+            person_id=detached_person_id,
+            type=detached_type,
+            title=changes.get("title", event.title),
+            occurs_on=changes["occurs_on"],
+            rrule=None,
+            lunar=None,
+            source_type="manual",
+            status=event.status,
+            is_done=bool(changes.get("is_done", False)),
+        )
+        session.add(detached)
+        await session.commit()
+        return detached
 
     before = {"type": event.type, "occurs_on": event.occurs_on, "status": event.status}
     allowed = {"type", "title", "occurs_on", "rrule", "lunar", "person_id", "is_done"}
