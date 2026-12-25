@@ -6,6 +6,19 @@
 
 ---
 
+## [1.1.6] - 2026-12-26
+
+### Added（评测飞轮自动化 + 一键双风格跟进话术）
+- **评测飞轮自动化（`data_hub.py` / `admin_hub.py` / `/admin`）**：新增 `user_edits` 高频纠偏聚类（仅投影非敏感列 + 严格 ASCII 枚举防 PII 泄漏）与一键幂等升格接口（`GET /api/admin/hub/eval-candidates`、`POST /api/admin/hub/eval-candidates/promote`），并在 `/admin` 数据与评测面板展示候选池与一键升格按钮。
+- **Cross-Encoder Rerank 对比通道 & 台账自动写入**：`rerank.py` 新增可插拔 `HttpCrossEncoderProvider` 与 `compare_rerank_channels`（含 SSRF 校验、超时夹紧、非有限分数过滤与优雅回退）；`backend/scripts/run_eval.py` 新增 `--append-ledger` 参数自动追加实验台账行。
+- **一键双风格跟进话术（`followup_script.py` / `FollowupScriptSheet.vue`）**：新增 `POST /api/persons/{person_id}/followup-script` 与 `POST /api/persons/{person_id}/followup-script/adopt`（原子 JSONB 采纳统计），结合 `persona_tags`、近况与在售商品生成「温和寒暄 / 自然推品」双风格话术并严格执行 M4 禁忌 0 穿透（含「对/对于 XX 过敏」词干剥离）；同步挂载于人物档案页与今日页待联系卡片。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **174/174 端点零漂移**、后端全量 `pytest` **1022 passed**；前端 `vue-tsc` 0 错、`vitest` **26/26 files / 163 passed**、`vite build`（PWA）通过；
+- 独立 Strict Code Review（`v116-reviewer`）检出 0 P0 / 6 P1 / 5 P2 并 100% 清零+补齐回归单测。
+
+---
+
 ## [1.1.5] - 2026-12-26
 
 ### Added（【评测驱动第 2 轮】RAG + 知识库 + 记忆清洗迭代）

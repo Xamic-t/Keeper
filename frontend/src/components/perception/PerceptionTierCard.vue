@@ -15,6 +15,7 @@ const emit = defineEmits<{
   toTodo: [item: PerceptionDecisionOut]
   ignore: [item: PerceptionDecisionOut]
   report: [item: PerceptionDecisionOut]
+  script: [item: PerceptionDecisionOut]
 }>()
 
 const toast = useToast()
@@ -143,6 +144,15 @@ async function copyScript() {
         @click="scriptOpen = !scriptOpen"
       >
         {{ scriptOpen ? '收起话术' : '看话术' }}
+      </KButton>
+      <KButton
+        variant="line"
+        size="sm"
+        :disabled="busy"
+        data-testid="perception-script-btn"
+        @click="emit('script', item)"
+      >
+        双风格话术
       </KButton>
       <KButton
         variant="line"

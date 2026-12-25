@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     # ---- 应用 ----
     app_name: str = "Keeper"
     app_env: str = "dev"
-    app_version: str = "1.1.5"
+    app_version: str = "1.1.6"
 
     # ---- 数据库 ----
     # 应用运行时使用：普通角色（NOSUPERUSER NOBYPASSRLS），受 RLS 约束。
