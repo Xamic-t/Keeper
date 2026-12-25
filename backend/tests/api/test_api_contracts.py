@@ -120,9 +120,14 @@ async def test_person_update_relationship_timeline_export(
     assert timeline.status_code == 200
     assert isinstance(timeline.json()["data"], list)
 
-    exported = await client.get(f"/api/persons/{person_id}/export")
-    assert exported.status_code == 200
-    assert exported.json()["data"]["person"]["nickname"] == "契约乙"
+    exported_md = await client.get(f"/api/persons/{person_id}/export")
+    assert exported_md.status_code == 200
+    assert "attachment;" in exported_md.headers["content-disposition"]
+    assert "契约乙" in exported_md.text
+
+    exported_json = await client.get(f"/api/persons/{person_id}/export", params={"format": "json"})
+    assert exported_json.status_code == 200
+    assert exported_json.json()["person"]["nickname"] == "契约乙"
 
 
 async def test_events_crud(client: httpx.AsyncClient, account: Account) -> None:

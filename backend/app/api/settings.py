@@ -8,7 +8,7 @@
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.deps import CurrentUser, get_current_user, get_session, require_csrf
 from app.models.notification import NotificationChannel
 from app.services import assistant_stream as assistant_stream_service
 from app.services import conversation as conversation_service
+from app.services import data_export as data_export_service
 from app.services import extract as extract_service
 from app.services import preference_inference as preference_service
 from app.services import profile as profile_service
@@ -165,6 +166,27 @@ async def get_quota(
 ) -> dict[str, Any]:
     """返回租户套餐档位、日/月用量与 80% 软预警。"""
     return ok(QuotaStatusOut(**(await quota_service.get_quota_status(session, user_id=user.id))))
+
+
+@router.get(
+    "/settings/export-data",
+    summary="全量个人数据便携导出（JSON / Markdown，可选脱敏）",
+)
+async def export_user_data(
+    _: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    export_format: Annotated[Literal["json", "md"], Query(alias="format")] = "json",
+    redact: Annotated[bool, Query(description="是否对实名/手机/微信/证件号等确定性脱敏")] = False,
+) -> Response:
+    """导出当前用户全部业务数据备份，支持确定性脱敏，以附件形式下载。"""
+    bundle = await data_export_service.export_user_backup(
+        session, fmt=export_format, redact=redact
+    )
+    return Response(
+        content=bundle.content.encode("utf-8"),
+        media_type=bundle.media_type,
+        headers={"Content-Disposition": bundle.content_disposition},
+    )
 
 
 @router.patch(

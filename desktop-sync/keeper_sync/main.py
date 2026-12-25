@@ -4,6 +4,7 @@ import argparse
 import logging
 import time
 
+from keeper_sync.clipboard_catcher import ClipboardCatcher
 from keeper_sync.engine import SyncEngine
 from keeper_sync.store import LocalStore
 from keeper_sync.tray import run_tray
@@ -24,7 +25,10 @@ def main() -> None:
 
     store = LocalStore()
     engine = SyncEngine(store)
-    server, _thread = start_ui_server(engine, host="127.0.0.1", port=args.port)
+    catcher = ClipboardCatcher(engine)
+    if not args.headless:
+        catcher.start_hotkey()
+    server, _thread = start_ui_server(engine, host="127.0.0.1", port=args.port, catcher=catcher)
     ui_url = f"http://127.0.0.1:{args.port}"
     logger.info("Keeper desktop sync UI listening at %s", ui_url)
 
@@ -33,10 +37,11 @@ def main() -> None:
             while True:
                 time.sleep(1.0)
         else:
-            run_tray(engine, ui_url)
+            run_tray(engine, ui_url, catcher=catcher)
     except KeyboardInterrupt:
         pass
     finally:
+        catcher.stop_hotkey()
         server.shutdown()
 
 

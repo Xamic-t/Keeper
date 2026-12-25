@@ -1,21 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { PersonListItem, RawInputOut, TodayIngestSummary } from '@/api/types'
+import type { ChatExportOut, PersonListItem, RawInputOut, TodayIngestSummary } from '@/api/types'
+import { v111Api } from '@/api/v111'
+import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
 import { useOfflineDraft } from '@/lib/offlineDraft'
+import { classifySharedPayload, consumePendingSharePayload } from '@/lib/shareTarget'
 import { validateUploadFiles } from '@/lib/uploadLimits'
 import {
+  FORMAT_LABELS,
+  MAX_CHAT_EXPORT_CHARS,
+  MAX_CHAT_EXPORT_MB,
+  parseChatExportPreview,
+  validateChatExportFile,
+} from '@/lib/wechatChatPreview'
+import {
+  KBadge,
   KButton,
+  KChip,
   KIcon,
   KSelect,
   KSpinner,
+  KTabs,
   KTextarea,
   SectionHeader,
   useConfirm,
   useToast,
+  type TabItem,
 } from '@/ui'
 
 const emit = defineEmits<{
@@ -23,8 +37,212 @@ const emit = defineEmits<{
 }>()
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const confirm = useConfirm()
+
+type IngestTab = 'quick' | 'wechat'
+const activeTab = ref<IngestTab>(route.query.tab === 'wechat' ? 'wechat' : 'quick')
+const INGEST_TABS: TabItem[] = [
+  { key: 'quick', label: '截图 / 语音 / 记一句', testId: 'ingest-tab-quick' },
+  { key: 'wechat', label: '微信记录导入', testId: 'ingest-tab-wechat' },
+]
+
+// ── 微信聊天记录导入（v1.1.1：超长粘贴 ≤100,000 字 / 文件 ≤5MB） ──
+const wechatText = ref('')
+const wechatFile = ref<File | null>(null)
+const wechatFileContent = ref('')
+const wechatDragging = ref(false)
+const wechatFileInput = ref<HTMLInputElement | null>(null)
+const importingWechat = ref(false)
+const selectedSelfNames = ref<Set<string>>(new Set())
+const userTouchedSelfNames = ref(false)
+const lastWechatResult = ref<ChatExportOut | null>(null)
+const dismissedImportLogIds = ref<Set<number>>(new Set())
+
+const wechatSourceText = computed(() => (wechatFile.value ? wechatFileContent.value : wechatText.value))
+
+const wechatPreview = computed(() =>
+  parseChatExportPreview(wechatSourceText.value, 'auto', wechatFile.value?.name),
+)
+
+const canSubmitWechat = computed(() => {
+  if (importingWechat.value) return false
+  if (wechatPreview.value.overCharLimit) return false
+  if (wechatFile.value) return true
+  return wechatText.value.trim().length > 0
+})
+
+const activeImportExtractionIds = computed(() =>
+  (lastWechatResult.value?.extraction_ids ?? []).filter(
+    (id) => !dismissedImportLogIds.value.has(id),
+  ),
+)
+
+const importPersonCount = computed(() => {
+  const speakers = lastWechatResult.value?.speakers ?? []
+  return speakers.length > 1 ? speakers.length - 1 : undefined
+})
+
+function bannerCountFor(logId: number): number {
+  const res = lastWechatResult.value
+  if (!res || res.auto_written <= 0) return 0
+  const allIds = res.extraction_ids ?? []
+  const total = allIds.length
+  if (total === 0) return 0
+  const origIndex = allIds.indexOf(logId)
+  if (origIndex < 0) return 0
+  const base = Math.floor(res.auto_written / total)
+  const remainder = res.auto_written % total
+  return base + (origIndex < remainder ? 1 : 0)
+}
+
+watch(
+  () => wechatPreview.value.speakers,
+  (speakers) => {
+    if (!speakers.length) {
+      if (!userTouchedSelfNames.value) selectedSelfNames.value = new Set()
+      return
+    }
+    if (!userTouchedSelfNames.value) {
+      const guessed = speakers.filter((s) => s.guessedSelf).map((s) => s.name)
+      selectedSelfNames.value = new Set(guessed)
+    } else {
+      const available = new Set(speakers.map((s) => s.name))
+      const kept = [...selectedSelfNames.value].filter((name) => available.has(name))
+      if (kept.length !== selectedSelfNames.value.size) {
+        selectedSelfNames.value = new Set(kept)
+      }
+    }
+  },
+  { immediate: true },
+)
+
+function toggleSelfSpeaker(name: string) {
+  userTouchedSelfNames.value = true
+  const next = new Set(selectedSelfNames.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  selectedSelfNames.value = next
+}
+
+function pickWechatFile() {
+  wechatFileInput.value?.click()
+}
+
+async function handleWechatFileSelect(file: File) {
+  const invalid = validateChatExportFile(file)
+  if (invalid) {
+    toast.warning(invalid)
+    return
+  }
+  wechatFile.value = file
+  userTouchedSelfNames.value = false
+  try {
+    wechatFileContent.value = await file.text()
+  } catch {
+    wechatFileContent.value = ''
+  }
+}
+
+function onWechatFileInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) void handleWechatFileSelect(file)
+}
+
+function onWechatDrop(event: DragEvent) {
+  wechatDragging.value = false
+  const file = event.dataTransfer?.files?.[0]
+  if (file) void handleWechatFileSelect(file)
+}
+
+function clearWechatFile() {
+  wechatFile.value = null
+  wechatFileContent.value = ''
+  userTouchedSelfNames.value = false
+}
+
+function onWechatBatchDismissed(logId: number) {
+  dismissedImportLogIds.value = new Set(dismissedImportLogIds.value).add(logId)
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function submitWechatImport() {
+  if (!canSubmitWechat.value) return
+  importingWechat.value = true
+  try {
+    const selfNames = [...selectedSelfNames.value]
+    const pickedFile = wechatFile.value
+    const res = pickedFile
+      ? await v111Api.importChatExportFile({
+          file: pickedFile,
+          person_id: selectedPersonId.value ?? undefined,
+          self_names: selfNames,
+          source_format: wechatPreview.value.detectedFormat,
+        })
+      : await v111Api.importChatExportText({
+          content: wechatText.value,
+          person_id: selectedPersonId.value ?? undefined,
+          self_names: selfNames,
+          source_format: 'auto',
+        })
+
+    lastWechatResult.value = res
+    dismissedImportLogIds.value = new Set()
+
+    // 本地前插刚导入的记录，避免 await load() 引起页面跳动
+    const nowIso = new Date().toISOString()
+    const createdRows: RawInputOut[] = (res.raw_input_ids ?? []).map((id, idx) => ({
+      id,
+      kind: 'text',
+      status: res.status || 'done',
+      person_id: selectedPersonId.value,
+      original_filename: pickedFile
+        ? res.chunk_count > 1
+          ? `${pickedFile.name}（第 ${idx + 1}/${res.chunk_count} 段）`
+          : pickedFile.name
+        : res.chunk_count > 1
+          ? `微信记录导入（第 ${idx + 1}/${res.chunk_count} 段）`
+          : '微信记录导入',
+      raw_text: `已导入 ${res.message_count} 条对话${res.speakers.length ? ` · ${res.speakers.join(' / ')}` : ''}`,
+      error_msg: null,
+      extraction_log_id: res.extraction_ids?.[idx] ?? res.extraction_ids?.[0] ?? null,
+      auto_applied_count: idx === 0 ? res.auto_written : 0,
+      created_at: nowIso,
+      processed_at: res.status === 'done' ? nowIso : null,
+    }))
+    if (createdRows.length) {
+      const existingIds = new Set(createdRows.map((r) => r.id))
+      items.value = [...createdRows, ...items.value.filter((item) => !existingIds.has(item.id))].slice(0, 20)
+    }
+
+    wechatText.value = ''
+    wechatFile.value = null
+    wechatFileContent.value = ''
+    selectedSelfNames.value = new Set()
+    userTouchedSelfNames.value = false
+
+    toast.success(
+      res.auto_written > 0
+        ? `已导入 ${res.message_count} 条对话，自动更新 ${res.auto_written} 条`
+        : `已导入 ${res.message_count} 条对话（切分 ${res.chunk_count} 段）`,
+    )
+    if (res.status === 'pending' || res.status === 'processing') {
+      startPolling()
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '微信记录导入失败')
+  } finally {
+    importingWechat.value = false
+  }
+}
 
 const items = ref<RawInputOut[]>([])
 const persons = ref<PersonListItem[]>([])
@@ -68,14 +286,64 @@ function syncPersonFromRoute() {
   if (Number.isFinite(val) && val > 0) {
     selectedPersonId.value = val
   }
-  // Web Share Target 文本直达预填（不覆盖已有未发草稿）
-  if (!text.value.trim()) {
-    const sharedParts = [route.query.title, route.query.text, route.query.url]
-      .map((v) => (Array.isArray(v) ? v[0] : v))
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    if (sharedParts.length) {
-      text.value = sharedParts.join('\n').slice(0, 2000)
+  if (route.query.tab === 'wechat') {
+    activeTab.value = 'wechat'
+  }
+  // Web Share Target GET 降级直达预填（不覆盖已有未发草稿）
+  const sharedParts = [route.query.title, route.query.text, route.query.url]
+    .map((v) => (Array.isArray(v) ? v[0] : v))
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+  if (sharedParts.length) {
+    const combined = sharedParts.join('\n')
+    const preview = parseChatExportPreview(combined, 'auto')
+    if (combined.length > 400 || preview.messageCount >= 2) {
+      if (!wechatText.value.trim()) {
+        wechatText.value = combined.slice(0, MAX_CHAT_EXPORT_CHARS)
+        activeTab.value = 'wechat'
+      }
+    } else if (!text.value.trim()) {
+      text.value = combined.slice(0, 2000)
     }
+  }
+}
+
+async function handleIncomingShareTarget() {
+  if (route.query.shared === 'error') {
+    toast.warning('未能读取系统分享的内容，请重试或手动粘贴')
+    void router.replace({ name: 'ingest', query: selectedPersonId.value ? { person_id: String(selectedPersonId.value) } : {} })
+    return
+  }
+  const payload = await consumePendingSharePayload()
+  if (!payload) return
+
+  const classified = classifySharedPayload(payload)
+  if (classified.images.length) {
+    activeTab.value = 'quick'
+    enqueue(classified.images)
+    toast.success(`已接收系统分享的 ${classified.images.length} 张图片`)
+  }
+  if (classified.audios.length) {
+    activeTab.value = 'quick'
+    void uploadAudioFile(classified.audios[0]!)
+  }
+  if (classified.chatExportFile) {
+    activeTab.value = 'wechat'
+    await handleWechatFileSelect(classified.chatExportFile)
+    toast.success(`已载入分享文件「${classified.chatExportFile.name}」，确认「我」后即可导入`)
+  } else if (classified.wechatText) {
+    activeTab.value = 'wechat'
+    wechatText.value = classified.wechatText.slice(0, MAX_CHAT_EXPORT_CHARS)
+    toast.success('已接收系统分享的长聊天记录，确认「我」后即可导入')
+  } else if (classified.quickText && !text.value.trim()) {
+    text.value = classified.quickText
+    toast.info('已填入系统分享的文字')
+  }
+
+  if (route.query.shared) {
+    const nextQuery: Record<string, string> = {}
+    if (selectedPersonId.value) nextQuery.person_id = String(selectedPersonId.value)
+    if (activeTab.value === 'wechat') nextQuery.tab = 'wechat'
+    void router.replace({ name: 'ingest', query: nextQuery })
   }
 }
 
@@ -486,7 +754,9 @@ async function dismiss(item: RawInputOut) {
   try {
     await api.post(`/raw-inputs/${item.id}/dismiss`)
     toast.success('已忽略')
-    await load()
+    items.value = items.value.map((row) =>
+      row.id === item.id ? { ...row, status: 'ignored' } : row,
+    )
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没忽略掉')
   }
@@ -509,6 +779,7 @@ watch(
 
 onMounted(async () => {
   syncPersonFromRoute()
+  void handleIncomingShareTarget()
   void loadPersons()
   try {
     await load()
@@ -541,6 +812,16 @@ onUnmounted(() => {
       <span v-if="selectedPersonId" class="text-[12px] text-ink-3">本次投喂直接归到此人</span>
     </div>
 
+    <!-- 模式切换：快速投喂 vs 微信记录导入 -->
+    <div class="mb-4">
+      <KTabs
+        :model-value="activeTab"
+        :items="INGEST_TABS"
+        @update:model-value="(v) => { activeTab = v as IngestTab }"
+      />
+    </div>
+
+    <div v-if="activeTab === 'quick'">
     <!-- 大号选截图区 -->
     <button
       type="button"
@@ -719,6 +1000,180 @@ onUnmounted(() => {
         >
           记下
         </KButton>
+      </div>
+    </div>
+    </div>
+
+    <!-- 微信记录导入 Tab（超长粘贴 ≤100,000 字 / 拖入导出文件 ≤5MB） -->
+    <div v-else class="space-y-4" data-testid="wechat-import-panel">
+      <!-- 拖放或点选导出文件 -->
+      <div
+        v-if="wechatFile"
+        class="flex items-center justify-between gap-3 border-t border-b border-line py-3"
+        data-testid="wechat-selected-file"
+      >
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="truncate text-[14.5px] font-medium text-ink">{{ wechatFile.name }}</span>
+            <KBadge tone="mute">{{ FORMAT_LABELS[wechatPreview.detectedFormat] }}</KBadge>
+          </div>
+          <div class="num mt-0.5 text-[12px] text-ink-3">
+            {{ formatFileSize(wechatFile.size) }}
+          </div>
+        </div>
+        <KButton variant="text" size="sm" @click="clearWechatFile">换一份</KButton>
+      </div>
+      <button
+        v-else
+        type="button"
+        data-testid="wechat-file-dropzone"
+        class="flex w-full flex-col items-center gap-1.5 rounded-[12px] border-[1.5px] border-dashed px-4 py-5 text-center transition-colors"
+        :class="
+          wechatDragging
+            ? 'border-ink bg-line'
+            : 'border-line-2 hover:border-ink hover:bg-line/40'
+        "
+        :disabled="importingWechat"
+        @click="pickWechatFile"
+        @dragover.prevent="wechatDragging = true"
+        @dragleave.prevent="wechatDragging = false"
+        @drop.prevent="onWechatDrop"
+      >
+        <KIcon name="download" :size="22" :stroke-width="1.5" class="rotate-180 text-ink-2" />
+        <span class="text-[14.5px] font-medium text-ink">
+          拖入或选择聊天导出文件（.txt / .json / .csv / .html）
+        </span>
+        <span class="text-[12px] text-ink-3">
+          单个文件 ≤{{ MAX_CHAT_EXPORT_MB }}MB，或直接在下方粘贴微信多选复制的长记录
+        </span>
+      </button>
+      <input
+        ref="wechatFileInput"
+        type="file"
+        accept=".txt,.json,.csv,.html,text/plain,application/json,text/csv,text/html"
+        class="hidden"
+        :disabled="importingWechat"
+        data-testid="wechat-file-input"
+        @change="onWechatFileInput"
+      />
+
+      <!-- 超长文本粘贴区（未选文件时显示） -->
+      <div v-if="!wechatFile" class="space-y-1.5">
+        <KTextarea
+          v-model="wechatText"
+          :rows="7"
+          :maxlength="MAX_CHAT_EXPORT_CHARS + 500"
+          data-testid="wechat-paste-textarea"
+          placeholder="在微信聊天窗长按多选 → 复制 → 粘贴到这里（支持最多 100,000 字）&#10;例如：&#10;陈姐 2026-12-20 14:30:05&#10;周末想约喝白茶，我最近胃不好不喝咖啡"
+        />
+        <div class="flex items-center justify-between text-[12px]">
+          <span class="text-ink-3">自动按时间与上下文分段，保留原话依据</span>
+          <span
+            class="num"
+            :class="wechatPreview.overCharLimit ? 'font-medium text-seal' : 'text-ink-3'"
+            data-testid="wechat-char-counter"
+          >
+            {{ wechatPreview.charCount.toLocaleString('zh-CN') }} /
+            {{ MAX_CHAT_EXPORT_CHARS.toLocaleString('zh-CN') }} 字
+          </span>
+        </div>
+      </div>
+
+      <!-- 客户端即时解析预览 + 标记「我」 -->
+      <div
+        v-if="wechatSourceText.trim()"
+        class="space-y-3 border-t border-b border-line py-3.5"
+        data-testid="wechat-preview-box"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <div class="flex items-center gap-2">
+            <KBadge tone="mute">{{ FORMAT_LABELS[wechatPreview.detectedFormat] }}</KBadge>
+            <span class="num text-ink" data-testid="wechat-preview-count">
+              <template v-if="wechatPreview.messageCount > 0">
+                识别到 <b>{{ wechatPreview.messageCount }}</b> 条对话
+              </template>
+              <template v-else>
+                将按整段聊天记录提交抽取
+              </template>
+            </span>
+          </div>
+          <span v-if="wechatPreview.speakers.length" class="num text-[12px] text-ink-3">
+            共 {{ wechatPreview.speakers.length }} 位发言人
+          </span>
+        </div>
+
+        <div v-if="wechatPreview.speakers.length" class="space-y-2">
+          <div class="text-[12.5px] text-ink-2">
+            点选哪位是「我」（用于区分自己与对方发言）：
+          </div>
+          <div class="flex flex-wrap gap-2" data-testid="wechat-speaker-chips">
+            <KChip
+              v-for="sp in wechatPreview.speakers"
+              :key="sp.name"
+              :active="selectedSelfNames.has(sp.name)"
+              :data-testid="`speaker-chip-${sp.name}`"
+              @click="toggleSelfSpeaker(sp.name)"
+            >
+              <span v-if="selectedSelfNames.has(sp.name)" class="text-[11px] opacity-80">我 ·</span>
+              <span>{{ sp.name }}</span>
+              <span class="num text-[11.5px] opacity-70">{{ sp.count }}</span>
+            </KChip>
+          </div>
+        </div>
+
+        <p v-if="wechatPreview.overCharLimit" class="text-[12.5px] text-seal">
+          当前已超过 100,000 字上限，请拆分为多段或多个文件分批导入。
+        </p>
+      </div>
+
+      <!-- 提交动作栏 -->
+      <div class="flex items-center justify-between gap-3">
+        <span class="text-[12px] text-ink-3">
+          普通偏好自动入档可随时撤销，禁忌 / 金额 / 生日仍需你盖章确认。
+        </span>
+        <KButton
+          variant="primary"
+          size="sm"
+          :loading="importingWechat"
+          :disabled="!canSubmitWechat"
+          data-testid="chat-export-submit"
+          @click="submitWechatImport"
+        >
+          {{ importingWechat ? '正在导入…' : '导入并抽取' }}
+        </KButton>
+      </div>
+
+      <!-- 导入完成结果 + AutoUpdateBanner -->
+      <div
+        v-if="lastWechatResult"
+        class="space-y-2.5 border-t border-line pt-4"
+        data-testid="wechat-import-result"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-2">
+          <span class="num">
+            本次已处理 <b>{{ lastWechatResult.message_count }}</b> 条对话 · 切分
+            <b>{{ lastWechatResult.chunk_count }}</b> 段
+          </span>
+          <RouterLink
+            v-if="lastWechatResult.pending_confirmations > 0"
+            :to="{ name: 'confirm' }"
+            class="num font-semibold text-seal hover:underline"
+            data-testid="wechat-pending-link"
+            @click="emit('navigateConfirm')"
+          >
+            有 {{ lastWechatResult.pending_confirmations }} 条待确认 → 去确认
+          </RouterLink>
+        </div>
+
+        <AutoUpdateBanner
+          v-for="logId in activeImportExtractionIds"
+          :key="logId"
+          :log-id="logId"
+          :count="bannerCountFor(logId)"
+          :person-count="importPersonCount"
+          @revoked="onWechatBatchDismissed"
+          @dismissed="onWechatBatchDismissed"
+        />
       </div>
     </div>
 

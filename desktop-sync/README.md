@@ -5,10 +5,11 @@
 ## 技术栈选型说明（`S-3`）
 
 本宿主机未安装 Rust/Cargo 工具链，按既定预案 **`S-3`** 采用 **Python 系统托盘应用（`pystray` + 本地极简 3 屏 Web 配置页）** 实现：
-- 与主仓库 `backend/`、`frontend/` **物理与代码彻底解耦**，仅通过 HTTPS 调用主服务 M5 最小权限网关的两个接口：
+- 与主仓库 `backend/`、`frontend/` **物理与代码彻底解耦**，仅通过 HTTPS 调用主服务最小权限网关的三个接口：
   - `GET /api/sync/whitelist`
   - `POST /api/sync/messages`
-- **绝对只读底线**：绝不模拟发消息、绝不向微信/企微窗口注入输入、绝不写入任何客户端本地文件。
+  - `POST /api/sync/ingest-quick`（剪贴板全局快捷键 `Cmd+Shift+K` / `Ctrl+Shift+K` 快速投喂微信多选复制文本）
+- **绝对只读底线**：绝不模拟发消息、绝不向微信/企微窗口注入输入、绝不读取 SQLCipher 密钥或 Hook 微信内存、绝不写入任何客户端本地文件。
 
 ## 双采集模式
 

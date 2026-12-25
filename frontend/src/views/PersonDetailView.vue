@@ -279,7 +279,8 @@ const moreMenuItems = computed<MenuItem[]>(() => [
     label: isPool.value ? '移入核心圈' : '移回泛客池',
     icon: 'persons',
   },
-  { key: 'export', label: '导出档案', icon: 'download' },
+  { key: 'export_md', label: '导出个人档案（Markdown）', icon: 'download' },
+  { key: 'export_json', label: '导出个人档案（JSON）', icon: 'download' },
   { key: 'delete', label: '删除这个人', icon: 'trash', danger: true },
 ])
 
@@ -785,10 +786,11 @@ async function rewriteSummary() {
   }
 }
 
-async function exportJson() {
+async function exportDossier(format: 'md' | 'json') {
   try {
-    const { exportPersonJson } = await import('@/lib/personExport')
-    await exportPersonJson(personId.value, detail.value?.nickname)
+    const { exportPersonDossier } = await import('@/lib/personExport')
+    const res = await exportPersonDossier(personId.value, format, detail.value?.nickname)
+    toast.success(`已导出 ${res.filename}`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '导出失败')
   }
@@ -831,7 +833,8 @@ function goIngestForPerson() {
 function onMoreSelect(key: string) {
   if (key === 'ingest_for_person') goIngestForPerson()
   if (key === 'toggle_circle') void toggleCircle()
-  if (key === 'export') void exportJson()
+  if (key === 'export_md') void exportDossier('md')
+  if (key === 'export_json') void exportDossier('json')
   if (key === 'delete') void removePerson()
 }
 

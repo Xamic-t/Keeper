@@ -91,6 +91,7 @@ async def enqueue_extraction_targets(
     user_id: int,
     targets: list[int],
     forced_person_id: int | None = None,
+    commit: bool = True,
 ) -> int:
     """按待抽目标数量入队单条或批量抽取任务，返回入队覆盖的材料条数。"""
     if len(targets) > 1:
@@ -100,6 +101,7 @@ async def enqueue_extraction_targets(
             kind="extract_batch",
             payload={"raw_input_ids": targets, "forced_person_id": forced_person_id},
             dedup_key=f"batch:{','.join(str(i) for i in targets)}",
+            commit=commit,
         )
     elif len(targets) == 1:
         await enqueue(
@@ -108,6 +110,7 @@ async def enqueue_extraction_targets(
             kind="extract",
             payload={"raw_input_id": targets[0], "forced_person_id": forced_person_id},
             dedup_key=f"extract:{targets[0]}",
+            commit=commit,
         )
     return len(targets)
 

@@ -10,7 +10,7 @@ const router = useRouter()
 
 <template>
   <div class="mx-auto max-w-[720px]">
-    <PageHeader title="投喂" subtitle="整批聊天截图或一句话丢进来，系统抽完再让你确认。">
+    <PageHeader title="投喂" subtitle="截图、语音、一句话或微信长记录都能丢进来，系统抽完再让你核对。">
       <template #action>
         <KButton variant="line" size="sm" @click="router.push({ name: 'assistant' })">
           切换到对话

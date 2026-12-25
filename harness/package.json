@@ -1,7 +1,7 @@
 {
   "name": "keeper-harness",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "description": "Keeper 的 Harness 侧车：只读调主服务，不存业务事实",
   "dependencies": {

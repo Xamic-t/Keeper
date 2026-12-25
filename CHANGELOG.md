@@ -6,6 +6,31 @@
 
 ---
 
+## [1.1.1] - 2026-12-25
+
+### Added（微信聊天记录 100% 合法导入 + 数据可携带导出全链路）
+- **后端合法聊天导入与快捷同步**：
+  - 新建 `backend/app/services/chat_export_parser.py`（零 `fastapi` 依赖），支持最高 100,000 字 / 5MB 文件解析（微信多选复制文本及 `.txt / .json / .csv / .html` 开放格式），支持 `self_names` 区分 `me`/`other` 与 `said_at` 时间戳解析，自动分片接通降噪与直写 `confirmed` 链路；
+  - 新增 `POST /api/ingest/chat-export`（同时支持 JSON 与 `multipart/form-data` 文件上传，强制体大小防 DoS）与 `POST /api/sync/ingest-quick`（复用 `X-Sync-Token` 最小权限鉴权，免 Cookie/CSRF，供 iOS 快捷指令与桌面全局热键 2 秒快投文本/截图）。
+- **后端合法数据导出（数据可携带权）**：
+  - 新建 `backend/app/services/data_export.py`（零 `fastapi` 依赖，严格 RLS，全列防 CSV 公式注入）；
+  - 升级 `GET /api/persons/{person_id}/export?format=md|json` 为单人完整私域记忆档案附件导出（含 `persona_tags`、分层事实、禁忌、往来、事件与近期沟通摘要）；
+  - 新增 `GET /api/settings/export-data?format=json|md&redact=false|true` 全量个人数据可移植备份导出，`redact=true` 经 `redactor` 递归确定性剥离实名/手机/微信/身份证等 PII。
+- **桌面端 `desktop-sync` 升级**：
+  - 修复 `engine.py` 调用 `scan_incremental()` 漏传 `watermarks` 缺陷及 `@chatroom` 计数饿死私聊问题；
+  - 新建 `desktop-sync/keeper_sync/clipboard_catcher.py`，提供 OS 原生剪贴板读取与 `Cmd/Ctrl+Shift+K` 全局热键（非阻塞后台线程 + 并发防抖），直推 `/api/sync/ingest-quick`，零 SQLCipher/内存 Hook。
+- **前端与手机端 PWA Level 2**：
+  - `IngestPanel.vue` 新增「微信记录导入」Tab（超长粘贴 + 拖文件 + 实时消息数/发言人「我」勾选预览 + `AutoUpdateBanner`）；
+  - `vite.config.ts` 升级 PWA `share_target` 至 Level 2（`POST multipart/form-data` + 120s TTL + 登出清理防跨账号泄漏）；
+  - `SettingsView.vue` 新增「iOS 快捷指令 3 步一键向导」与「一键导出个人数据（含脱敏开关）」；`PersonDetailView.vue` 更多菜单新增单人 Markdown/JSON 档案导出。
+
+### Verification
+- `uv run ruff check .` 0 错、`check_api_docs.py` **169/169 端点零漂移**、后端 `pytest` **922 passed**；
+- 前端 `vue-tsc` 0 错、`vitest` **115 passed**、`vite build`（PWA）通过；桌面端 `pytest` **21 passed**、`ruff` 0 错；
+- 独立 Strict Code Review 检出 0 P0 / 6 P1 / 7 P2 并 100% 清零+补齐回归单测；真机浏览器 QA 4/4 PASS（`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.0] - 2026-12-24
 
 ### Added（核心新功能 · Migration `0033`–`0034`）

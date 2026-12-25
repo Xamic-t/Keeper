@@ -1,6 +1,6 @@
 # 03 · 投喂板块 Spec
 
-> 对应文件：`services/storage.py`、`services/ingest.py`、`api/ingest.py`
+> 对应文件：`services/storage.py`、`services/ingest.py`、`services/chat_export_parser.py`、`api/ingest.py`
 > 计划：**W4**
 > 依赖：`raw_inputs` 表、`data/uploads/` 目录
 
@@ -73,6 +73,11 @@ POST /api/ingest/image  (multipart, 1-10 张)
 | `job_queue.claim_next_for_user` | 用 `SELECT ... FOR UPDATE SKIP LOCKED` 原子领取下一条可执行或超时卡死任务 | `drain_user_queue`、`run_worker_tick` |
 | `job_queue.drain_user_queue` | 立即消费某用户队列中的待跑任务（开发/单进程即时响应） | `BackgroundTasks`、`run_worker_tick` |
 | `job_queue.run_worker_tick` | 调度器每 30 秒跨活跃用户巡检并拉起未消费/崩溃中断任务（严格按用户开 `scoped_session`） | `jobs/daily.py` |
+| `chat_export_parser.parse_self_names` | 解析用户提供的本人昵称（支持列表、JSON 数组串或逗号分隔串） | `api/ingest.py`、`api/sync.py`、`chat_export_parser` |
+| `chat_export_parser.decode_export_content` | 校验导出体积（≤5MB / ≤100,000 字）与非空，拒绝二进制并解码文本 | `chat_export_parser.ingest_chat_export`、`sync.ingest_quick` |
+| `chat_export_parser.parse_chat_export` | 解析 `.txt`/`.json`/`.csv`/`.html` 及微信多选复制文本，区分 `me`/`other` 并提取 `said_at` | `chat_export_parser.ingest_chat_export`、`sync.ingest_quick` |
+| `chat_export_parser.chunk_messages` | 将消息序列按字数/条数上限分块渲染为标准对话文本并提取最晚 `said_at` | `chat_export_parser.ingest_chat_export`、`sync.ingest_quick` |
+| `chat_export_parser.ingest_chat_export` | 聊天记录导入编排：校验、分块落库并串联走降噪、抽取与直写 confirmed 管道 | `POST /api/ingest/chat-export` |
 
 ---
 
@@ -198,6 +203,61 @@ POST /api/ingest/image  (multipart, 1-10 张)
 
 ---
 
+#### `chat_export_parser.parse_self_names(raw: str | Sequence[str] | None) -> list[str]`
+
+1) **WHAT** —— 将 JSON 数组、表单字符串（JSON 数组串或逗号/换行分隔）或字符串序列规整为去重后的本人昵称列表。
+2) **WHO** —— `api/ingest.py`、`api/sync.py`、`chat_export_parser.parse_chat_export`。
+3) **INPUT** —— `raw`（`None` / `str` / `Sequence[str]`）。
+4) **OUTPUT** —— 去除首尾空白且去重的非空字符串列表。
+5) **HAPPY** —— `["我", "小美"]` 或 `'["我","小美"]'` 或 `"我,小美"` → `["我", "小美"]`。
+6) **EDGE** —— `None`/空串 → `[]`；超长列表截断至前 50 项防滥用。
+
+---
+
+#### `chat_export_parser.decode_export_content(content: str | bytes) -> str`
+
+1) **WHAT** —— 对合法导出聊天文本/文件字节做大小上限（5MB / 100,000 字）、非二进制与非空校验并解码为字符串。
+2) **WHO** —— `chat_export_parser.ingest_chat_export`、`sync.ingest_quick`。
+3) **INPUT** —— `content`（`str` 或 `bytes`）。
+4) **OUTPUT** —— 去除 BOM 与首尾空白后的文本字符串。
+5) **HAPPY** —— 先按 UTF-8-SIG 解码，失败回退 GB18030，校验字节数 ≤ 5MB、字符数 ≤ 100,000 且非空。
+6) **EDGE** —— 超 5MB 或超 100,000 字 → `FILE_TOO_LARGE` (413)；空内容 → `VALIDATION_ERROR` (400)；含 NUL 字节或无法解码的二进制 → `VALIDATION_ERROR` (400)。
+
+---
+
+#### `chat_export_parser.parse_chat_export(text: str, *, filename: str | None = None, source_format: str | None = None, self_names: Sequence[str] | None = None) -> ParsedChatExport`
+
+1) **WHAT** —— 解析合法开放格式（`.txt`/`.json`/`.csv`/`.html`）及微信多选复制文本（`昵称 YYYY-MM-DD HH:MM:SS\n内容`、`昵称 HH:MM\n内容`、`昵称 YYYY/M/D HH:MM\n内容` 等），按 `self_names` 区分 `me`/`other` 并提取 `said_at`。
+2) **WHO** —— `chat_export_parser.ingest_chat_export`、`sync.ingest_quick`。
+3) **INPUT** —— 已解码文本 `text`、可选 `filename`、可选 `source_format`（`auto`/`wechat_text`/`txt`/`json`/`csv`/`html`）、可选 `self_names`。
+4) **OUTPUT** —— `ParsedChatExport(source_format, messages, speakers)`。
+5) **HAPPY** —— 自动识别或按指定格式解析消息，归一化 `said_at` 为带时区 UTC `datetime`，统计去重后的 `speakers`。
+6) **EDGE** —— 非法 `source_format` → `VALIDATION_ERROR` (400)；损坏 JSON / 缺内容列的 CSV / 解析出 0 条有效消息 → `UNPROCESSABLE` (422)。
+
+---
+
+#### `chat_export_parser.chunk_messages(messages: Sequence[ParsedMessage], *, max_chars: int = 3500, max_messages: int = 50) -> list[ChatChunk]`
+
+1) **WHAT** —— 将解析出的消息按字数与条数上限顺序切块，并渲染为兼容两级降噪与抽取模板的标准纯文本。
+2) **WHO** —— `chat_export_parser.ingest_chat_export`、`sync.ingest_quick`。
+3) **INPUT** —— `messages`、`max_chars`、`max_messages`。
+4) **OUTPUT** —— `list[ChatChunk]`（含 `index`/`text`/`messages`/`latest_said_at`）。
+5) **HAPPY** —— `me` 渲染为 `我`，`other` 保留对方昵称，带时间前缀 `[YYYY-MM-DD HH:MM]`；单块不超过字符与条数阈值。
+6) **EDGE** —— 空消息列表 → `UNPROCESSABLE` (422)；单条超长消息按上限安全截断分块，不丢消息。
+
+---
+
+#### `chat_export_parser.ingest_chat_export(session, user_id: int, *, content: str | bytes, filename: str | None = None, source_format: str | None = None, person_id: int | None = None, self_names: Sequence[str] | None = None, source_channel: str = "web") -> ChatExportIngestResult`
+
+1) **WHAT** —— 端到端聊天记录导入：校验 `person_id`（RLS）与配额、解析分块写入 `raw_inputs`、推进 `last_interaction_at`、串联走降噪+抽取+直写 confirmed 管道并返回统计。
+2) **WHO** —— `POST /api/ingest/chat-export`。
+3) **INPUT** —— RLS `session`、`user_id`、`content`（文本或文件字节）、可选 `filename`/`source_format`/`person_id`/`self_names`。
+4) **OUTPUT** —— `ChatExportIngestResult(raw_input_ids, chunk_count, message_count, speakers, extraction_ids, auto_written, pending_confirmations, status)`。
+5) **HAPPY** —— 落库 `RawInput(kind='text')` → 串联调 `extract.extract_from_raw_input`（传递 `prior_context`）→ 汇总 `extraction_ids`、`auto_written`、`pending_confirmations` 与整体 `status`。
+6) **EDGE** —— 跨用户或不存在 `person_id` → 404 `NOT_FOUND`；超限 → 413 `FILE_TOO_LARGE`；配额不足 → 429 `QUOTA_EXCEEDED`；日志不打印人名/原文/文件名。
+
+---
+
 ## 6. 验收标准
 
 | # | 检查 | 怎么验 |
@@ -215,3 +275,4 @@ POST /api/ingest/image  (multipart, 1-10 张)
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-10-28 | v1.0 | 首版 |
+| 2026-12-25 | v1.1.1 | 新增合法聊天记录导入 `chat_export_parser` 与 `POST /api/ingest/chat-export` |

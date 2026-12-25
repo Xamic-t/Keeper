@@ -111,6 +111,11 @@ class LocalStore:
             )
             conn.commit()
 
+    def list_watermarks(self) -> dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT conv_key, cursor FROM watermarks").fetchall()
+        return {str(row["conv_key"]): str(row["cursor"]) for row in rows}
+
     # ---------- 指纹防重 ----------
 
     def is_fingerprint_sent(self, fingerprint: str) -> bool:
