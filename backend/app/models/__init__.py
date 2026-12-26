@@ -19,8 +19,11 @@ from app.models.fact import Fact, Tag
 from app.models.input import ChatSegment, RawInput
 from app.models.invite import InviteCode
 from app.models.job import BackgroundJob
+from app.models.knowledge_base import KnowledgeChunk, KnowledgeDoc
 from app.models.ledger import Ledger
 from app.models.log import ExtractionLog
+from app.models.memory_v2 import EpisodicMemory, PersonRelation
+from app.models.metering import UsageLedger
 from app.models.notification import NotificationChannel
 from app.models.perception import PerceptionState
 from app.models.person import Person
@@ -47,6 +50,7 @@ __all__ = [
     "CatalogChunk",
     "ChatMessage",
     "ChatSegment",
+    "EpisodicMemory",
     "EvalBadCaseReport",
     "EvalCase",
     "EvalCaseResult",
@@ -57,10 +61,13 @@ __all__ = [
     "Fact",
     "InferredPreference",
     "InviteCode",
+    "KnowledgeChunk",
+    "KnowledgeDoc",
     "Ledger",
     "NotificationChannel",
     "PerceptionState",
     "Person",
+    "PersonRelation",
     "PersonTag",
     "Product",
     "ProfileField",
@@ -77,6 +84,7 @@ __all__ = [
     "Todo",
     "TodoReminder",
     "TodoTemplate",
+    "UsageLedger",
     "User",
     "VectorChunk",
 ]

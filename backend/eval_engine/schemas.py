@@ -16,6 +16,8 @@ SUITE_TO_DB_SUITE: dict[str, str] = {
     "harness": "harness",
     "extraction": "extract",
     "preference": "recommend",
+    "memory_conflict": "extract",
+    "knowledge_rag": "rag",
 }
 
 SUITE_DATASET_NAMES: dict[str, str] = {
@@ -24,9 +26,19 @@ SUITE_DATASET_NAMES: dict[str, str] = {
     "harness": "harness_sandbox_golden",
     "extraction": "extraction_v7_v8_golden",
     "preference": "preference_fusion_golden",
+    "memory_conflict": "memory_conflict_golden",
+    "knowledge_rag": "knowledge_rag_golden",
 }
 
-SUPPORTED_SUITES: tuple[str, ...] = ("rag", "sensing", "harness", "extraction", "preference")
+SUPPORTED_SUITES: tuple[str, ...] = (
+    "rag",
+    "sensing",
+    "harness",
+    "extraction",
+    "preference",
+    "memory_conflict",
+    "knowledge_rag",
+)
 
 # 单价估算（CNY / 1M tokens），用于预算软上限守卫与成本横评（保守上界）
 DEFAULT_PRICING_CNY_PER_M: dict[str, tuple[float, float]] = {

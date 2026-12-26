@@ -17,7 +17,10 @@ from app.api import (
     feedback,
     health,
     ingest,
+    knowledge_base,
     ledger,
+    memory_v2,
+    metering,
     perception,
     persons,
     persons_batch,
@@ -67,6 +70,9 @@ api_router.include_router(admin.router)
 api_router.include_router(admin.overview_router)
 api_router.include_router(admin_hub.router)
 api_router.include_router(admin_slo.router)
+api_router.include_router(metering.router)
+api_router.include_router(memory_v2.router)
+api_router.include_router(knowledge_base.router)
 api_router.include_router(feedback.router)
 api_router.include_router(export.router)
 api_router.include_router(trash_sample.router)

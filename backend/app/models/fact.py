@@ -7,12 +7,14 @@ tags 是派生表，可从 facts 重算，允许丢失。
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
     Date,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     Text,
@@ -68,6 +70,7 @@ class Fact(SQLModel, table=True):
             "is_sample",
             postgresql_where=text("is_sample = true"),
         ),
+        Index("ix_facts_superseded_by", "superseded_by"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -98,6 +101,11 @@ class Fact(SQLModel, table=True):
     tag_hint: str | None = Field(default=None, max_length=32)
     conflicts_with_fact_id: int | None = Field(
         default=None, foreign_key="facts.id", ondelete="SET NULL"
+    )
+    # v1.2.0（迁移 0037）：习惯演化与事实冲突自动迭代指针（指向替代它的新事实 ID，保留审计链）
+    superseded_by: int | None = Field(
+        default=None,
+        sa_column=Column(BigInteger, ForeignKey("facts.id", ondelete="SET NULL"), nullable=True),
     )
     # v1.1.0（迁移 0033）：关联抽取批次以支持整批撤销，以及需求感知子角色与预计结束日
     extraction_log_id: int | None = Field(

@@ -53,13 +53,17 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "background_jobs",
         "chat_messages",
         "chat_segments",
+        "episodic_memories",
         "events",
         "extraction_logs",
         "facts",
         "inferred_preferences",
+        "knowledge_chunks",
+        "knowledge_docs",
         "ledger",
         "notification_channels",
         "perception_states",
+        "person_relations",
         "person_tags",
         "persons",
         "products",
@@ -76,6 +80,7 @@ EXPECTED_BUSINESS_TABLES: frozenset[str] = frozenset(
         "todo_reminders",
         "todo_templates",
         "todos",
+        "usage_ledger",
         "vector_chunks",
     }
 )
@@ -180,7 +185,7 @@ def test_business_table_count_matches_architecture() -> None:
     2026-12-24 增 `perception_states`（v1.1.0，迁移 0033）、
     `telemetry_daily_rollups` / `support_access_grants`（v1.1.0，迁移 0034）。
     """
-    assert len(_business_tables()) == 30
+    assert len(_business_tables()) == 35
     assert len(RLS_EXEMPT) == 9
     assert set(SQLModel.metadata.tables) == set(_business_tables()) | set(RLS_EXEMPT)
 
