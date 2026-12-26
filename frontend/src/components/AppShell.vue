@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import OfflineDraftBanner from '@/components/OfflineDraftBanner.vue'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
@@ -418,6 +419,7 @@ onUnmounted(() => {
             : 'overflow-y-auto px-4 pb-[136px] @[900px]/app:px-10 @[900px]/app:pb-16'
         "
       >
+        <OfflineDraftBanner />
         <slot />
       </main>
     </div>

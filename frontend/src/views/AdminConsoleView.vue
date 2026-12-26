@@ -20,13 +20,14 @@ import BadCasePoolPanel from '@/views/admin/BadCasePoolPanel.vue'
 import DataHubPanel from '@/views/admin/DataHubPanel.vue'
 import EvalHubPanel from '@/views/admin/EvalHubPanel.vue'
 import LegacyOpsPanel from '@/views/admin/LegacyOpsPanel.vue'
+import SloHealthPanel from '@/views/admin/SloHealthPanel.vue'
 import SupportAuditPanel from '@/views/admin/SupportAuditPanel.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
 
-type HubKey = 'data-hub' | 'eval-hub' | 'bad-cases' | 'support-audit'
+type HubKey = 'data-hub' | 'eval-hub' | 'bad-cases' | 'support-audit' | 'slo'
 const activeHub = ref<HubKey>('data-hub')
 
 const HUB_OPTIONS: SegmentedOption[] = [
@@ -34,6 +35,7 @@ const HUB_OPTIONS: SegmentedOption[] = [
   { label: '评测中台', value: 'eval-hub' },
   { label: 'Bad Case 池', value: 'bad-cases' },
   { label: '排障与审计', value: 'support-audit' },
+  { label: 'SLO 健康', value: 'slo' },
 ]
 
 const HUB_META: Record<HubKey, { title: string; subtitle: string }> = {
@@ -53,6 +55,10 @@ const HUB_META: Record<HubKey, { title: string; subtitle: string }> = {
     title: '排障与审计',
     subtitle: '24 小时用户授权窗口 · READ ONLY 事务 · 不可篡改审计',
   },
+  slo: {
+    title: 'SLO 健康',
+    subtitle: 'API / LLM 分位延迟 · 队列深度 · PostgreSQL 表索引健康',
+  },
 }
 
 const opsDrawerOpen = ref(false)
@@ -66,7 +72,13 @@ function toggleTheme() {
 }
 
 function onHubChange(val: string) {
-  if (val === 'data-hub' || val === 'eval-hub' || val === 'bad-cases' || val === 'support-audit') {
+  if (
+    val === 'data-hub' ||
+    val === 'eval-hub' ||
+    val === 'bad-cases' ||
+    val === 'support-audit' ||
+    val === 'slo'
+  ) {
     activeHub.value = val
   }
 }
@@ -162,6 +174,7 @@ onMounted(async () => {
       <DataHubPanel v-if="activeHub === 'data-hub'" />
       <EvalHubPanel v-else-if="activeHub === 'eval-hub'" />
       <BadCasePoolPanel v-else-if="activeHub === 'bad-cases'" />
+      <SloHealthPanel v-else-if="activeHub === 'slo'" />
       <SupportAuditPanel v-else :users="usersCache" />
     </main>
 

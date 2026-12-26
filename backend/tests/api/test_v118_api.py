@@ -8,10 +8,8 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from fastapi import APIRouter, FastAPI
 
-from app.api import admin_slo, auth, persons, persons_batch
-from app.core.errors import register_exception_handlers
+from app.main import app
 from app.models.fact import Fact
 from app.models.ledger import Ledger
 from app.models.person import Person
@@ -27,22 +25,9 @@ from tests.conftest import (
 )
 
 
-def _build_v118_app() -> FastAPI:
-    """按生产挂载顺序装配测试 FastAPI（persons_batch 在 persons 之前）。"""
-    app = FastAPI()
-    register_exception_handlers(app)
-    api = APIRouter(prefix="/api")
-    api.include_router(auth.router)
-    api.include_router(persons_batch.router)
-    api.include_router(persons.router)
-    api.include_router(admin_slo.router)
-    app.include_router(api)
-    return app
-
-
 @pytest.fixture
 async def v118_client() -> AsyncIterator[httpx.AsyncClient]:
-    transport = httpx.ASGITransport(app=_build_v118_app())
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
         yield http
 
@@ -170,7 +155,6 @@ async def test_admin_slo_health_owner_only(
     single_user: Account,
 ) -> None:
     slo_service.clear_api_samples()
-    slo_service.record_api_sample(200, 45)
     owner = create_user("owner-slo", role="owner")
     try:
         # 未登录 401
@@ -182,8 +166,10 @@ async def test_admin_slo_health_owner_only(
         forbidden = await v118_client.get("/api/admin/slo/health")
         assert forbidden.status_code == 403
 
-        # Owner 200 OK
+        # Owner 200 OK（登录完成后重置采样，验证单次已知延迟样本聚合准确）
         await login(v118_client, owner)
+        slo_service.clear_api_samples()
+        slo_service.record_api_sample(200, 45)
         res = await v118_client.get("/api/admin/slo/health", params={"window_hours": 24})
         assert res.status_code == 200
         body = res.json()["data"]

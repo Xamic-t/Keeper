@@ -116,7 +116,11 @@ async def batch_update_persons(
         await session.execute(
             select(Person, Relationship)
             .join(Relationship, Relationship.person_id == Person.id)
-            .where(Person.id.in_(unique_ids), Person.status == "confirmed")
+            .where(
+                Person.id.in_(unique_ids),
+                Person.status == "confirmed",
+                Person.deleted_at.is_(None),
+            )
         )
     ).all()
 
@@ -204,7 +208,7 @@ async def find_duplicate_persons(session: AsyncSession) -> list[dict[str, Any]]:
         await session.execute(
             select(Person, Relationship)
             .join(Relationship, Relationship.person_id == Person.id)
-            .where(Person.status == "confirmed")
+            .where(Person.status == "confirmed", Person.deleted_at.is_(None))
             .order_by(Person.id.asc())
         )
     ).all()
@@ -561,7 +565,7 @@ async def merge_persons(
         (
             await session.execute(
                 select(Person)
-                .where(Person.id.in_((first_id, second_id)))
+                .where(Person.id.in_((first_id, second_id)), Person.deleted_at.is_(None))
                 .order_by(Person.id.asc())
                 .with_for_update()
             )
@@ -577,6 +581,8 @@ async def merge_persons(
         or duplicate is None
         or primary.status != "confirmed"
         or duplicate.status != "confirmed"
+        or primary.deleted_at is not None
+        or duplicate.deleted_at is not None
     ):
         raise AppError(ErrorCode.NOT_FOUND, "找不到要合并的联系人", status_code=404)
 

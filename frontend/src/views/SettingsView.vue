@@ -725,6 +725,30 @@ const keepOriginal = computed({
               供独立桌面只读小助手（Win / Mac）配对使用。小助手只读单聊纯文本并推送降噪，绝不代发消息；配对令牌仅限白名单拉取与单聊推送，无权读取档案事实或往来账。
             </p>
 
+            <!-- v1.1.8：桌面端安装包一键下载入口（GitHub Releases） -->
+            <div
+              class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-surface px-4 py-3"
+              data-testid="desktop-sync-download-card"
+            >
+              <div class="min-w-0">
+                <div class="text-[14px] font-medium text-ink">
+                  下载电脑同步小助手（Win / Mac）
+                </div>
+                <p class="mt-0.5 text-[12px] leading-relaxed text-ink-3">
+                  提供 macOS（.app.zip）与 Windows（.exe）预编译版本，由官方 CI 自动构建发布。
+                </p>
+              </div>
+              <a
+                href="https://github.com/Xamic-t/Keeper/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="k-tactile inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-line bg-bg-2 px-3 text-[13px] font-medium text-ink hover:text-[var(--accent)]"
+                data-testid="desktop-sync-download-link"
+              >
+                前往下载最新版本
+              </a>
+            </div>
+
             <div class="mt-4 space-y-3 border-b border-line pb-5">
               <KInput
                 v-model="newDeviceName"
