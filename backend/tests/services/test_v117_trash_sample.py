@@ -105,6 +105,8 @@ async def _seed_real_records(user: Account, *, month_date: date | None = None) -
             remind_on=ref_day,
             level="d0",
             status="clicked",
+            sent_at=ref_dt,
+            created_at=ref_dt,
         )
         session.add(reminder)
         await session.commit()

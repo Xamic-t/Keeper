@@ -8,7 +8,6 @@ from decimal import Decimal
 import httpx
 from fastapi import FastAPI
 
-from app.api import trash_sample as trash_sample_api
 from app.main import create_app
 from app.models.product import Product
 from app.services.person import create_person
@@ -16,11 +15,9 @@ from tests.conftest import Account, csrf_headers, login, rls_session
 
 
 def _build_v117_app() -> FastAPI:
-    """复用主应用工厂；若 router.py 尚未挂载 trash_sample，则于测试隔离实例下补挂 /api。"""
+    """复用主应用工厂（trash_sample 路由已挂载于 /api）。"""
     instance = create_app()
-    existing_paths = {getattr(route, "path", "") for route in instance.routes}
-    if "/api/trash" not in existing_paths:
-        instance.include_router(trash_sample_api.router, prefix="/api")
+    assert "/api/trash" in instance.openapi()["paths"]
     return instance
 
 

@@ -13,6 +13,7 @@ import type {
 import { v110Api } from '@/api/v110'
 import { v111Api } from '@/api/v111'
 import PageHeader from '@/components/PageHeader.vue'
+import TrashSampleSection from '@/components/TrashSampleSection.vue'
 import { demoEnabled, disableDemo } from '@/demo/flag'
 import { SCENARIO_PACKS, type ScenarioPack } from '@/lib/scenarioPacks'
 import { useAuthStore } from '@/stores/auth'
@@ -1053,6 +1054,12 @@ const keepOriginal = computed({
                 </KButton>
               </div>
             </div>
+          </div>
+          <div
+            class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]"
+            data-testid="settings-trash-sample-card"
+          >
+            <TrashSampleSection :demo-mode="demoMode" />
           </div>
         </section>
 

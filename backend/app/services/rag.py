@@ -1235,8 +1235,9 @@ async def _vector_search(
             "))"
         ),
         (
-            "(source_type <> 'fact' OR source_id IS NULL OR EXISTS ("
-            "SELECT 1 FROM facts f WHERE f.id = vector_chunks.source_id AND f.deleted_at IS NULL"
+            "(source_type <> 'fact' OR source_id IS NULL OR NOT EXISTS ("
+            "SELECT 1 FROM facts f "
+            "WHERE f.id = vector_chunks.source_id AND f.deleted_at IS NOT NULL"
             "))"
         ),
     ]
@@ -1320,10 +1321,10 @@ async def _keyword_search(
         or_(
             VectorChunk.source_type != "fact",
             VectorChunk.source_id.is_(None),
-            exists(
+            ~exists(
                 select(1).where(
                     Fact.id == VectorChunk.source_id,
-                    Fact.deleted_at.is_(None),
+                    Fact.deleted_at.is_not(None),
                 )
             ),
         ),
