@@ -19,6 +19,7 @@ from app.core.http import close_http_client
 from app.core.logging import setup_logging
 from app.db import dispose_engine, engine
 from app.services import harness
+from app.services import slo as slo_service
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +166,8 @@ def create_app(*, app_env: str | None = None) -> FastAPI:
         response = await call_next(request)
 
         duration = int((time.perf_counter() - started) * 1000)
+        if request.url.path.startswith("/api/") and request.method != "OPTIONS":
+            slo_service.record_api_sample(response.status_code, duration)
         logger.info(
             "request",
             extra={

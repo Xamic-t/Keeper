@@ -30,7 +30,8 @@ class NotificationChannel(SQLModel, table=True):
     user_id: int = Field(foreign_key="users.id", ondelete="CASCADE", index=True, nullable=False)
     kind: str = Field(max_length=20, nullable=False)
     name: str = Field(max_length=50, nullable=False)
-    # {"webhook": "..."} 或 {"token": "..."}
+    # {"webhook": "..."} / {"token": "..."}；ClawBot 兼容 ck_channel_kind，持久化为
+    # kind='wecom' 且 config={"provider": "clawbot", ...}（零迁移成本）
     config: dict[str, Any] = Field(
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default=text("'{}'::jsonb")),

@@ -26,6 +26,18 @@
 | `eval_hub.submit_bad_case` | 脱敏 👎 Bad Case 入库（零原 `user_id`，30d TTL） | `POST /api/feedback/bad-case` |
 | `eval_hub.promote_bad_case` | 一键升格 Bad Case 为 `eval_cases` | `POST /api/admin/bad-cases/{report_id}/promote` |
 | `eval_hub.dismiss_bad_case` | 忽略 Bad Case（置 `ignored`） | `POST /api/admin/bad-cases/{report_id}/dismiss` |
+| `slo.get_slo_health` | 汇总 API/LLM 延迟分位、错误率、后台队列深度与 PG 索引/表只读健康 | `GET /api/admin/slo/health` |
+
+## v1.1.8 增补 · SLO 与 PostgreSQL 健康观测（`services/slo.py`）
+
+### `slo.get_slo_health(session, *, window_hours: int = 24) -> dict[str, Any]`
+
+1) **WHAT** —— 聚合 API/LLM/抽取延迟 P50/P95 与错误率、后台任务队列深度、以及 PostgreSQL `pg_stat_*` 只读缓存命中/顺序扫描/死元组/慢查询健康。
+2) **WHO** —— `GET /api/admin/slo/health`（仅 `owner`，`require_owner` 守卫）。
+3) **INPUT** —— `session`、`window_hours`（夹逼 `1..168`，默认 `24`）。
+4) **OUTPUT** —— 包含 `overall_status`、`window_hours`、`slo_targets`、`api`、`llm`、`job_queue`、`postgres`、`generated_at` 的零隐私汇总字典。
+5) **HAPPY** —— 逐活跃账号（有界上限 `_MAX_SLO_USERS=500`）经 `scoped_session(uid)` 汇总 `agent_runs`、`extraction_logs` 与 `background_jobs`；`main.py` HTTP 中间件实时调用 `record_api_sample` 写入 API 延迟窗口；`pg_stat_*` 每项查询独立 `raw.begin_nested()` 子事务隔离，不返回 SQL 原文。
+6) **EDGE** —— `pg_stat_activity`/`pg_stat_statements` 无权限或未启用扩展时仅回滚对应 savepoint 并降级返回，绝不污染整事务或抛 500；无样本时 `status='no_data'`。
 
 ## 核心六问摘要
 

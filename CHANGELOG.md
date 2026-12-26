@@ -6,6 +6,19 @@
 
 ---
 
+## [1.1.8] - 2026-12-26
+
+### Added（高频效率、移动端容错、桌面分发与 SLO 加固 · 第一纪元收官）
+- **批量打标/改圈层与智能查重无损合并（`person_batch.py` / `persons_batch.py`）**：新增 `POST /api/persons/batch`、`GET /api/persons/duplicates`、`POST /api/persons/merge`（挂载于 `persons.router` 之前，升序 `FOR UPDATE` 防死锁，单事务无损迁移 14 张子表并重算身份标签与统计，严格过滤软删除）。
+- **前端高效检索与离线容错**：新建零依赖 `pinyin.ts` 拼音首字母检索与 `<mark>` 高亮；`PersonsListPane.vue` 新增多选批量栏、查重合并弹窗与大列表窗口虚拟滚动；新建 `OfflineDraftBanner.vue` 挂载于 `AppShell`，断网草稿并发安全重投。
+- **桌面分发 CI + ClawBot 免打扰 + `/admin` SLO 面板**：新增 `.github/workflows/desktop-sync-release.yml` 自动打包 Win/Mac 桌面小助手并在设置页提供一键下载卡片；`notify.py` 新增腾讯 ClawBot 推送（fail-closed + 异步 DNS SSRF 校验）与 `BUSINESS_TZ` 跨午夜免打扰持久化队列（每 5 分钟自动补发）；新增 `slo.py`、`GET /api/admin/slo/health`、`main.py` 请求耗时采样中间件与 `/admin`「SLO 健康」面板（含 PG 缓存命中率、慢查询与零扫描索引体检）。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **185/185 端点零漂移**、后端全量 `pytest` **1076 passed**；桌面端 `pytest` **21 passed** + `build_package.py --dry-run` 通过；前端 `vue-tsc` 0 错、`vitest` **30/30 files / 174 passed**、`vite build`（PWA）通过；
+- 独立 Strict Code Review（`v118-reviewer`）检出 1 P0 / 7 P1 / 5 P2 并 100% 清零；真机浏览器 QA 4/4 PASS（`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.7] - 2026-12-26
 
 ### Added（30 天软删除回收站 + 5 秒撤销 + 严格隔离新手样板间 + 月度维护简报 · Migration `0036`）

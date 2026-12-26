@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api import (
     admin,
     admin_hub,
+    admin_slo,
     assistant,
     auth,
     confirmations,
@@ -19,6 +20,7 @@ from app.api import (
     ledger,
     perception,
     persons,
+    persons_batch,
     preferences,
     products,
     profile_fields,
@@ -39,6 +41,7 @@ api_router.include_router(health.router)
 
 # 业务模块（按 07-后端设计 逐个加）
 api_router.include_router(auth.router)
+api_router.include_router(persons_batch.router)
 api_router.include_router(persons.router)
 api_router.include_router(products.router)
 api_router.include_router(preferences.router)
@@ -63,6 +66,7 @@ api_router.include_router(sync.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin.overview_router)
 api_router.include_router(admin_hub.router)
+api_router.include_router(admin_slo.router)
 api_router.include_router(feedback.router)
 api_router.include_router(export.router)
 api_router.include_router(trash_sample.router)
