@@ -6,6 +6,26 @@
 
 ---
 
+## [1.2.0] - 2026-12-26
+
+### Added（🚀 第二纪元大版本：AI 记忆库 2.0 + 知识库 2.0 + Harness 2.0 + 实时计量配额引擎 · Migration `0037`）
+- **记忆库 2.0（`memory_v2.py` / `api/memory_v2.py`）**：
+  - `facts` 新增 `superseded_by` 演进链与索引，新建强制 RLS 表 `episodic_memories`（含 `UNIQUE(user_id, person_id, period_start, period_end)`）与 `person_relations`；
+  - 落地 Core + Semantic + Episodic 三层记忆、习惯冲突自动消解（防循环与防误覆盖 `taboo`）、夜间睡眠整合及客户关系图谱接口（`GET /api/persons/{id}/memory-layers`、`GET/POST/DELETE /api/persons/{id}/relations`、`POST /api/memory/consolidate`）。
+- **知识库 2.0 + 高阶 RAG 2.0（`knowledge_base.py` / `api/knowledge_base.py` / `KnowledgeBasePanel.vue`）**：
+  - 新建多租户强制 RLS 表 `knowledge_docs` 与 `knowledge_chunks`（pgvector `vector(1024)` + HNSW），支持 PDF / Markdown / TXT / CSV 上传与标题路径语义分块、BM25 + pgvector 双路 RRF 融合、Rerank 与四道硬拦截（`/products` 新增「私有知识库」标签页）；
+  - 评测中台扩至 **7 套件**，新增 `memory_conflict`（12 例，v1 `0.1667` → v2 `1.0000`）与 `knowledge_rag`（12 例，v2 `1.0000`，Taboo Veto `0.0%`）两大黄金套件并全量入库 PG（runs #40–#56）。
+- **Harness 2.0（`harness_v2.py` / `scripts/replay_agent_runs.py`）**：
+  - 实现动态最小工具集装配（实测工具 Schema Token 降 **`70.18%`**、预估 Prompt Cache 命中 **`84.98%`**）、Plan-Act-Verify 禁忌与证据自检闭环、多模型分级路由（预估降本 `22.19%`+）及线上脱敏 `agent_runs` 回放门禁脚本。
+- **实时计量配额引擎（零商业定价耦合 · `metering.py` / `api/metering.py` / `MeteringQuotaPanel.vue`）**：
+  - 新建强制 RLS `usage_ledger` 并扩展 `tenant_quotas` 7 列，通过 `FOR UPDATE` 行锁实现原子计量、滑动窗口统计、全量知识库字节核算与可热配置软预警/硬熔断，在 `/admin` 新增「用量与配额」运维驾驶舱。
+
+### Verification
+- Migration `0037` 双库 `0036 ↔ 0037` 可逆验证通过、`ruff` 0 错、`check_api_docs.py` **197/197 端点零漂移**、后端全量 `pytest` **1143 passed**、`replay_agent_runs.py` 4/4 PASS、前端 `vue-tsc` + `vitest` **177 passed** + PWA 构建通过；
+- 独立 Strict Code Review（`v120-reviewer`）检出 2 P0 / 7 P1 / 4 P2 并 100% 清零；真机浏览器 QA 4/4 PASS（`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.8] - 2026-12-26
 
 ### Added（高频效率、移动端容错、桌面分发与 SLO 加固 · 第一纪元收官）
