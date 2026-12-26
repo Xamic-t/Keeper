@@ -6,6 +6,20 @@
 
 ---
 
+## [1.2.1] - 2026-12-26
+
+### Changed（【评测驱动 `v1.2.0` 第 1 轮调优】RAG / 偏好融合 / 知识库 2.0 / 记忆库 2.0 通用算法精调）
+- **RAG 词法-稠密融合与安全否定精调（`rag.py` / `product_guard.py` / `rag_suite.py`）**：修正 `_keyword_score` 核心词与同义词倒挂问题，新增 `extract_safe_negations()` 保留正向饮食标签（`低糖`/`无糖`/`0蔗糖`/`无坚果`）同时阻止 `无咖啡因` 触发咖啡扩展；人物推荐补充正向偏好画像融合；`rag` 合成双路+重排由 **`0.9286 → 1.0000`**（MRR `0.8704 → 0.9630`）。
+- **偏好负反馈簇级降权（`preference_inference.py`）**：`_detect_themes` 与 `summary_counts` 匹配统一剥离安全否定词，对 3 次以上忽略簇施加乘法降权；`preference` 由 **`0.9500 → 1.0000`**（MRR `0.9608 → 1.0000`，R@1 `1.0000`）。
+- **知识库 2.0 & 记忆库 2.0 边界加固（`knowledge_base.py` / `memory_v2.py`）**：对 RRF 分数做 `rrf_score / max_rrf` 归一化消除 50× 融合尺度偏差，夹紧切片 `chunk_size`/`overlap` 边界；记忆冲突引擎忽略出差/旅游瞬时城市，细分饮品子域（剥离 `奶茶` 防误覆盖 `白茶`）并将恢复词隔离至 `habit_resumed` 规则。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **197/197 端点零漂移**、后端全量 `pytest` **1160 passed**；
+- 7 套件评测全量入库 PG（runs #74–#90）并追加写入 `docs/评测记录/AI引擎迭代实验台账.md`：**6/7 套件达成 `1.0000`**（Taboo Veto 恒为 **`0.0%`**）；
+- `Gemini Neon (High)` 独立 Strict Code Review 检出 0 P0 / 3 P1 / 3 P2 并 100% 清零+补齐回归单测。
+
+---
+
 ## [1.2.0] - 2026-12-26
 
 ### Added（🚀 第二纪元大版本：AI 记忆库 2.0 + 知识库 2.0 + Harness 2.0 + 实时计量配额引擎 · Migration `0037`）
