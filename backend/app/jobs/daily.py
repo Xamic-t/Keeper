@@ -22,6 +22,7 @@ from app.services import data_hub as data_hub_service
 from app.services import job_queue, profile, reminder
 from app.services import temperature as temperature_service
 from app.services import todo as todo_service
+from app.services import trash_sample as trash_sample_service
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,16 @@ async def run_once(today: date | None = None) -> reminder.ScanResult:
                 )
                 # v3.9（ARCHITECTURE §23.12）：每天给每个人算一条温度快照（同日重跑是覆盖）
                 await temperature_service.snapshot_all(session, user_id, reference)
+                # v1.1.7：物理清理超过 30 天保留期的软删除回收站记录（带子表 CASCADE 防护）
+                try:
+                    await trash_sample_service.purge_expired_trash(session)
+                except Exception as purge_exc:  # noqa: BLE001 - 回收站清理异常不阻断每日提醒
+                    await session.rollback()
+                    logger.warning(
+                        "daily trash purge failed user=%s error=%s",
+                        user_id,
+                        type(purge_exc).__name__,
+                    )
         except Exception as exc:  # noqa: BLE001 - 定时任务必须隔离单用户故障
             # 只记异常类型：异常字符串可能带 SQL 参数（隐私红线 §14.3）
             logger.exception("daily failed for user=%s error=%s", user_id, type(exc).__name__)

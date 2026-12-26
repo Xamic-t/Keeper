@@ -111,7 +111,7 @@ async def count_active_products(session: AsyncSession) -> int:
             await session.execute(
                 select(func.count())
                 .select_from(Product)
-                .where(Product.status.in_(LIVE_STATUSES))
+                .where(Product.status.in_(LIVE_STATUSES), Product.deleted_at.is_(None))
             )
         ).scalar_one()
     )
@@ -126,7 +126,7 @@ async def list_products(
     include_pending: bool = False,
 ) -> list[Product]:
     """按状态/分类/关键词查商品列表（默认不返回 Excel 未确认的 pending 暂存行）。"""
-    stmt = select(Product)
+    stmt = select(Product).where(Product.deleted_at.is_(None))
     if status in VALID_STATUSES:
         stmt = stmt.where(Product.status == status)
     elif not include_pending:
@@ -153,7 +153,7 @@ async def list_products(
 
 async def get_product(session: AsyncSession, product_id: int) -> Product:
     product = await session.get(Product, product_id)
-    if product is None:
+    if product is None or product.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个商品", status_code=404)
     return product
 
@@ -184,6 +184,7 @@ async def create_product(
         await session.execute(
             select(Product.id).where(
                 Product.status != "pending",
+                Product.deleted_at.is_(None),
                 func.lower(Product.name) == cleaned_name.lower(),
             )
         )
@@ -238,6 +239,7 @@ async def update_product(
                 await session.execute(
                     select(Product.id).where(
                         Product.status != "pending",
+                        Product.deleted_at.is_(None),
                         Product.id != product_id,
                         func.lower(Product.name) == cleaned_name.lower(),
                     )

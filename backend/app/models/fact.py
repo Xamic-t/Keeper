@@ -7,6 +7,7 @@ tags 是派生表，可从 facts 重算，允许丢失。
 from datetime import date, datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     Date,
@@ -57,6 +58,16 @@ class Fact(SQLModel, table=True):
             "extraction_log_id",
             postgresql_where=text("extraction_log_id IS NOT NULL"),
         ),
+        Index(
+            "ix_facts_deleted_at",
+            "deleted_at",
+            postgresql_where=text("deleted_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_facts_is_sample",
+            "is_sample",
+            postgresql_where=text("is_sample = true"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -96,6 +107,14 @@ class Fact(SQLModel, table=True):
     ends_at: date | None = Field(default=None, sa_column=Column(Date))
     last_confirmed_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
+    )
+    # v1.1.7（迁移 0036）：30 天回收站软删除与严格隔离示例工作区标记
+    deleted_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    is_sample: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

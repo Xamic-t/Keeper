@@ -35,7 +35,11 @@ def _apply_ledger_filters(
     date_to: date | None = None,
     settled: bool | None = None,
 ) -> Any:
-    stmt = stmt.where(Ledger.status == "confirmed")
+    stmt = stmt.where(
+        Ledger.status == "confirmed",
+        Ledger.deleted_at.is_(None),
+        Person.deleted_at.is_(None),
+    )
     if person_id is not None:
         stmt = stmt.where(Ledger.person_id == person_id)
     if direction is not None:
@@ -86,7 +90,7 @@ async def list_all_ledger(
             ),
             func.coalesce(func.sum(case((unsettled_cond, 1), else_=0)), 0),
             func.coalesce(func.sum(case((unsettled_cond, Ledger.amount), else_=0)), 0),
-        ).select_from(Ledger),
+        ).select_from(Ledger).join(Person, Ledger.person_id == Person.id),
         **filters,
     )
     total, total_in, total_out, unsettled_count, unsettled_amount = (
@@ -121,17 +125,26 @@ async def list_ledger(
     limit: int = 50,
 ) -> tuple[list[Ledger], int]:
     """某人的往来明细，按发生时间倒序。**只含已确认的**（D-16：pending 在确认队列里）。"""
-    if await session.get(Person, person_id) is None:
+    target_person = await session.get(Person, person_id)
+    if target_person is None or target_person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
 
     count_stmt = (
         select(func.count())
         .select_from(Ledger)
-        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+        .where(
+            Ledger.person_id == person_id,
+            Ledger.status == "confirmed",
+            Ledger.deleted_at.is_(None),
+        )
     )
     stmt = (
         select(Ledger)
-        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+        .where(
+            Ledger.person_id == person_id,
+            Ledger.status == "confirmed",
+            Ledger.deleted_at.is_(None),
+        )
         .order_by(Ledger.occurred_at.desc(), Ledger.id.desc())
         .offset(offset)
         .limit(limit)
@@ -148,7 +161,11 @@ async def recalc_totals(session: AsyncSession, person_id: int) -> None:
     """
     stmt = (
         select(Ledger.direction, func.coalesce(func.sum(Ledger.amount), 0))
-        .where(Ledger.person_id == person_id, Ledger.status == "confirmed")
+        .where(
+            Ledger.person_id == person_id,
+            Ledger.status == "confirmed",
+            Ledger.deleted_at.is_(None),
+        )
         .group_by(Ledger.direction)
     )
     totals = {"in": Decimal("0"), "out": Decimal("0")}
@@ -173,7 +190,11 @@ async def sync_due_event(session: AsyncSession, ledger: Ledger) -> None:
     D-16：派生出来的结款事件**继承往来本身的确认态**——往来还在 pending 时，
     这条事件也必须是 pending，否则金额没确认就先把提醒发出去了。
     """
-    stmt = select(Event).where(Event.source_type == "ledger", Event.source_id == ledger.id)
+    stmt = select(Event).where(
+        Event.source_type == "ledger",
+        Event.source_id == ledger.id,
+        Event.deleted_at.is_(None),
+    )
     existing = (await session.execute(stmt)).scalar_one_or_none()
 
     if ledger.due_date is None or ledger.settled_at is not None:
@@ -221,7 +242,8 @@ async def create_ledger(
     note: str | None = None,
 ) -> Ledger:
     """新增一笔往来，同步累计和日历事件。"""
-    if await session.get(Person, person_id) is None:
+    target_person = await session.get(Person, person_id)
+    if target_person is None or target_person.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这个人", status_code=404)
     if kind not in LEDGER_KINDS:
         raise AppError(ErrorCode.VALIDATION_ERROR, "往来类型不合法", status_code=400)
@@ -259,7 +281,7 @@ async def update_ledger(
 ) -> Ledger:
     """改一笔往来。改完重算累计、同步事件并记录纠偏审计。"""
     ledger = await session.get(Ledger, ledger_id)
-    if ledger is None:
+    if ledger is None or ledger.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这笔往来", status_code=404)
     if ledger.status == "revoked":
         raise AppError(ErrorCode.INVALID_STATE, "已撤销的往来不能编辑", status_code=400)
@@ -322,7 +344,7 @@ async def update_ledger(
 async def delete_ledger(session: AsyncSession, ledger_id: int) -> None:
     """删一笔往来。删完重算累计，并连带删掉它的结款事件。"""
     ledger = await session.get(Ledger, ledger_id)
-    if ledger is None:
+    if ledger is None or ledger.deleted_at is not None:
         raise AppError(ErrorCode.NOT_FOUND, "找不到这笔往来", status_code=404)
 
     person_id = ledger.person_id

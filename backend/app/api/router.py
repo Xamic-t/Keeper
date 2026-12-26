@@ -29,6 +29,7 @@ from app.api import (
     today,
     todo_templates,
     todos,
+    trash_sample,
 )
 
 api_router = APIRouter(prefix="/api")
@@ -64,3 +65,4 @@ api_router.include_router(admin.overview_router)
 api_router.include_router(admin_hub.router)
 api_router.include_router(feedback.router)
 api_router.include_router(export.router)
+api_router.include_router(trash_sample.router)

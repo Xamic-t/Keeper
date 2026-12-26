@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -38,6 +39,16 @@ class Product(SQLModel, table=True):
             name="ck_products_price_range",
         ),
         Index("ix_products_user_status", "user_id", "status"),
+        Index(
+            "ix_products_deleted_at",
+            "deleted_at",
+            postgresql_where=text("deleted_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_products_is_sample",
+            "is_sample",
+            postgresql_where=text("is_sample = true"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -73,6 +84,14 @@ class Product(SQLModel, table=True):
     embedding: list[float] | None = Field(
         default=None,
         sa_column=Column(VectorType(settings.embedding_dim), nullable=True),
+    )
+    # v1.1.7（迁移 0036）：30 天回收站软删除与严格隔离示例工作区标记
+    deleted_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    is_sample: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
