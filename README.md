@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.1.7`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.1.8`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.1.8`** | 2026-12-26 | **高频效率、移动端容错、桌面分发与 SLO 加固（第一纪元收官）**：新增联系人多选批量打标/改圈层与智能查重无损合并（`POST /api/persons/batch`、`GET /api/persons/duplicates`、`POST /api/persons/merge`，单事务迁移 14 表 + `FOR UPDATE` 防死锁 + 过滤软删除）；零依赖拼音首字母快搜高亮与大列表窗口虚拟滚动；全局断网离线投喂草稿箱（`OfflineDraftBanner.vue` 并发安全重试）；GitHub Actions Win/Mac 桌面小助手自动构建分发工作流挂入设置页下载；腾讯 ClawBot 推送 + `BUSINESS_TZ` 跨午夜免打扰持久化队列；`/admin` 新增 `SLO 健康`（API/LLM/抽取延迟、任务队列与 PG 慢查询/索引体检） | Migration `0036` · **185/185 端点**零漂移 · 后端 **`1076 passed`** · 前端 **`174 passed`** · 桌面端 **`21 passed`** · Review **1 P0 / 7 P1 / 5 P2 100% 清零** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.7`** | 2026-12-26 | **30 天软删除回收站 + 5 秒撤销 + 严格隔离新手样板间 + 月度维护简报（Migration `0036`）**：6 张核心业务表新增 `deleted_at` / `is_sample` 及 12 条部分索引，全链路查询自动过滤软删除并防 `ON DELETE CASCADE` 误删真实数据；新增 30 天回收站（`GET /api/trash`、软删除/一键还原与每日到期清理）、5 秒倒计时 `UndoToast.vue`；一键载入严格 `is_sample=true` 样板间（3 客 + 5 品共 16 条），清空前弹窗预览条数且 100% 不碰真数据；设置页新增克制月度维护简报 | Migration `0036`（双库可逆） · **181/181 端点**零漂移 · 后端 **`1045 passed`** · 前端 **`169 passed`** + PWA 构建绿 · Review **3 P0 / 3 P1 / P2 100% 清零** · 真机 QA PASS（`0` console.error / `0` >=400） |
 | **`v1.1.6`** | 2026-12-26 | **评测飞轮自动化 + 一键双风格跟进话术**：数据中台 `user_edits` 高频纠偏自动聚类为待升格评测候选（`GET /api/admin/hub/eval-candidates` + 幂等升格 `POST .../promote`）接入 `/admin`；`rerank.py` 新增可配置 Cross-Encoder 对比通道（带 SSRF 防护与回退）；`run_eval.py` 新增 `--append-ledger` 自动写台账；新增一键双风格跟进话术（`POST /api/persons/{id}/followup-script` + 原子采纳回流，温和寒暄 / 自然推品，严守 M4 禁忌 0 穿透），同时挂载于档案页与今日待联系卡 | Migration `0035` · **174/174 端点**零漂移 · 后端 **`1022 passed`** · 前端 **`163 passed`** + PWA 构建绿 · Review **0 P0 / 6 P1 / 5 P2 100% 清零** |
 | **`v1.1.5`** | 2026-12-26 | **【评测驱动第 2 轮】RAG + 知识库 + 记忆清洗迭代**：升级 BM25 词法 + pgvector 稠密向量 **RRF 倒排融合**与 Query 意图改写/硬过滤（价格区间 `COALESCE` 严滤、在售、查询侧禁忌零穿透）；`catalog_chunks` 自动增量重索引任务；通用礼仪/茶酒/商务知识库由 17→32 条；新建 `v9_extract.md`（保留 `v8`，修复否定反转 Bad Case #3 并开启生产级原句幻觉过滤）；新建 `memory_cleanup.py` 与每日记忆去重（防正负极性误合并）/半衰期整理任务 | Migration `0035` · **170/170 端点** · 后端 **`993 passed`** · RAG `Recall@5 1.0000 (+0.0741)` / `MRR 0.9259 (+0.0617)` · Pref `Recall@3 1.0000` · Extract `v9 pass@1 1.0000` · Taboo Veto **`0.0%`** · Review **0 P0 / 4 P1 / 5 P2 100% 清零** |
