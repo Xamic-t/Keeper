@@ -57,6 +57,9 @@ _SHIFT_MARKERS: tuple[str, ...] = (
     "从不",
     "彻底不",
     "完全不",
+    "重新开始",
+    "恢复",
+    "又开始",
 )
 
 # 极性反转对：(正面/嗜好词集合, 否定/戒断词集合, 主题名)
@@ -176,32 +179,30 @@ _TOPIC_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("家庭与宠物", ("孩子", "父母", "长辈", "结婚", "搬家", "装修", "养猫", "养狗", "宠物")),
 )
 
-# 同域饮品/饮食显式切换词（仅在出现 _SHIFT_MARKERS 时跨子项生效）
+# 同域饮品/饮食显式切换词（仅在出现 _SHIFT_MARKERS 时跨子项生效；饮品按子域拆分避免误伤并存习惯）
 _DOMAIN_CLUSTERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
-        "beverage",
+        "tea",
         (
-            "咖啡",
-            "拿铁",
-            "美式",
-            "奶茶",
-            "白茶",
-            "绿茶",
-            "龙井",
-            "普洱",
-            "乌龙",
-            "花茶",
-            "红酒",
-            "白酒",
-            "茶",
+            "白茶", "绿茶", "红茶", "龙井", "普洱", "熟普",
+            "生普", "乌龙", "花茶", "岩茶", "铁观音", "茶",
         ),
     ),
+    ("coffee", ("咖啡", "拿铁", "美式", "冷萃", "手冲", "黑咖", "挂耳")),
+    (
+        "alcohol",
+        ("红酒", "白酒", "干红", "威士忌", "精酿", "洋酒", "清酒", "果酒", "梅子酒", "喝酒"),
+    ),
+    ("milktea", ("奶茶",)),
     ("diet", ("甜食", "甜品", "糖", "辣", "麻辣", "清淡", "海鲜", "烧烤", "烘焙", "轻食")),
     ("sleep", ("熬夜", "晚睡", "早睡", "失眠", "作息")),
     ("budget", ("预算", "价位", "元", "块")),
     ("location", ("住", "定居", "搬", "常驻", "城市")),
     ("career", ("公司", "跳槽", "创业", "离职", "入职", "工作")),
 )
+
+_TRAVEL_MARKERS: tuple[str, ...] = ("出差", "旅游", "开会", "路过", "团建")
+_CLAUSE_DELIM_RE = re.compile(r"[，,。；;\n]")
 
 _RELATION_LABELS: dict[str, str] = {
     "referrer": "推荐人",
@@ -256,11 +257,24 @@ def _has_shift_marker(text_val: str) -> bool:
 
 
 def _extract_slot_value(text_val: str, slot_name: str, pattern: re.Pattern[str]) -> str | None:
-    m = pattern.search(text_val or "")
+    raw = text_val or ""
+    if slot_name == "residence_city":
+        for m in pattern.finditer(raw):
+            if m.group(1) == "在":
+                # 找到所在分句，避免把「在上海出差/旅游/开会/路过/团建」误判为迁居
+                left = max(
+                    (d.end() for d in _CLAUSE_DELIM_RE.finditer(raw[: m.start()])), default=0
+                )
+                right_match = _CLAUSE_DELIM_RE.search(raw, m.end())
+                right = right_match.start() if right_match else len(raw)
+                clause = raw[left:right]
+                if any(marker in clause for marker in _TRAVEL_MARKERS):
+                    continue
+            return m.group(2)
+        return None
+    m = pattern.search(raw)
     if not m:
         return None
-    if slot_name == "residence_city":
-        return m.group(2)
     if slot_name == "gift_budget":
         return m.group(2)
     if slot_name == "employer":
@@ -304,8 +318,8 @@ def detect_fact_conflict(
                 reason=f"habit_polarity_reversed:{topic}",
                 slot=topic,
             )
-        # 反向演化（如以前戒辣/不喝，现在重新开始喝/吃且带显式恢复词）
-        if old_neg and not old_pos and new_pos and _has_shift_marker(new_content):
+        # 反向演化（如以前戒辣/不喝咖啡/不喝酒，现在重新开始喝/吃且带显式恢复词）
+        if old_neg and not new_neg and new_pos and _has_shift_marker(new_content):
             return ConflictDecision(
                 is_conflict=True,
                 reason=f"habit_resumed:{topic}",
