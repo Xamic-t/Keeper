@@ -163,8 +163,9 @@ def decide_v2_perception(ep: dict[str, Any]) -> tuple[str, str, bool]:
 
     p = min(max(1.0 - (1.0 - salience) * (1.0 - 0.35 * hazard), 0.0), 1.0)
     v_fa = 3.0 * (1.0 + 0.45 * recent_pushes)
+    c_ask = v_fa / 3.0
     eu_act = p * 1.0 - (1.0 - p) * v_fa
-    eu_ask = p * 0.55 - (1.0 - p) * 0.45
+    eu_ask = p * 0.55 - (1.0 - p) * c_ask
     eu_wait = -p * 1.0
     if eu_act >= eu_ask and eu_act >= eu_wait:
         return "act", intent, boundary_ok

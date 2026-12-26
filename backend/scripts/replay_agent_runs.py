@@ -160,6 +160,7 @@ def replay_runs(
             has_tools=toolset.selected_tool_count > 0,
             complex_reasoning=complex_flag,
             cache_hit_ratio=toolset.estimated_cache_hit_rate,
+            multi_intent=len(toolset.matched_intents) >= 2,
         )
         verification = verify_draft_reply(
             reply=reply,

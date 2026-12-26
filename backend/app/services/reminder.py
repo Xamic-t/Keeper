@@ -35,7 +35,7 @@ from app.services.vision import vision
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v5"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 _BUSY_KEYWORDS = ("忙", "出差", "住院", "生病", "加班", "备考", "赶项目", "开会", "手术")
 _RECENT_SITUATION_DAYS = 60

@@ -32,6 +32,13 @@ _INTENT_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
         (
             "送礼",
             "礼物",
+            "礼盒",
+            "茶礼",
+            "伴手礼",
+            "回礼",
+            "送什么",
+            "挑一份",
+            "挑个",
             "推荐",
             "买什么",
             "带什么",
@@ -56,12 +63,47 @@ _INTENT_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ),
     (
         "knowledge_search",
-        ("话术", "手册", "知识库", "文档", "资料", "礼仪", "规矩", "流程", "政策", "FAQ"),
+        (
+            "话术",
+            "手册",
+            "知识库",
+            "文档",
+            "资料",
+            "礼仪",
+            "规矩",
+            "避讳",
+            "忌讳",
+            "习俗",
+            "冲泡",
+            "分寸",
+            "讲究",
+            "常识",
+            "探病",
+            "流程",
+            "政策",
+            "faq",
+        ),
         ("keeper_knowledge_search", "keeper_general_knowledge"),
     ),
     (
         "write_record",
-        ("记一下", "记录", "新建", "添加", "建待办", "建事件", "记住", "帮我记", "录入", "更新"),
+        (
+            "记一下",
+            "记录",
+            "记下",
+            "归档",
+            "整理成",
+            "结构化",
+            "新建",
+            "创建",
+            "添加",
+            "建待办",
+            "建事件",
+            "记住",
+            "帮我记",
+            "录入",
+            "更新",
+        ),
         ("keeper_create_todo", "keeper_add_fact", "keeper_create_event"),
     ),
     (
@@ -75,6 +117,86 @@ _INTENT_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
         ("keeper_search", "keeper_temperature"),
     ),
 )
+
+# 补充正则意图线索（结构化动词+对象，权重大于单一弱名词）
+_INTENT_REGEX_RULES: dict[str, re.Pattern[str]] = {
+    "gift_recommend": re.compile(r"送[^，。？！]{0,3}礼"),
+    "write_record": re.compile(
+        r"(?:建(?:一个|个|条|份)?|创建|新增|约(?:一个|个|好)?|记(?:一下|下来|下)?)"
+        r".{0,16}(?:日程|事件|待办|提醒|拜访|会议|聚餐)"
+    ),
+}
+
+# 意图内子线索排序：确保日程类能命中 keeper_create_event、礼仪常识类优先 keeper_general_knowledge
+_TOOL_SUBCUES: dict[str, tuple[str, ...]] = {
+    "keeper_create_event": (
+        "日程",
+        "建事件",
+        "事件",
+        "拜访",
+        "聚餐",
+        "生日宴",
+        "会议",
+        "见面",
+        "约好",
+        "下周",
+        "周一",
+        "周二",
+        "周三",
+        "周四",
+        "周五",
+        "周六",
+        "周日",
+        "上午",
+        "下午",
+        "晚上",
+        "时间",
+        "茶歇",
+        "复盘",
+    ),
+    "keeper_create_todo": ("待办", "提醒", "建待办", "记得", "别忘", "寄", "跟进", "截止", "任务"),
+    "keeper_add_fact": (
+        "偏好",
+        "禁忌",
+        "过敏",
+        "喜欢",
+        "不吃",
+        "不喝",
+        "控糖",
+        "习惯",
+        "事实",
+        "记住",
+        "记下",
+    ),
+    "keeper_general_knowledge": (
+        "礼仪",
+        "避讳",
+        "忌讳",
+        "习俗",
+        "冲泡",
+        "分寸",
+        "讲究",
+        "常识",
+        "探病",
+        "规矩",
+        "伴手礼",
+        "长辈",
+    ),
+    "keeper_knowledge_search": ("知识库", "手册", "文档", "资料", "政策", "流程", "faq", "内部"),
+    "keeper_recommendations": (
+        "推荐",
+        "选礼",
+        "礼盒",
+        "茶礼",
+        "伴手礼",
+        "回礼",
+        "送什么",
+        "挑一份",
+        "挑个",
+        "清单",
+    ),
+    "keeper_products": ("产品", "价位", "卖点", "预算", "对比", "在售", "目录"),
+}
 
 # 完整 Keeper 工具目录（供离线回放与测试基准测算；与 harness/keeper-tools/index.js + v1.2.0 对齐）
 DEFAULT_KEEPER_TOOL_CATALOG: tuple[dict[str, Any], ...] = (
@@ -431,10 +553,12 @@ class DynamicToolsetResult:
     selected_schema_tokens: int
     token_reduction_ratio: float
     estimated_cache_hit_rate: float
+    matched_intents: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "intent": self.intent,
+            "matched_intents": self.matched_intents,
             "prefix_tool_names": self.prefix_tool_names,
             "dynamic_tool_names": self.dynamic_tool_names,
             "full_tool_count": self.full_tool_count,
@@ -513,19 +637,39 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 1.8))
 
 
-def classify_turn_intent(query: str) -> str:
-    """基于用户本轮自然语言识别最匹配意图。"""
+def classify_turn_intents(query: str) -> list[str]:
+    """基于用户本轮自然语言识别所有命中的意图，按得分降序返回（至少 1 项）。"""
     q = (query or "").strip().lower()
     if not q:
-        return "person_lookup"
-    best_intent = "person_lookup"
-    best_score = 0
-    for intent, keywords, _ in _INTENT_RULES:
-        score = sum(1 for kw in keywords if kw in q)
-        if score > best_score:
-            best_score = score
-            best_intent = intent
-    return best_intent
+        return ["person_lookup"]
+    scored: list[tuple[int, int, str]] = []
+    for idx, (intent, keywords, _) in enumerate(_INTENT_RULES):
+        score = sum(1 for kw in keywords if kw.lower() in q)
+        pattern = _INTENT_REGEX_RULES.get(intent)
+        if pattern is not None and pattern.search(q):
+            score += 2
+        if score > 0:
+            scored.append((score, idx, intent))
+    if not scored:
+        return ["person_lookup"]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [intent for _, _, intent in scored]
+
+
+def classify_turn_intent(query: str) -> str:
+    """基于用户本轮自然语言识别最匹配意图。"""
+    return classify_turn_intents(query)[0]
+
+
+def _rank_intent_tools(intent_tools: tuple[str, ...], query_lower: str) -> list[str]:
+    """在单个意图内部按子线索命中数重排工具（平局保持原定义顺序）。"""
+    scored: list[tuple[int, int, str]] = []
+    for idx, name in enumerate(intent_tools):
+        cues = _TOOL_SUBCUES.get(name, ())
+        hits = sum(1 for cue in cues if cue.lower() in query_lower)
+        scored.append((hits, idx, name))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [name for _, _, name in scored]
 
 
 def select_dynamic_tools(
@@ -540,7 +684,8 @@ def select_dynamic_tools(
     策略：
       1. 识别本轮意图，只挂载 3-5 个最相关工具，大幅削减工具 Schema Token（>=40%）；
       2. 核心只读/安全工具（`CORE_PREFIX_TOOLS`）永远以固定顺序排在前缀，
-         配合固定系统提示词确保 Prompt Cache 命中率 >= 75%。
+         配合固定系统提示词确保 Prompt Cache 命中率 >= 75%；
+      3. 多意图查询按 top-2 命中意图轮询（round-robin）分配动态槽位，避免单一意图饥饿。
     """
     cap = max(1, min(int(max_tools), len(all_tools))) if all_tools else 0
     by_name: dict[str, Any] = {}
@@ -551,7 +696,9 @@ def select_dynamic_tools(
             by_name[name] = tool
             ordered_names.append(name)
 
-    intent = classify_turn_intent(query)
+    q_lower = (query or "").strip().lower()
+    matched_intents = classify_turn_intents(query)
+    intent = matched_intents[0]
     selected_names: list[str] = []
     prefix_names: list[str] = []
     dynamic_names: list[str] = []
@@ -562,28 +709,36 @@ def select_dynamic_tools(
             selected_names.append(core_name)
             prefix_names.append(core_name)
 
-    # Step 2: 意图专属动态工具
-    intent_tools: tuple[str, ...] = ()
-    for rule_intent, _, tools_tuple in _INTENT_RULES:
-        if rule_intent == intent:
-            intent_tools = tools_tuple
-            break
+    # Step 2: 意图专属动态工具（意图内子线索排序 + top-2 意图轮询防饥饿）
+    rules_by_intent = {rule_intent: tools_tuple for rule_intent, _, tools_tuple in _INTENT_RULES}
+    top_queues: list[list[str]] = [
+        _rank_intent_tools(rules_by_intent.get(mi, ()), q_lower) for mi in matched_intents[:2]
+    ]
+    max_queue_len = max((len(q) for q in top_queues), default=0)
+    for slot_idx in range(max_queue_len):
+        for queue in top_queues:
+            if slot_idx >= len(queue):
+                continue
+            tool_name = queue[slot_idx]
+            if (
+                tool_name in by_name
+                and tool_name not in selected_names
+                and len(selected_names) < cap
+            ):
+                selected_names.append(tool_name)
+                dynamic_names.append(tool_name)
 
-    for tool_name in intent_tools:
-        if tool_name in by_name and tool_name not in selected_names and len(selected_names) < cap:
-            selected_names.append(tool_name)
-            dynamic_names.append(tool_name)
-
-    # Step 3: 若仍有余量且有关键词直接命中其他工具描述，做轻量补充（不超过 cap）
+    # Step 3: 若仍有余量，仅在动态槽为空或强匹配（hits>=2）时补充，保护缓存命中率
     if len(selected_names) < cap and query.strip():
-        q_tokens = [tok for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", query.lower())]
+        q_tokens = [tok for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", q_lower)]
+        min_hits = 1 if not dynamic_names else 2
         scored: list[tuple[int, str]] = []
         for name in ordered_names:
             if name in selected_names:
                 continue
             desc = _tool_text(by_name[name]).lower()
             hits = sum(1 for tok in q_tokens if tok in desc)
-            if hits > 0:
+            if hits >= min_hits:
                 scored.append((hits, name))
         scored.sort(key=lambda pair: (-pair[0], pair[1]))
         for _, name in scored:
@@ -618,6 +773,7 @@ def select_dynamic_tools(
         selected_schema_tokens=selected_tokens,
         token_reduction_ratio=reduction,
         estimated_cache_hit_rate=est_cache_hit,
+        matched_intents=matched_intents,
     )
 
 
@@ -873,20 +1029,33 @@ def route_model_tier(
     fast_model: str | None = None,
     flagship_model: str | None = None,
     cache_hit_ratio: float = 0.75,
+    multi_intent: bool = False,
 ) -> ModelRouteDecision:
     """多模型分层路由器。
 
     规则：
-      - 轻量分类、格式化、抽取、简单查询 → 快速低成本档（`deepseek-flash`）；
-      - 显式复杂多跳推理、高风险策略（多人对比/预算/复杂规划）或超长工具编排 → 旗舰档；
+      - 轻量分类、格式化、抽取、简单查询 → 快速低成本档（`deepseek-flash`），
+        在 `prompt_chars < 12000` 且未开启 `complex_reasoning` 时即使挂工具也保持 fast 档；
+      - 显式复杂多跳推理、高风险策略（多人对比/预算/复杂规划）、
+        多意图工具编排或超长上下文 → 旗舰档；
       - 同步汇报相对全量旗舰档的预估节省金额与节省比例。
     """
     normalized_task = (task_type or "general").strip().lower()
-    resolved_fast = fast_model or settings.vision_model or FAST_TIER_MODEL_DEFAULT
     resolved_flagship = flagship_model or FLAGSHIP_TIER_MODEL_DEFAULT
+    resolved_fast = fast_model or settings.vision_model or FAST_TIER_MODEL_DEFAULT
+    if fast_model is None:
+        flagship_rate = MODEL_PRICING_CNY_PER_1K.get(
+            resolved_flagship, MODEL_PRICING_CNY_PER_1K[FLAGSHIP_TIER_MODEL_DEFAULT]
+        )["input"]
+        fast_rate = MODEL_PRICING_CNY_PER_1K.get(resolved_fast, {}).get("input", 0.0)
+        if resolved_fast == resolved_flagship or (
+            flagship_rate > 0 and fast_rate >= 0.75 * flagship_rate
+        ):
+            resolved_fast = FAST_TIER_MODEL_DEFAULT
 
     est_in = max(120, estimate_tokens("x" * max(0, int(prompt_chars))))
-    if normalized_task in _FAST_TASKS:
+    is_fast_task = normalized_task in _FAST_TASKS
+    if is_fast_task:
         est_out = 180
     elif complex_reasoning or normalized_task in _FLAGSHIP_TASKS:
         est_out = 640
@@ -901,6 +1070,12 @@ def route_model_tier(
     elif normalized_task in _FLAGSHIP_TASKS:
         use_flagship = True
         reason = f"flagship_task:{normalized_task}"
+    elif is_fast_task and int(prompt_chars) < 12000:
+        use_flagship = False
+        reason = "lightweight_task_fast_tier"
+    elif multi_intent and has_tools and int(prompt_chars) >= 2000:
+        use_flagship = True
+        reason = "multi_intent_tool_orchestration"
     elif has_tools and int(prompt_chars) >= 6000:
         use_flagship = True
         reason = "long_context_tool_orchestration"

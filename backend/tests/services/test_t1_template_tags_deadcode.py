@@ -178,10 +178,11 @@ def test_dead_code_is_gone() -> None:
     assert not hasattr(p, "WeightUpdate")
     assert not hasattr(p, "weight_hint")
     assert not hasattr(p, "summarize_facts_for_reminder")
-    # v1.1.0：提醒模板升级为 v4_reminder.md（保留 v2/v3 回滚）
+    # v1.2.2：提醒模板升级为 v5_reminder.md（保留 v2/v3/v4 回滚）
     assert (r.PROMPTS_DIR / "v3_reminder.md").exists()
     assert (r.PROMPTS_DIR / "v4_reminder.md").exists()
-    assert r.PROMPT_VERSION == "v4"
+    assert (r.PROMPTS_DIR / "v5_reminder.md").exists()
+    assert r.PROMPT_VERSION == "v5"
 
 
 def test_storage_delete_file_is_still_used() -> None:
