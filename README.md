@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.2.1`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.2.2`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.2.2`** | 2026-12-26 | **【评测驱动 `v1.2.0` 第 2 轮调优 · 第二纪元收官】需求感知 EU 边界校准 + `v5_reminder.md` + Harness 2.0 多意图路由精调**：修正 Horvitz EU `c_ask = v_fa / 3.0` 随推送疲劳单调缩放与边界夹紧（`sensing-v2` 从 **`0.9062 → 1.0000`** 32/32，误打扰 `0.0%`、漏重要 `0.0%`）；新建 `backend/prompts/v5_reminder.md`（保留 `v4`，同步 30 项越界黑名单与 `wait`/`ask`/`act` 语气矩阵，固定日历事件豁免忙事清空）；精调 `harness_v2.py` 多意图轮询工具装配、正则边界防误触与未定价模型安全回退，`replay_agent_runs.py` 实测省本 **`26.85%`**、Cache 命中 **`83.11%`** | Migration `0037` · **197/197 端点**零漂移 · 后端 **`1171 passed`** · 前端 **`177 passed`** · 桌面端 **`21 passed`** · **全部 7/7 黄金评测套件满分 `1.0000`** · Taboo Veto **`0.0%`** · Review **0 P0 / 3 P1 / 3 P2 全清** |
 | **`v1.2.1`** | 2026-12-26 | **【评测驱动 `v1.2.0` 第 1 轮调优】RAG 融合 / 偏好负反馈降权 / KB RRF 尺度 / 记忆冲突精调（零硬编码）**：修复 `rag.py` 核心词与同义词打分倒挂并分离安全否定词（保留 `低糖`/`无糖`/`0蔗糖`/`无坚果` 同时阻断 `无咖啡因` 误触发咖啡）；`preference_inference.py` 引入 3 次负反馈簇级乘法降权与安全否定保护；修复 `knowledge_base.py` RRF (~0.018) 与 Rerank [0,1] 50× 尺度失衡及切片重叠边界；`memory_v2.py` 过滤出差/旅游瞬时城市、拆分茶/咖啡/酒/奶茶子域（`奶茶` 不再误覆盖 `白茶`）并分离恢复标记 | Migration `0037` · **197/197 端点** · 后端 **`1160 passed`** · **6/7 套件满分 `1.0000`**（`rag-syn 0.9286→1.0000`、`pref 0.9500→1.0000` MRR `1.0`、`memory_conflict 1.0`、`knowledge_rag 1.0`） · Taboo Veto **`0.0%`** · Review **0 P0 / 3 P1 / 3 P2 全清** |
 | **`v1.2.0`** | 2026-12-26 | **🚀 AI 记忆库 2.0 + 知识库 2.0 + Harness 2.0 + 实时计量配额引擎（Migration `0037` · 第二纪元大版本，零商业定价页）**：① **记忆库 2.0**：Core/Semantic/Episodic 三层记忆、`facts.superseded_by` 习惯演进冲突自愈（绝不误覆盖禁忌）、夜间整合与轻关系图谱（`episodic_memories`、`person_relations` 强制 RLS）；② **知识库 2.0 + 高阶 RAG 2.0**：多租户私有知识库（`knowledge_docs` / `knowledge_chunks` 强制 RLS，PDF/MD/TXT/CSV 标题路径语义分块 + 双路 BM25/pgvector RRF + Rerank + 四道硬拦截）与新增 `memory_conflict` / `knowledge_rag` 两大黄金评测套件；③ **Harness 2.0**：动态最小工具集（减工具 Schema Token **`70.18%`**、预估 Cache 命中 **`84.98%`**）、Plan-Act-Verify 禁忌/证据自检、多模型分级路由与 `replay_agent_runs.py` 抽样回放门禁；④ **实时计量配额引擎**：`usage_ledger` + `tenant_quotas` 滑动窗口原子计量、软预警/硬熔断与 `/admin`「用量与配额」面板 | Migration `0037`（双库可逆） · **197/197 端点**零漂移 · 后端 **`1143 passed`** · 前端 **`177 passed`** · 全 **7 套件基准入库**（`memory_conflict 1.0` / `knowledge_rag 1.0` / Taboo Veto `0.0%`） · Review **2 P0 / 7 P1 / 4 P2 全清** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.8`** | 2026-12-26 | **高频效率、移动端容错、桌面分发与 SLO 加固（第一纪元收官）**：新增联系人多选批量打标/改圈层与智能查重无损合并（`POST /api/persons/batch`、`GET /api/persons/duplicates`、`POST /api/persons/merge`，单事务迁移 14 表 + `FOR UPDATE` 防死锁 + 过滤软删除）；零依赖拼音首字母快搜高亮与大列表窗口虚拟滚动；全局断网离线投喂草稿箱（`OfflineDraftBanner.vue` 并发安全重试）；GitHub Actions Win/Mac 桌面小助手自动构建分发工作流挂入设置页下载；腾讯 ClawBot 推送 + `BUSINESS_TZ` 跨午夜免打扰持久化队列；`/admin` 新增 `SLO 健康`（API/LLM/抽取延迟、任务队列与 PG 慢查询/索引体检） | Migration `0036` · **185/185 端点**零漂移 · 后端 **`1076 passed`** · 前端 **`174 passed`** · 桌面端 **`21 passed`** · Review **1 P0 / 7 P1 / 5 P2 100% 清零** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |

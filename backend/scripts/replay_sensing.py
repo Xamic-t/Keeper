@@ -75,7 +75,7 @@ def decide_eu_v2_shadow(
     v_fa0: float = 3.0,
     v_miss: float = 1.0,
     v_ask: float = 0.55,
-    c_ask: float = 0.45,
+    c_ask: float | None = None,
     fatigue_gamma: float = 0.45,
 ) -> tuple[str, str]:
     """Horvitz 期望效用影子打分器 EU(act/ask/wait) + 疲劳衰减 + I1/I2 意图抑制。"""
@@ -94,18 +94,19 @@ def decide_eu_v2_shadow(
     if state.get("quadrant") == "cooling_with_scene":
         return "wait", intent
 
-    salience = float(state.get("salience") or 0.0)
-    hazard = float(state.get("hazard") or 0.0)
-    recent_pushes = int(state.get("recent_pushes_14d") or 0)
+    salience = max(0.0, min(1.0, float(state.get("salience") or 0.0)))
+    hazard = max(0.0, min(1.0, float(state.get("hazard") or 0.0)))
+    recent_pushes = max(0, int(state.get("recent_pushes_14d") or 0))
 
     # 联合后验概率 p = P(此刻该管 | L1, L2)：
     # 活跃场景（salience 高）与沉底风险（hazard 高）是两条正交驱动，用 noisy-OR 融合，
     # 避免把「活跃客户低沉底风险」误算成低需求。
     p = min(max(1.0 - (1.0 - salience) * (1.0 - 0.35 * hazard), 0.0), 1.0)
     v_fa = v_fa0 * (1.0 + fatigue_gamma * recent_pushes)
+    effective_c_ask = (v_fa / 3.0) if c_ask is None else c_ask
 
     eu_act = p * v_hit - (1.0 - p) * v_fa
-    eu_ask = p * v_ask - (1.0 - p) * c_ask
+    eu_ask = p * v_ask - (1.0 - p) * effective_c_ask
     eu_wait = -p * v_miss
 
     if eu_act >= eu_ask and eu_act >= eu_wait:

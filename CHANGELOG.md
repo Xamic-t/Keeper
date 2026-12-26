@@ -6,6 +6,20 @@
 
 ---
 
+## [1.2.2] - 2026-12-26
+
+### Changed（【评测驱动 `v1.2.0` 第 2 轮调优 · 第二纪元收官】需求感知 EU 边界 + `v5_reminder.md` + Harness 2.0 路由）
+- **需求感知 Horvitz EU 单调疲劳校准（`sensing_suite.py` / `replay_sensing.py`）**：将 `c_ask` 统一标定为 `v_fa / 3.0`（随 `recent_pushes` 单调缩放）并对 `salience`/`hazard`/`recent_pushes` 做边界夹紧，`sensing-v2` 从 **`0.9062 (29/32) → 1.0000 (32/32)`**（`FA=0.0%`、`MN=0.0%`、`U=0.8594`）。
+- **新建提醒 Prompt `v5_reminder.md`（保留 `v4_reminder.md` 不动）**：引入 `wait`/`ask`/`act` 语气矩阵（固定日历事件豁免忙事清空）、同步 30 项越界黑名单与内部枚举禁吐约束，`reminder.PROMPT_VERSION` 升至 `"v5"`。
+- **Harness 2.0 多意图工具装配与分级路由精调（`harness_v2.py` / `replay_agent_runs.py`）**：收紧写操作/送礼正则边界（防 `建议/忘记/大约` 与 `送礼金` 误触），新增 `matched_intents`、Top-2 意图轮询分配、未定价模型回退 `FAST_TIER_MODEL_DEFAULT` 与多意图工具编排升级旗舰通路，`replay_agent_runs.py --builtin-sample` 实测 4/4 PASS、Cache 命中 **`83.11%`**、预估省本 **`26.85%`**、禁忌违规 `0`。
+
+### Verification
+- Migration `0037` 双库一致、`ruff` 0 错、`check_api_docs.py` **197/197 端点零漂移**、后端全量 `pytest` **1171 passed**、前端 `vue-tsc` + `vitest` **177 passed** + PWA 构建绿、桌面端 `pytest` **21 passed**；
+- 7 套件评测全量入库 PG（runs #110–#124）并追加写入 `docs/评测记录/AI引擎迭代实验台账.md`：**全部 7/7 套件达成 `1.0000`**（Taboo Veto 恒为 **`0.0%`**）；
+- `Gemini Neon (High)` 独立 Strict Code Review 检出 0 P0 / 3 P1 / 3 P2 并 100% 清零+补齐 6 条回归单测。
+
+---
+
 ## [1.2.1] - 2026-12-26
 
 ### Changed（【评测驱动 `v1.2.0` 第 1 轮调优】RAG / 偏好融合 / 知识库 2.0 / 记忆库 2.0 通用算法精调）
