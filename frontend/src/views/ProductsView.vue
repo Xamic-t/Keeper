@@ -10,6 +10,7 @@ import type {
   ProductOut,
   ProductStatus,
 } from '@/api/types'
+import KnowledgeBasePanel from '@/components/KnowledgeBasePanel.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { useProductsStore } from '@/stores/products'
 import {
@@ -32,6 +33,12 @@ const router = useRouter()
 const toast = useToast()
 const confirm = useConfirm()
 const productsStore = useProductsStore()
+
+const activeTab = ref<'products' | 'knowledge'>('products')
+const SECTION_TABS = [
+  { value: 'products', label: '产品目录' },
+  { value: 'knowledge', label: '私有知识库' },
+]
 
 const products = ref<ProductOut[]>(productsStore.listLoaded ? productsStore.items : [])
 const loading = ref(!productsStore.listLoaded)
@@ -396,6 +403,9 @@ async function openReviewBatch(batchId: string) {
 }
 
 onMounted(() => {
+  if (route.query.tab === 'knowledge') {
+    activeTab.value = 'knowledge'
+  }
   if (typeof route.query.q === 'string' && route.query.q.trim()) {
     keyword.value = route.query.q.trim()
   }
@@ -409,15 +419,17 @@ onMounted(() => {
 <template>
   <div class="mx-auto max-w-[820px]">
     <PageHeader
-      title="产品"
+      :title="activeTab === 'knowledge' ? '私有知识库' : '产品'"
       :subtitle="
-        productsStore.activeCount > 0
-          ? `当前 ${productsStore.activeCount} 件在售/限定商品参与单客推品匹配。`
-          : '录入自家商品与成分禁忌后，档案页与助理将自动为你匹配推品与避雷。'
+        activeTab === 'knowledge'
+          ? '上传 PDF / Markdown / TXT / CSV 资料，供单客问答与推品安全检索。'
+          : productsStore.activeCount > 0
+            ? `当前 ${productsStore.activeCount} 件在售/限定商品参与单客推品匹配。`
+            : '录入自家商品与成分禁忌后，档案页与助理将自动为你匹配推品与避雷。'
       "
     >
       <template #action>
-        <div class="flex items-center gap-2">
+        <div v-if="activeTab === 'products'" class="flex items-center gap-2">
           <KButton variant="line" size="sm" data-testid="import-excel-btn" @click="openImport">
             导入 Excel
           </KButton>
@@ -429,6 +441,18 @@ onMounted(() => {
       </template>
     </PageHeader>
 
+    <div class="mb-4 max-w-[240px]">
+      <KSegmented
+        :model-value="activeTab"
+        :options="SECTION_TABS"
+        data-testid="products-section-tabs"
+        @update:model-value="(v) => { activeTab = v === 'knowledge' ? 'knowledge' : 'products' }"
+      />
+    </div>
+
+    <KnowledgeBasePanel v-if="activeTab === 'knowledge'" />
+
+    <template v-else>
     <!-- 筛选与搜索 -->
     <div v-if="products.length || statusFilter !== 'all' || keyword" class="mb-4 flex flex-wrap items-center gap-2.5">
       <div class="w-full max-w-[280px]">
@@ -771,5 +795,6 @@ onMounted(() => {
         </KButton>
       </template>
     </KSheet>
+    </template>
   </div>
 </template>

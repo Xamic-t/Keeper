@@ -20,6 +20,7 @@ import BadCasePoolPanel from '@/views/admin/BadCasePoolPanel.vue'
 import DataHubPanel from '@/views/admin/DataHubPanel.vue'
 import EvalHubPanel from '@/views/admin/EvalHubPanel.vue'
 import LegacyOpsPanel from '@/views/admin/LegacyOpsPanel.vue'
+import MeteringQuotaPanel from '@/views/admin/MeteringQuotaPanel.vue'
 import SloHealthPanel from '@/views/admin/SloHealthPanel.vue'
 import SupportAuditPanel from '@/views/admin/SupportAuditPanel.vue'
 
@@ -27,7 +28,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
 
-type HubKey = 'data-hub' | 'eval-hub' | 'bad-cases' | 'support-audit' | 'slo'
+type HubKey = 'data-hub' | 'eval-hub' | 'bad-cases' | 'support-audit' | 'slo' | 'metering'
 const activeHub = ref<HubKey>('data-hub')
 
 const HUB_OPTIONS: SegmentedOption[] = [
@@ -36,6 +37,7 @@ const HUB_OPTIONS: SegmentedOption[] = [
   { label: 'Bad Case 池', value: 'bad-cases' },
   { label: '排障与审计', value: 'support-audit' },
   { label: 'SLO 健康', value: 'slo' },
+  { label: '用量与配额', value: 'metering' },
 ]
 
 const HUB_META: Record<HubKey, { title: string; subtitle: string }> = {
@@ -45,7 +47,7 @@ const HUB_META: Record<HubKey, { title: string; subtitle: string }> = {
   },
   'eval-hub': {
     title: '评测中台',
-    subtitle: '5 大黄金套件 · 多维组件矩阵 Diff · HITL 签核与导出',
+    subtitle: '7 大黄金套件 · 多维组件矩阵 Diff · HITL 签核与导出',
   },
   'bad-cases': {
     title: 'Bad Case 脱敏池',
@@ -58,6 +60,10 @@ const HUB_META: Record<HubKey, { title: string; subtitle: string }> = {
   slo: {
     title: 'SLO 健康',
     subtitle: 'API / LLM 分位延迟 · 队列深度 · PostgreSQL 表索引健康',
+  },
+  metering: {
+    title: '用量与配额',
+    subtitle: '滑动窗实时计量 · Prompt Cache 命中率 · 软预警与硬熔断阈值热配置',
   },
 }
 
@@ -77,7 +83,8 @@ function onHubChange(val: string) {
     val === 'eval-hub' ||
     val === 'bad-cases' ||
     val === 'support-audit' ||
-    val === 'slo'
+    val === 'slo' ||
+    val === 'metering'
   ) {
     activeHub.value = val
   }
@@ -175,6 +182,7 @@ onMounted(async () => {
       <EvalHubPanel v-else-if="activeHub === 'eval-hub'" />
       <BadCasePoolPanel v-else-if="activeHub === 'bad-cases'" />
       <SloHealthPanel v-else-if="activeHub === 'slo'" />
+      <MeteringQuotaPanel v-else-if="activeHub === 'metering'" />
       <SupportAuditPanel v-else :users="usersCache" />
     </main>
 
