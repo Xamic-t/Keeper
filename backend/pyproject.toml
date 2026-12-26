@@ -1,6 +1,6 @@
 [project]
 name = "keeper-backend"
-version = "1.1.6"
+version = "1.1.7"
 description = "Keeper — 私域关系维护 Agent 后端"
 requires-python = ">=3.13"
 

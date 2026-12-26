@@ -5,7 +5,7 @@
 > 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.1.6`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.1.7`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
 
 ---
 
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.1.7`** | 2026-12-26 | **30 天软删除回收站 + 5 秒撤销 + 严格隔离新手样板间 + 月度维护简报（Migration `0036`）**：6 张核心业务表新增 `deleted_at` / `is_sample` 及 12 条部分索引，全链路查询自动过滤软删除并防 `ON DELETE CASCADE` 误删真实数据；新增 30 天回收站（`GET /api/trash`、软删除/一键还原与每日到期清理）、5 秒倒计时 `UndoToast.vue`；一键载入严格 `is_sample=true` 样板间（3 客 + 5 品共 16 条），清空前弹窗预览条数且 100% 不碰真数据；设置页新增克制月度维护简报 | Migration `0036`（双库可逆） · **181/181 端点**零漂移 · 后端 **`1045 passed`** · 前端 **`169 passed`** + PWA 构建绿 · Review **3 P0 / 3 P1 / P2 100% 清零** · 真机 QA PASS（`0` console.error / `0` >=400） |
 | **`v1.1.6`** | 2026-12-26 | **评测飞轮自动化 + 一键双风格跟进话术**：数据中台 `user_edits` 高频纠偏自动聚类为待升格评测候选（`GET /api/admin/hub/eval-candidates` + 幂等升格 `POST .../promote`）接入 `/admin`；`rerank.py` 新增可配置 Cross-Encoder 对比通道（带 SSRF 防护与回退）；`run_eval.py` 新增 `--append-ledger` 自动写台账；新增一键双风格跟进话术（`POST /api/persons/{id}/followup-script` + 原子采纳回流，温和寒暄 / 自然推品，严守 M4 禁忌 0 穿透），同时挂载于档案页与今日待联系卡 | Migration `0035` · **174/174 端点**零漂移 · 后端 **`1022 passed`** · 前端 **`163 passed`** + PWA 构建绿 · Review **0 P0 / 6 P1 / 5 P2 100% 清零** |
 | **`v1.1.5`** | 2026-12-26 | **【评测驱动第 2 轮】RAG + 知识库 + 记忆清洗迭代**：升级 BM25 词法 + pgvector 稠密向量 **RRF 倒排融合**与 Query 意图改写/硬过滤（价格区间 `COALESCE` 严滤、在售、查询侧禁忌零穿透）；`catalog_chunks` 自动增量重索引任务；通用礼仪/茶酒/商务知识库由 17→32 条；新建 `v9_extract.md`（保留 `v8`，修复否定反转 Bad Case #3 并开启生产级原句幻觉过滤）；新建 `memory_cleanup.py` 与每日记忆去重（防正负极性误合并）/半衰期整理任务 | Migration `0035` · **170/170 端点** · 后端 **`993 passed`** · RAG `Recall@5 1.0000 (+0.0741)` / `MRR 0.9259 (+0.0617)` · Pref `Recall@3 1.0000` · Extract `v9 pass@1 1.0000` · Taboo Veto **`0.0%`** · Review **0 P0 / 4 P1 / 5 P2 100% 清零** |
 | **`v1.1.4`** | 2026-12-26 | **【评测驱动第 1 轮】Harness 提速翻倍 + Prompt 精准度迭代**：新增只读全景复合工具 `keeper_person_brief(person_id)`（1 跳拉齐画像/身份标签/禁忌/近一年往来/温度，4–5 跳压至 1–2 跳）；`dsh` 真逐字增量流式（实测温启 **TTFT `682ms` < 1s**）+ 前端「停止生成」（`SIGUSR2` 优雅取消零进程泄漏）+ 重复失败工具调用 3 次熔断（`TOOL_CIRCUIT_OPEN`）；新建 `v4_harness_task.md` 与 `v5_assistant.md`（保留旧版），实跑 `harness` Live + Judge + Pairwise 并入库 PG 与 `docs/评测记录/AI引擎迭代实验台账.md` | Migration `0035` · **170/170 端点**零漂移 · 后端 **`975 passed`** · 前端 **`159 passed`** · Harness Live **`pass@1: 0.7857 → 1.0000` (28/28)** · Judge **`3.54 → 4.59`** · Taboo Veto **`0.0%`** · Review **0 P0 / 3 P1 / 4 P2 100% 清零** |

@@ -6,6 +6,18 @@
 
 ---
 
+## [1.1.7] - 2026-12-26
+
+### Added（30 天软删除回收站 + 5 秒撤销 + 严格隔离新手样板间 + 月度维护简报 · Migration `0036`）
+- **Migration `0036` & 全链路软删除防护**：`persons` / `facts` / `events` / `todos` / `products` / `ledger` 6 张核心业务表新增 `deleted_at`、`is_sample` 与 12 条部分索引（开发库与测试库双库 `0035 ↔ 0036` 可逆验证通过）；全站列表/详情/今日/日历/导出/RAG 查询统一过滤 `deleted_at IS NULL`；`jobs/daily.py` 调度 30 天到期清理并防父表级联误删活跃子记录。
+- **30 天回收站 + 5 秒撤销 + 严格隔离样板间**：新增 `GET /api/trash`、`POST /api/trash/{entity_type}/{entity_id}`、`POST /api/trash/{entity_type}/{entity_id}/restore`、`POST /api/workspace/sample/load`、`GET /api/workspace/sample/preview-clear`、`DELETE /api/workspace/sample`、`GET /api/workspace/monthly-summary` 共 7 条端点；`clear_sample_workspace` 与预览共享同一可删判定并针对 10 张关联表做 CASCADE 保护，100% 不触碰用户真数据；前端新增 `UndoToast.vue`（5 秒撤销）与 `TrashSampleSection.vue`（挂载于设置页「隐私与协助」：月度维护简报、样板间载入与预览清空弹窗、30 天回收站还原）。
+
+### Verification
+- Migration `0036` 双向可逆验证通过、`ruff` 0 错、`check_api_docs.py` **181/181 端点零漂移**、后端全量 `pytest` **1045 passed**；前端 `vue-tsc` 0 错、`vitest` **28/28 files / 169 passed**、`vite build`（PWA）通过；
+- 独立 Strict Code Review（`v117-reviewer`）检出 3 P0 / 3 P1 / P2 并 100% 清零+补齐回归单测；真机浏览器 QA PASS（样板间载入/预览/清空后真实档案 100% 保留，`console.error = 0`、登录后 HTTP `>= 400 = 0`）。
+
+---
+
 ## [1.1.6] - 2026-12-26
 
 ### Added（评测飞轮自动化 + 一键双风格跟进话术）
