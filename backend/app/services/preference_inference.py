@@ -526,7 +526,7 @@ def _compute_negative_feedback_penalty(
                 theme_counts[theme] = theme_counts.get(theme, 0) + 1
     cand_themes = _detect_themes(candidate_blob)
     max_dismiss = max((theme_counts.get(t, 0) for t in cand_themes), default=0)
-    cand_low = (candidate_blob or "").lower()
+    cand_low = product_guard.strip_safe_negations((candidate_blob or "").lower())
     for summary_key, cnt in summary_counts.items():
         if summary_key and summary_key in cand_low:
             max_dismiss = max(max_dismiss, cnt)

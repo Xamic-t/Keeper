@@ -62,9 +62,11 @@ def synthetic_embed(texts: list[str], dim: int = 1024) -> list[list[float]]:
     out: list[list[float]] = []
     for raw in texts:
         vec = [0.0] * dim
-        low = product_guard.strip_safe_negations((raw or "").lower())
+        raw_low = (raw or "").lower()
+        safe_neg_tokens = {tok.lower() for tok in product_guard.extract_safe_negations(raw_low)}
+        low = product_guard.strip_safe_negations(raw_low)
         for idx, words in enumerate(_SYNTHETIC_TOPICS):
-            hits = sum(1 for w in words if w in low)
+            hits = sum(1 for w in words if w in low or w in safe_neg_tokens)
             if hits > 0:
                 vec[idx * 4] = 1.0 + math.log(hits)
         for i in range(max(len(low) - 1, 0)):

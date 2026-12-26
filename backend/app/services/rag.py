@@ -139,7 +139,11 @@ _SYNONYM_CLUSTERS: tuple[tuple[str, ...], ...] = (
 _CHINESE_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _DOMAIN_VOCAB: tuple[str, ...] = tuple(
-    sorted({word for cluster in _SYNONYM_CLUSTERS for word in cluster}, key=len, reverse=True)
+    sorted(
+        {word for cluster in _SYNONYM_CLUSTERS for word in cluster} | {"无坚果"},
+        key=len,
+        reverse=True,
+    )
 )
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:请帮我|帮我|请问|麻烦|能不能|可以|我想|想要|想买|给我)?(?:推荐|找|查|看看|选|挑)?(?:一下|一款|一个|一些|几款)?"
@@ -464,14 +468,18 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
             return
         target.append(tok)
 
-    # 先剥离安全否定词（如「无咖啡因」），避免误触发咖啡等领域核心词、2-gram 与同义词簇
+    # 先剥离安全否定词（如「无咖啡因」），避免误触发咖啡等领域核心词、2-gram 与同义词簇；
+    # 同时单独提取完整安全否定词片，仅对 _DOMAIN_VOCAB / _SYNONYM_CLUSTERS 做精确匹配，
+    # 保留「低糖」「无糖」「0蔗糖」「零蔗糖」「无坚果」等正向饮食标签。
+    safe_neg_lower = {tok.lower() for tok in product_guard.extract_safe_negations(cleaned)}
     neg_stripped = product_guard.strip_safe_negations(cleaned)
     neg_stripped_lower = neg_stripped.lower()
 
     core: list[str] = []
     # 1) 优先抽取领域核心词，防止噪声滑动 2-gram 挤占 12 词上限
     for word in _DOMAIN_VOCAB:
-        if word.lower() in neg_stripped_lower:
+        w_low = word.lower()
+        if w_low in neg_stripped_lower or w_low in safe_neg_lower:
             _add(core, word, 12)
 
     raw_segments = [
@@ -507,7 +515,7 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
     matched_clusters = [
         cluster
         for cluster in _SYNONYM_CLUSTERS
-        if any(w.lower() in neg_stripped_lower for w in cluster)
+        if any(w.lower() in neg_stripped_lower or w.lower() in safe_neg_lower for w in cluster)
     ]
     per_cluster_cap = max(3, 10 // max(len(matched_clusters), 1))
     for cluster in matched_clusters:
@@ -515,6 +523,7 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
         for word in cluster:
             if (
                 word.lower() not in neg_stripped_lower
+                and word.lower() not in safe_neg_lower
                 and word not in core
                 and word not in synonyms
             ):
@@ -1917,7 +1926,7 @@ async def recommend_products_for_person(
         norm = sum(v * v for v in acc) ** 0.5
         if norm > 0:
             profile_vec = [v / norm for v in acc]
-    elif cfg.use_embedding and embedding.available():
+    elif cfg.use_embedding and embedding.available() and (query_vec is None or cleaned_query):
         fallback_profile_texts = [
             f.content.strip()
             for f, _v, _w in weighted_facts

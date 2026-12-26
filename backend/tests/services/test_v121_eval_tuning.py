@@ -58,6 +58,29 @@ def test_expand_query_terms_strips_safe_negations_and_prioritizes_domain_vocab()
     assert "白茶" in core_long
     assert "伴手礼" in core_long
 
+    # P1-1：安全否定中的正向饮食标签（低糖/无糖/0蔗糖/零蔗糖/无坚果）精确保留，且不误扩坚果词簇
+    core_diet, syns_diet = rag.expand_query_terms("低糖无坚果礼盒")
+    assert "低糖" in core_diet
+    assert "无坚果" in core_diet
+    assert "礼盒" in core_diet
+    assert any(s in syns_diet for s in ("控糖", "无糖", "0蔗糖", "零蔗糖"))
+    assert all(s not in syns_diet for s in ("核桃", "花生", "杏仁", "坚果"))
+
+
+def test_expand_query_terms_and_synthetic_embed_preserve_sugar_negations() -> None:
+    core_zero, syns_zero = rag.expand_query_terms("0蔗糖零蔗糖无糖欧包")
+    assert {"0蔗糖", "零蔗糖", "无糖", "欧包"}.issubset(set(core_zero))
+    assert "控糖" in syns_zero
+
+    sugar_idx = next(i for i, t in enumerate(rag_suite._SYNTHETIC_TOPICS) if "控糖" in t)
+    nut_idx = next(i for i, t in enumerate(rag_suite._SYNTHETIC_TOPICS) if "坚果" in t)
+    v_sugar = rag_suite.synthetic_embed(["0蔗糖无糖低糖全麦欧包"])[0]
+    assert v_sugar[sugar_idx * 4] > 0.0
+
+    v_nut_free = rag_suite.synthetic_embed(["低糖无坚果礼盒"])[0]
+    assert v_nut_free[sugar_idx * 4] > 0.0
+    assert v_nut_free[nut_idx * 4] == 0.0
+
 
 def test_rag_split_avoids_duplicate_shift_after_short_leading_line() -> None:
     short_head = "标题摘要。\n"
@@ -191,6 +214,63 @@ async def test_rag_search_products_and_recommend_fuse_profile_text(
     assert rv[0] > rv[1] > 0.0
 
 
+@pytest.mark.asyncio
+async def test_rag_recommend_skips_wasted_fallback_embed_when_query_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    person = Person(
+        id=11, user_id=1, nickname="林姐", status="confirmed", created_at=now, updated_at=now
+    )
+    facts = [
+        Fact(
+            id=1,
+            user_id=1,
+            person_id=11,
+            content="喜欢清雅老白茶与简约包装",
+            category="preference",
+            status="confirmed",
+            weight=0.9,
+            confidence=0.9,
+            source_type="manual",
+            created_at=now,
+        ),
+    ]
+    ctx = product_guard.PersonGuardContext(
+        person_id=11,
+        relationship=None,
+        all_confirmed_facts=facts,
+        taboos=[],
+        confirmed_contents=[f.content for f in facts],
+        budget_max=Decimal("300"),
+        recent_ledger_notes=[],
+        dismissed_labels=[],
+    )
+    embed_calls: list[list[str]] = []
+
+    async def _counting_embed(texts: list[str]) -> list[list[float]]:
+        embed_calls.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(settings, "rag_enabled", True)
+    monkeypatch.setattr(embedding, "available", lambda: True)
+    monkeypatch.setattr(embedding, "embed", _counting_embed)
+    monkeypatch.setattr(product_guard, "load_person_guard_context", AsyncMock(return_value=ctx))
+    monkeypatch.setattr(rag, "_score_live_products", AsyncMock(return_value=[]))
+    monkeypatch.setattr(rag.product_service, "count_active_products", AsyncMock(return_value=1))
+    monkeypatch.setattr(rag.rerank, "available", lambda: False)
+
+    session = MagicMock()
+    session.get = AsyncMock(return_value=person)
+    vec_res = MagicMock()
+    vec_res.all.return_value = []
+    session.execute = AsyncMock(return_value=vec_res)
+
+    await rag.recommend_products_for_person(session, 11, query="", limit=3)
+    # query 为空且首轮已生成 query_vec 时，不得再浪费 fallback_profile_texts embed
+    assert len(embed_calls) == 1
+
+
 # ── 2. Preference ────────────────────────────────────────────────────────────
 
 
@@ -198,6 +278,14 @@ def test_preference_detect_themes_ignores_safe_negations() -> None:
     themes = pref._detect_themes("无咖啡因草本花茶礼盒")
     assert "tea" in themes
     assert "coffee" not in themes
+
+    # P2-1：summary_counts 子串匹配也须剥离安全否定词，不得误罚无咖啡因商品
+    penalty = pref._compute_negative_feedback_penalty(
+        "无咖啡因草本花茶",
+        dismissed_labels=[],
+        dismissed_summaries=["咖啡", "咖啡"],
+    )
+    assert penalty == 0.0
 
 
 def test_preference_negative_feedback_summary_substring_and_cluster_dampening() -> None:
@@ -336,6 +424,28 @@ def test_kb_split_section_body_short_leading_line_no_duplicate_storm() -> None:
     assert len(set(pieces)) == len(pieces)
 
 
+def test_kb_chunk_document_clamps_invalid_chunk_size_and_overlap() -> None:
+    # P2-2：chunk_size <= 0 不死循环，overlap < 0 不丢字
+    text_val = "一二三四五六七八九十"
+    zero_chunks = kb.chunk_document(
+        title="测试",
+        content=text_val,
+        doc_type="text",
+        chunk_size=0,
+        overlap=0,
+    )
+    assert "".join(c.content for c in zero_chunks) == text_val
+
+    neg_overlap_chunks = kb.chunk_document(
+        title="测试",
+        content=text_val,
+        doc_type="text",
+        chunk_size=4,
+        overlap=-2,
+    )
+    assert "".join(c.content for c in neg_overlap_chunks) == text_val
+
+
 # ── 4. Memory 2.0 ────────────────────────────────────────────────────────────
 
 
@@ -386,3 +496,21 @@ def test_memory_v2_resumption_markers_trigger_habit_resumed() -> None:
         dec = memory_v2.detect_fact_conflict(old, "preference", new, "preference")
         assert dec.is_conflict is True, (old, new)
         assert dec.reason.startswith("habit_resumed:"), dec.reason
+
+    # P1-2：恢复词不得进入 Rule 3（explicit_shift）误伤同向强化或无关积极事实
+    for old, new in (
+        ("爱喝白茶", "体检恢复正常周末一起喝茶"),
+        ("喜欢喝拿铁", "休假回来又开始喝拿铁"),
+    ):
+        dec = memory_v2.detect_fact_conflict(old, "preference", new, "preference")
+        assert dec.is_conflict is False, (old, new)
+
+
+def test_memory_v2_milktea_shift_does_not_hit_tea_domain() -> None:
+    # P1-3：「奶茶」不得误命中 tea 域导致误覆盖白茶偏好
+    assert "tea" not in memory_v2._detect_domains("最近不再喝奶茶了")
+    assert "milktea" in memory_v2._detect_domains("最近不再喝奶茶了")
+    dec = memory_v2.detect_fact_conflict(
+        "平时喜欢喝白茶", "preference", "最近不再喝奶茶了", "preference"
+    )
+    assert dec.is_conflict is False

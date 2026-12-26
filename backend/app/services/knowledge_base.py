@@ -137,6 +137,8 @@ def extract_text_from_document(
 
 def _split_section_body(body: str, *, chunk_size: int, overlap: int) -> list[str]:
     """在同一标题段落内按句末标点切分，保持语义完整。"""
+    chunk_size = max(1, chunk_size)
+    overlap = max(0, min(overlap, chunk_size - 1))
     cleaned = "\n".join(line.strip() for line in body.splitlines() if line.strip()).strip()
     if not cleaned:
         return []

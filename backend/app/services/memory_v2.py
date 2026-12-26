@@ -57,6 +57,10 @@ _SHIFT_MARKERS: tuple[str, ...] = (
     "从不",
     "彻底不",
     "完全不",
+)
+
+# 习惯恢复标记：仅用于 Rule 1 习惯恢复判定（habit_resumed），不进入 Rule 3 以免误伤同向强化事实
+_RESUMPTION_MARKERS: tuple[str, ...] = (
     "重新开始",
     "恢复",
     "又开始",
@@ -246,7 +250,9 @@ def _detect_domains(text_val: str) -> set[str]:
     low = _norm(text_val)
     hits: set[str] = set()
     for domain, words in _DOMAIN_CLUSTERS:
-        if any(w in low for w in words):
+        # 避免「奶茶」子串误命中 tea 域的裸字「茶」
+        haystack = low.replace("奶茶", "") if domain == "tea" else low
+        if any(w in haystack for w in words):
             hits.add(domain)
     return hits
 
@@ -254,6 +260,11 @@ def _detect_domains(text_val: str) -> set[str]:
 def _has_shift_marker(text_val: str) -> bool:
     low = _norm(text_val)
     return any(m in low for m in _SHIFT_MARKERS)
+
+
+def _has_resumption_marker(text_val: str) -> bool:
+    low = _norm(text_val)
+    return any(m in low for m in _RESUMPTION_MARKERS)
 
 
 def _extract_slot_value(text_val: str, slot_name: str, pattern: re.Pattern[str]) -> str | None:
@@ -318,8 +329,13 @@ def detect_fact_conflict(
                 reason=f"habit_polarity_reversed:{topic}",
                 slot=topic,
             )
-        # 反向演化（如以前戒辣/不喝咖啡/不喝酒，现在重新开始喝/吃且带显式恢复词）
-        if old_neg and not new_neg and new_pos and _has_shift_marker(new_content):
+        # 反向演化（如以前戒辣/不喝咖啡/不喝酒，现在重新开始喝/吃且带显式恢复/替换词）
+        if (
+            old_neg
+            and not new_neg
+            and new_pos
+            and (_has_shift_marker(new_content) or _has_resumption_marker(new_content))
+        ):
             return ConflictDecision(
                 is_conflict=True,
                 reason=f"habit_resumed:{topic}",

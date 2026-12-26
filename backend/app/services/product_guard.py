@@ -177,6 +177,11 @@ def strip_safe_negations(text_val: str) -> str:
     return _SAFE_NEGATION_RE.sub("", text_val)
 
 
+def extract_safe_negations(text_val: str) -> list[str]:
+    """提取「无坚果 / 低糖 / 0蔗糖 / 无咖啡因」等安全否定完整词片，供精确主题匹配。"""
+    return [m.group(0) for m in _SAFE_NEGATION_RE.finditer(text_val)]
+
+
 _CAT_OWNER_RE = re.compile(r"养[^\n，。；,;]{0,8}猫")
 
 
