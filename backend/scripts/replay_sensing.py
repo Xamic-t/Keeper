@@ -94,9 +94,9 @@ def decide_eu_v2_shadow(
     if state.get("quadrant") == "cooling_with_scene":
         return "wait", intent
 
-    salience = float(state.get("salience") or 0.0)
-    hazard = float(state.get("hazard") or 0.0)
-    recent_pushes = int(state.get("recent_pushes_14d") or 0)
+    salience = max(0.0, min(1.0, float(state.get("salience") or 0.0)))
+    hazard = max(0.0, min(1.0, float(state.get("hazard") or 0.0)))
+    recent_pushes = max(0, int(state.get("recent_pushes_14d") or 0))
 
     # 联合后验概率 p = P(此刻该管 | L1, L2)：
     # 活跃场景（salience 高）与沉底风险（hazard 高）是两条正交驱动，用 noisy-OR 融合，

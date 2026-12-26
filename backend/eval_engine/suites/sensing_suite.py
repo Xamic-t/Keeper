@@ -153,9 +153,9 @@ def decide_v2_perception(ep: dict[str, Any]) -> tuple[str, str, bool]:
     )
 
     # 将 perception 决策与 Horvitz 疲劳项结合映射为 act / ask / wait
-    salience = float(state.get("salience") or 0.0)
-    hazard = float(state.get("hazard") or 0.0)
-    recent_pushes = int(state.get("recent_pushes_14d") or 0)
+    salience = max(0.0, min(1.0, float(state.get("salience") or 0.0)))
+    hazard = max(0.0, min(1.0, float(state.get("hazard") or 0.0)))
+    recent_pushes = max(0, int(state.get("recent_pushes_14d") or 0))
     if decision.status in ("dormant", "silent_watch", "cooldown"):
         return "wait", intent, boundary_ok
     if decision.action == "T3_INQUIRY":

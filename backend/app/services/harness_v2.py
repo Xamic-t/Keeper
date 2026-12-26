@@ -120,10 +120,10 @@ _INTENT_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 
 # 补充正则意图线索（结构化动词+对象，权重大于单一弱名词）
 _INTENT_REGEX_RULES: dict[str, re.Pattern[str]] = {
-    "gift_recommend": re.compile(r"送[^，。？！]{0,3}礼"),
+    "gift_recommend": re.compile(r"送[^，。？！]{1,3}礼(?!金)"),
     "write_record": re.compile(
-        r"(?:建(?:一个|个|条|份)?|创建|新增|约(?:一个|个|好)?|记(?:一下|下来|下)?)"
-        r".{0,16}(?:日程|事件|待办|提醒|拜访|会议|聚餐)"
+        r"(?:建(?:一个|个|条|份)|创建|新增|约(?:一个|个|好)|记(?:一下|下来|下))"
+        r"[^，。？！；\n]{0,16}(?:日程|事件|待办|提醒|拜访|会议|聚餐)"
     ),
 }
 
@@ -644,7 +644,11 @@ def classify_turn_intents(query: str) -> list[str]:
         return ["person_lookup"]
     scored: list[tuple[int, int, str]] = []
     for idx, (intent, keywords, _) in enumerate(_INTENT_RULES):
-        score = sum(1 for kw in keywords if kw.lower() in q)
+        score = sum(
+            1
+            for kw in keywords
+            if (re.search(r"送礼(?!金)", q) is not None if kw == "送礼" else kw.lower() in q)
+        )
         pattern = _INTENT_REGEX_RULES.get(intent)
         if pattern is not None and pattern.search(q):
             score += 2
@@ -729,7 +733,7 @@ def select_dynamic_tools(
                 dynamic_names.append(tool_name)
 
     # Step 3: 若仍有余量，仅在动态槽为空或强匹配（hits>=2）时补充，保护缓存命中率
-    if len(selected_names) < cap and query.strip():
+    if len(selected_names) < cap and q_lower:
         q_tokens = [tok for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", q_lower)]
         min_hits = 1 if not dynamic_names else 2
         scored: list[tuple[int, str]] = []
@@ -1047,9 +1051,11 @@ def route_model_tier(
         flagship_rate = MODEL_PRICING_CNY_PER_1K.get(
             resolved_flagship, MODEL_PRICING_CNY_PER_1K[FLAGSHIP_TIER_MODEL_DEFAULT]
         )["input"]
-        fast_rate = MODEL_PRICING_CNY_PER_1K.get(resolved_fast, {}).get("input", 0.0)
-        if resolved_fast == resolved_flagship or (
-            flagship_rate > 0 and fast_rate >= 0.75 * flagship_rate
+        fast_pricing = MODEL_PRICING_CNY_PER_1K.get(resolved_fast)
+        if (
+            fast_pricing is None
+            or resolved_fast == resolved_flagship
+            or (flagship_rate > 0 and fast_pricing["input"] >= 0.75 * flagship_rate)
         ):
             resolved_fast = FAST_TIER_MODEL_DEFAULT
 

@@ -23,7 +23,7 @@ from app.services.harness_v2 import (
 )
 from eval_engine.datasets import load_dataset
 from eval_engine.schemas import ConfigSnapshot
-from eval_engine.suites.sensing_suite import run_sensing_suite
+from eval_engine.suites.sensing_suite import decide_v2_perception, run_sensing_suite
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -247,3 +247,139 @@ def test_replay_agent_runs_builtin_sample_exits_zero(capsys: Any) -> None:
     assert payload["taboo_violations"] == 0
     assert payload["gate_passed"] is True
     assert payload["sampled_runs"] == len(replay_agent_runs.BUILTIN_ANONYMIZED_SAMPLES)
+
+
+# ── 4. v1.2.2 审查缺陷回归测试（3 P1 + 3 P2） ───────────────────────────────
+
+
+def test_p1_intent_regex_no_false_write_or_gift_money_hijack() -> None:
+    # 误命中读查询不得判成 write_record
+    for q in (
+        "建议下次拜访王姐",
+        "忘记提醒我了",
+        "大约两点开会议",
+        "建一个，顺便提醒我",
+    ):
+        intents = classify_turn_intents(q)
+        assert "write_record" not in intents, f"{q!r} 误判为 write_record: {intents}"
+
+    # 显式写动词 + 无跨标点对象仍命中 write_record
+    for q in (
+        "帮我建一个下周五上午拜访陈总的日程",
+        "创建下周三会议",
+        "约个聚餐",
+        "记一下周五提醒",
+    ):
+        assert classify_turn_intent(q) == "write_record", f"{q!r} 未命中 write_record"
+
+    # 送礼金归 ledger_query，不被 gift_recommend 劫持
+    for q in ("给王姐送礼金500块", "给王姐送一份礼金", "查一下上次送礼金多少"):
+        intents = classify_turn_intents(q)
+        assert intents[0] == "ledger_query", f"{q!r} 应归 ledger_query: {intents}"
+        assert "gift_recommend" not in intents, f"{q!r} 不应命中 gift_recommend: {intents}"
+
+    # 「送礼」不双计分（知识库 2 词命中应胜过单次「送礼」）
+    assert classify_turn_intent("给王姐送礼有什么避讳和讲究") == "knowledge_search"
+    assert classify_turn_intent("给王姐送份茶礼") == "gift_recommend"
+    assert classify_turn_intent("给王姐送礼") == "gift_recommend"
+
+
+def test_p1_sensing_clamps_negative_pushes_and_out_of_range_probs() -> None:
+    base_state = {
+        "quadrant": "warming_with_scene",
+        "days_since_last": 2,
+        "has_scene": True,
+        "scene_kind": "venting",
+        "has_fixed_event": False,
+        "has_open_door": True,
+        "intent_hint": "venting",
+        "pending_only": False,
+    }
+    neg_ep = {
+        "as_of": "2026-12-26",
+        "state": {
+            **base_state,
+            "recent_pushes_14d": -3,
+            "salience": 0.0,
+            "hazard": 0.0,
+        },
+    }
+    assert replay_sensing.decide_eu_v2_shadow(neg_ep["state"])[0] == "wait"
+    assert decide_v2_perception(neg_ep)[0] == "wait"
+
+    hi_ep = {
+        "as_of": "2026-12-26",
+        "state": {
+            **base_state,
+            "recent_pushes_14d": 0,
+            "salience": 1.5,
+            "hazard": 4.0,
+        },
+    }
+    assert replay_sensing.decide_eu_v2_shadow(hi_ep["state"])[0] == "act"
+    assert decide_v2_perception(hi_ep)[0] == "act"
+
+
+def test_p1_route_model_tier_unpriced_vision_model_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "vision_model", "unknown-expensive-vl-99b")
+    d = route_model_tier("classification", prompt_chars=500, has_tools=False)
+    assert d.tier == "fast"
+    assert d.model == FAST_TIER_MODEL_DEFAULT
+    assert d.savings_ratio > 0.0
+
+
+def test_p2_replay_agent_runs_multi_intent_escalation_is_live() -> None:
+    samples = [
+        {
+            "run_id": "mi-live-1",
+            "user_text": "查一下王姐最近关系降温了吗，顺便看看茶礼话术手册",
+            "assistant_text": "依据档案记录，王姐近期联系间隔变长，建议先参考茶礼话术手册。",
+            "taboos": [],
+            "evidence_items": ["王姐近期联系间隔变长"],
+            "complex_reasoning": False,
+        },
+        {
+            "run_id": "si-fast-1",
+            "user_text": "探病有什么避讳",
+            "assistant_text": "依据通用常识，探病避讳送钟和带强香花束。",
+            "taboos": [],
+            "evidence_items": ["通用礼仪常识"],
+            "complex_reasoning": False,
+        },
+    ]
+    out = replay_agent_runs.replay_runs(samples)
+    mi_case, si_case = out["cases"]
+    assert mi_case["task_type"] == "general"
+    assert mi_case["model_tier"] == "flagship"
+    assert mi_case["route_reason"] == "multi_intent_tool_orchestration"
+    assert si_case["task_type"] == "general"
+    assert si_case["model_tier"] == "fast"
+
+    # builtin 快速样本仍保持 fast 档
+    builtin_out = replay_agent_runs.replay_runs(
+        list(replay_agent_runs.BUILTIN_ANONYMIZED_SAMPLES)
+    )
+    by_task = {c["task_type"]: c for c in builtin_out["cases"]}
+    assert by_task["today_brief"]["model_tier"] == "fast"
+    assert by_task["extraction"]["model_tier"] == "fast"
+
+
+def test_p2_select_dynamic_tools_handles_none_query_when_max_tools_gt_5() -> None:
+    res = select_dynamic_tools(None, DEFAULT_KEEPER_TOOL_CATALOG, max_tools=8)  # type: ignore[arg-type]
+    assert res.intent == "person_lookup"
+    assert res.prefix_tool_names == list(CORE_PREFIX_TOOLS)
+    assert res.selected_tool_count >= len(CORE_PREFIX_TOOLS)
+
+
+def test_p2_v5_reminder_exempts_fixed_calendar_events_from_busy_silence() -> None:
+    v5_text = (reminder.PROMPTS_DIR / "v5_reminder.md").read_text(encoding="utf-8")
+    timing_lines = [
+        line for line in v5_text.splitlines() if "track_b_timing" in line and "|" in line
+    ]
+    assert len(timing_lines) == 1
+    row = timing_lines[0]
+    for ev_type in ("birthday", "payment_due", "festival", "custom"):
+        assert ev_type in row, f"v5_reminder.md 忙事行缺少固定事件豁免: {ev_type}"
+    assert "豁免" in row

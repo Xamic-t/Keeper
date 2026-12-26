@@ -121,9 +121,9 @@ def _infer_task_type(sample: dict[str, Any]) -> str:
         "today_brief": "today_brief",
         "ledger_query": "budget_calc",
         "write_record": "extraction",
-        "knowledge_search": "simple_lookup",
-        "relationship_check": "simple_lookup",
-        "person_lookup": "simple_lookup",
+        "knowledge_search": "general",
+        "relationship_check": "general",
+        "person_lookup": "general",
     }
     return mapping.get(intent, "general")
 
@@ -153,10 +153,16 @@ def replay_runs(
         evidence = list(sample.get("evidence_items") or [])
         complex_flag = bool(sample.get("complex_reasoning", False))
 
-        toolset = select_dynamic_tools(query, tool_catalog, max_tools=max_tools)
+        system_prompt_tokens = 1200
+        toolset = select_dynamic_tools(
+            query,
+            tool_catalog,
+            max_tools=max_tools,
+            system_prompt_tokens=system_prompt_tokens,
+        )
         route = route_model_tier(
             task_type=task_type,
-            prompt_chars=len(query) + toolset.selected_schema_tokens * 2,
+            prompt_chars=len(query) + (system_prompt_tokens + toolset.selected_schema_tokens) * 2,
             has_tools=toolset.selected_tool_count > 0,
             complex_reasoning=complex_flag,
             cache_hit_ratio=toolset.estimated_cache_hit_rate,
@@ -190,6 +196,7 @@ def replay_runs(
                 "estimated_cache_hit_rate": toolset.estimated_cache_hit_rate,
                 "model_tier": route.tier,
                 "model": route.model,
+                "route_reason": route.reason,
                 "savings_ratio": route.savings_ratio,
                 "passed": verification.passed,
                 "taboo_passed": verification.taboo_passed,
