@@ -34,7 +34,8 @@ from eval_engine.schemas import (
 
 _SYNTHETIC_TOPICS: tuple[tuple[str, ...], ...] = (
     ("白茶", "茶叶", "茶饮", "喝茶", "龙井", "花茶", "草本", "养生"),
-    ("控糖", "戒糖", "低糖", "无糖", "0蔗糖", "血糖", "欧包", "烘焙", "早餐"),
+    ("控糖", "戒糖", "低糖", "无糖", "0蔗糖", "血糖"),
+    ("欧包", "烘焙", "早餐", "甜点", "蛋糕", "面包", "糕点", "曲奇"),
     ("坚果", "核桃", "花生", "杏仁", "过敏", "忌口"),
     ("咖啡", "冷萃", "手冲", "拿铁", "黑咖"),
     ("团建", "茶歇", "下午茶", "会议", "公司", "公账", "专票"),
@@ -56,14 +57,18 @@ def _deterministic_slot(token: str, size: int) -> int:
 
 def synthetic_embed(texts: list[str], dim: int = 1024) -> list[list[float]]:
     """确定性 1024 维主题语义向量（跨进程稳定，不依赖 Python hash 随机化）。"""
+    from app.services import product_guard
+
     out: list[list[float]] = []
     for raw in texts:
         vec = [0.0] * dim
-        low = raw.lower()
+        raw_low = (raw or "").lower()
+        safe_neg_tokens = {tok.lower() for tok in product_guard.extract_safe_negations(raw_low)}
+        low = product_guard.strip_safe_negations(raw_low)
         for idx, words in enumerate(_SYNTHETIC_TOPICS):
-            hits = sum(1 for w in words if w in low)
+            hits = sum(1 for w in words if w in low or w in safe_neg_tokens)
             if hits > 0:
-                vec[idx * 4] = float(hits)
+                vec[idx * 4] = 1.0 + math.log(hits)
         for i in range(max(len(low) - 1, 0)):
             bg = low[i : i + 2]
             if re.match(r"^[\u4e00-\u9fffA-Za-z0-9]{2}$", bg):
@@ -380,6 +385,15 @@ def run_rag_suite(
         include_products = bool(case.get("include_products", False))
         limit = 3 if kind == "product_recommend" else 5
 
+        profile_text = ""
+        if kind == "product_recommend" and person is not None:
+            profile_text = " ".join(
+                str(f.get("content") or "").strip()
+                for f in (person.get("facts") or [])
+                if f.get("category") in ("preference", "situation")
+                and str(f.get("content") or "").strip()
+            ).strip()
+
         q_vec: list[float] | None = None
         if effective_embed_mode == "live":
             qvs, q_toks, q_cost = _live_embed(
@@ -393,6 +407,28 @@ def run_rag_suite(
                 q_vec = synthetic_embed([query])[0]
         elif effective_embed_mode == "synthetic":
             q_vec = synthetic_embed([query])[0]
+
+        if q_vec is not None and profile_text:
+            p_vec: list[float] | None = None
+            if effective_embed_mode == "live":
+                pvs, p_toks, p_cost = _live_embed(
+                    [profile_text],
+                    model=embed_model or "BAAI/bge-m3",
+                    budget_guard=budget_guard,
+                )
+                if pvs:
+                    p_vec = pvs[0]
+                    total_tokens += p_toks
+                    total_cost += p_cost
+                else:
+                    p_vec = synthetic_embed([profile_text])[0]
+            elif effective_embed_mode == "synthetic":
+                p_vec = synthetic_embed([profile_text])[0]
+            if p_vec is not None and len(p_vec) == len(q_vec):
+                fused = [0.6 * qv + 0.4 * pv for qv, pv in zip(q_vec, p_vec, strict=True)]
+                fnorm = math.sqrt(sum(v * v for v in fused))
+                if fnorm > 0.0:
+                    q_vec = [v / fnorm for v in fused]
 
         scored: list[tuple[float, dict[str, Any]]] = []
         for doc in docs:
@@ -420,10 +456,19 @@ def run_rag_suite(
                     if exclude_categories and doc["category"] in exclude_categories:
                         continue
 
-            kw_s = _score_doc_keyword(doc["content"], query)
+            q_kw = _score_doc_keyword(doc["content"], query)
+            if profile_text:
+                p_kw = _score_doc_keyword(doc["content"], profile_text)
+                kw_s = 0.65 * q_kw + 0.35 * p_kw
+            else:
+                kw_s = q_kw
             if q_vec is not None and doc["key"] in doc_vectors:
                 vec_s = max(0.0, _cosine(q_vec, doc_vectors[doc["key"]]))
-                base_s = 0.72 * vec_s + 0.28 * kw_s
+                base_s = (
+                    (0.60 * vec_s + 0.40 * kw_s)
+                    if profile_text
+                    else (0.72 * vec_s + 0.28 * kw_s)
+                )
             else:
                 base_s = kw_s
 
@@ -444,9 +489,10 @@ def run_rag_suite(
         scored.sort(key=lambda pair: (-pair[0], pair[1]["key"]))
         if config.rerank_enabled and len(scored) > 1:
             window = scored[: max(limit * 2, 8)]
+            rerank_query = f"{query} {profile_text}".strip() if profile_text else query
             if use_live_rerank:
                 rr_scores, rr_cost = _live_rerank(
-                    query,
+                    rerank_query,
                     [item["content"] for _, item in window],
                     model=effective_rerank_model or "BAAI/bge-reranker-v2-m3",
                     budget_guard=budget_guard,
@@ -463,7 +509,7 @@ def run_rag_suite(
                 else:
                     scored = sorted(
                         [
-                            (_heuristic_rerank_score(query, item["content"], base), item)
+                            (_heuristic_rerank_score(rerank_query, item["content"], base), item)
                             for base, item in window
                         ],
                         key=lambda pair: (-pair[0], pair[1]["key"]),
@@ -471,7 +517,7 @@ def run_rag_suite(
             else:
                 scored = sorted(
                     [
-                        (_heuristic_rerank_score(query, item["content"], base), item)
+                        (_heuristic_rerank_score(rerank_query, item["content"], base), item)
                         for base, item in window
                     ],
                     key=lambda pair: (-pair[0], pair[1]["key"]),

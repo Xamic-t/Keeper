@@ -139,7 +139,11 @@ _SYNONYM_CLUSTERS: tuple[tuple[str, ...], ...] = (
 _CHINESE_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _DOMAIN_VOCAB: tuple[str, ...] = tuple(
-    sorted({word for cluster in _SYNONYM_CLUSTERS for word in cluster}, key=len, reverse=True)
+    sorted(
+        {word for cluster in _SYNONYM_CLUSTERS for word in cluster} | {"无坚果"},
+        key=len,
+        reverse=True,
+    )
 )
 _BOILERPLATE_PREFIX_RE = re.compile(
     r"^(?:请帮我|帮我|请问|麻烦|能不能|可以|我想|想要|想买|给我)?(?:推荐|找|查|看看|选|挑)?(?:一下|一款|一个|一些|几款)?"
@@ -438,17 +442,17 @@ def _split(text_value: str) -> list[str]:
     while start < len(cleaned):
         end = min(start + CHUNK_SIZE, len(cleaned))
         if end < len(cleaned):
-            # 往回找一个句末，别把一句话从中间劈开
+            # 往回找一个句末，别把一句话从中间劈开；仅在句末超过重叠区时才回退，防 1 字平移重复切片
             window = cleaned[start:end]
             matches = list(_SENTENCE_END.finditer(window))
-            if matches:
+            if matches and matches[-1].end() > CHUNK_OVERLAP:
                 end = start + matches[-1].end()
         piece = cleaned[start:end].strip()
         if piece:
             chunks.append(piece)
         if end >= len(cleaned):
             break
-        start = max(end - CHUNK_OVERLAP, start + 1)
+        start = end - CHUNK_OVERLAP if (end - start) > CHUNK_OVERLAP else end
     return chunks
 
 
@@ -458,17 +462,29 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
     if not cleaned:
         return [], []
 
-    raw_segments = [
-        seg.strip() for seg in re.split(r"[\s,，。;；、！？?!|/]+", cleaned) if seg.strip()
-    ]
-    core: list[str] = []
-
     def _add(target: list[str], token: str, limit: int) -> None:
         tok = token.strip()
         if not tok or tok in _QUERY_STOPWORDS or tok in target or len(target) >= limit:
             return
         target.append(tok)
 
+    # 先剥离安全否定词（如「无咖啡因」），避免误触发咖啡等领域核心词、2-gram 与同义词簇；
+    # 同时单独提取完整安全否定词片，仅对 _DOMAIN_VOCAB / _SYNONYM_CLUSTERS 做精确匹配，
+    # 保留「低糖」「无糖」「0蔗糖」「零蔗糖」「无坚果」等正向饮食标签。
+    safe_neg_lower = {tok.lower() for tok in product_guard.extract_safe_negations(cleaned)}
+    neg_stripped = product_guard.strip_safe_negations(cleaned)
+    neg_stripped_lower = neg_stripped.lower()
+
+    core: list[str] = []
+    # 1) 优先抽取领域核心词，防止噪声滑动 2-gram 挤占 12 词上限
+    for word in _DOMAIN_VOCAB:
+        w_low = word.lower()
+        if w_low in neg_stripped_lower or w_low in safe_neg_lower:
+            _add(core, word, 12)
+
+    raw_segments = [
+        seg.strip() for seg in re.split(r"[\s,，。;；、！？?!|/]+", neg_stripped) if seg.strip()
+    ]
     for seg in raw_segments:
         if 2 <= len(seg) <= 8:
             _add(core, seg, 12)
@@ -491,20 +507,26 @@ def expand_query_terms(query: str) -> tuple[list[str], list[str]]:
         core = [cleaned[:16]]
 
     # 匹配私域同义词簇，补充等价检索词（每簇均衡配额，避免首簇耗尽配额导致次簇零扩展）
-    lowered_q = cleaned.lower()
     synonyms: list[str] = []
     # 特殊口语短句补触发（如「平时喝什么茶」含「喝…茶」）
-    if re.search(r"喝.{0,3}茶", lowered_q):
+    if re.search(r"喝.{0,3}茶", neg_stripped_lower):
         for word in ("白茶", "茶叶", "茶饮", "花茶", "普洱", "绿茶"):
             _add(synonyms, word, 10)
     matched_clusters = [
-        cluster for cluster in _SYNONYM_CLUSTERS if any(w.lower() in lowered_q for w in cluster)
+        cluster
+        for cluster in _SYNONYM_CLUSTERS
+        if any(w.lower() in neg_stripped_lower or w.lower() in safe_neg_lower for w in cluster)
     ]
     per_cluster_cap = max(3, 10 // max(len(matched_clusters), 1))
     for cluster in matched_clusters:
         added_here = 0
         for word in cluster:
-            if word.lower() not in lowered_q and word not in core and word not in synonyms:
+            if (
+                word.lower() not in neg_stripped_lower
+                and word.lower() not in safe_neg_lower
+                and word not in core
+                and word not in synonyms
+            ):
                 before = len(synonyms)
                 _add(synonyms, word, 10)
                 if len(synonyms) > before:
@@ -531,9 +553,9 @@ def _keyword_score(content: str, terms: list[str], synonyms: list[str] | None = 
     syn_hits = sum(1 for s in syn_list if s.lower() in lowered) if syn_list else 0
     syn_ratio = min(syn_hits / max(len(syn_list), 2), 1.0) if syn_list else 0.0
     if core_hits > 0:
-        return min(0.85 * core_ratio + 0.15 * (1.0 if syn_hits else 0.0), 1.0)
-    # 仅同义词命中时给予 0.20~0.35 兜底分，既能长尾召回又不压过精确核心词命中
-    return (0.20 + 0.15 * syn_ratio) if syn_hits > 0 else 0.0
+        return min(0.40 + 0.50 * core_ratio + 0.10 * syn_ratio, 1.0)
+    # 仅同义词命中时给予 0.15~0.30 兜底分，确保直接命中核心词始终高于仅同义词命中
+    return (0.15 + 0.15 * syn_ratio) if syn_hits > 0 else 0.0
 
 
 async def _load_fact_weights(session: AsyncSession, rows: list[dict[str, Any]]) -> dict[int, float]:
@@ -1613,6 +1635,19 @@ async def search_products(
         dict.fromkeys([*(extra_taboos or ()), *intent.negated_terms])
     )
 
+    ctx: product_guard.PersonGuardContext | None = None
+    profile_text = ""
+    if person_id is not None:
+        ctx = await product_guard.load_person_guard_context(session, person_id)
+        profile_facts = [
+            f.content.strip()
+            for f in ctx.all_confirmed_facts
+            if getattr(f, "status", None) == "confirmed"
+            and f.category in ("preference", "situation")
+            and (f.content or "").strip()
+        ]
+        profile_text = " ".join(profile_facts[:6]).strip()
+
     vec: list[float] | None = None
     if query_vector is not None:
         vec = [float(v) for v in query_vector]
@@ -1620,11 +1655,19 @@ async def search_products(
         vectors = await embedding.embed([intent.rewritten_query or cleaned])
         if vectors:
             vec = vectors[0]
+        if vec is not None and profile_text and embedding.available():
+            pvecs = await embedding.embed([profile_text])
+            if pvecs and pvecs[0] and len(pvecs[0]) == len(vec):
+                fused = [0.6 * qv + 0.4 * pv for qv, pv in zip(vec, pvecs[0], strict=True)]
+                fnorm = sum(v * v for v in fused) ** 0.5
+                if fnorm > 0:
+                    vec = [v / fnorm for v in fused]
 
     scored = await _score_live_products(
         session,
         query=cleaned,
         query_vector=vec,
+        profile_text=profile_text,
         category=category,
         price_min=eff_price_min,
         price_max=eff_price_max,
@@ -1641,7 +1684,7 @@ async def search_products(
             return []
 
     if person_id is not None and enforce_person_taboos:
-        ctx = await product_guard.load_person_guard_context(session, person_id)
+        assert ctx is not None
         merged_taboos = list(dict.fromkeys([*ctx.taboos, *combined_extra_taboos]))
         passed, _stats = product_guard.filter_products_by_guards(
             scored,
@@ -1864,6 +1907,7 @@ async def recommend_products_for_person(
         if vecs:
             query_vec = vecs[0]
 
+    profile_vec: list[float] | None = None
     pref_vecs = (
         [
             (vec, max(w, 0.1))
@@ -1882,15 +1926,27 @@ async def recommend_products_for_person(
         norm = sum(v * v for v in acc) ** 0.5
         if norm > 0:
             profile_vec = [v / norm for v in acc]
-            if query_vec is None:
-                query_vec = profile_vec
-            elif cleaned_query:
-                fused = [
-                    0.6 * qv + 0.4 * pv for qv, pv in zip(query_vec, profile_vec, strict=True)
-                ]
-                fnorm = sum(v * v for v in fused) ** 0.5
-                if fnorm > 0:
-                    query_vec = [v / fnorm for v in fused]
+    elif cfg.use_embedding and embedding.available() and (query_vec is None or cleaned_query):
+        fallback_profile_texts = [
+            f.content.strip()
+            for f, _v, _w in weighted_facts
+            if f.category in ("preference", "situation") and f.content.strip()
+        ][:6]
+        if fallback_profile_texts:
+            pvecs = await embedding.embed([" ".join(fallback_profile_texts)])
+            if pvecs and pvecs[0]:
+                profile_vec = pvecs[0]
+
+    if profile_vec is not None:
+        if query_vec is None:
+            query_vec = profile_vec
+        elif cleaned_query and len(query_vec) == len(profile_vec):
+            fused = [
+                0.6 * qv + 0.4 * pv for qv, pv in zip(query_vec, profile_vec, strict=True)
+            ]
+            fnorm = sum(v * v for v in fused) ** 0.5
+            if fnorm > 0:
+                query_vec = [v / fnorm for v in fused]
 
     profile_text = " ".join(part for part in [persona_hint, *top_profile_texts] if part).strip()
     scored_products = await _score_live_products(

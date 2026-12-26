@@ -137,6 +137,8 @@ def extract_text_from_document(
 
 def _split_section_body(body: str, *, chunk_size: int, overlap: int) -> list[str]:
     """在同一标题段落内按句末标点切分，保持语义完整。"""
+    chunk_size = max(1, chunk_size)
+    overlap = max(0, min(overlap, chunk_size - 1))
     cleaned = "\n".join(line.strip() for line in body.splitlines() if line.strip()).strip()
     if not cleaned:
         return []
@@ -150,14 +152,14 @@ def _split_section_body(body: str, *, chunk_size: int, overlap: int) -> list[str
         if end < len(cleaned):
             window = cleaned[start:end]
             matches = [m.end() for m in re.finditer(r"[。！？!?\n]", window)]
-            if matches:
+            if matches and matches[-1] > overlap:
                 end = start + matches[-1]
         piece = cleaned[start:end].strip()
         if piece:
             chunks.append(piece)
         if end >= len(cleaned):
             break
-        start = max(end - overlap, start + 1)
+        start = end - overlap if (end - start) > overlap else end
     return chunks
 
 
@@ -646,9 +648,11 @@ def search_chunks_offline(
         ]
         rr_scores = rerank_fn(query, doc_texts)
         if rr_scores is not None and len(rr_scores) == len(ranked_candidates):
+            max_rrf = max((float(c["rrf_score"]) for c in ranked_candidates), default=0.0)
             for cand, rscore in zip(ranked_candidates, rr_scores, strict=True):
+                rrf_norm = (float(cand["rrf_score"]) / max_rrf) if max_rrf > 0.0 else 0.0
                 cand["rerank_score"] = round(float(rscore), 4)
-                cand["score"] = round(0.45 * float(cand["rrf_score"]) + 0.55 * float(rscore), 6)
+                cand["score"] = round(0.45 * rrf_norm + 0.55 * float(rscore), 6)
             ranked_candidates.sort(key=lambda c: -float(c["score"]))
             reranked = True
 
@@ -936,9 +940,11 @@ async def search_knowledge(
         rr_docs = [f"{c['heading_path']}\n{c['content']}" for c in ranked_candidates]
         rr_scores = await rerank.rerank_documents(cleaned_q, rr_docs, top_n=len(rr_docs))
         if rr_scores is not None and len(rr_scores) == len(ranked_candidates):
+            max_rrf = max((float(c["rrf_score"]) for c in ranked_candidates), default=0.0)
             for cand, rscore in zip(ranked_candidates, rr_scores, strict=True):
+                rrf_norm = (float(cand["rrf_score"]) / max_rrf) if max_rrf > 0.0 else 0.0
                 cand["rerank_score"] = round(float(rscore), 4)
-                cand["score"] = round(0.45 * float(cand["rrf_score"]) + 0.55 * float(rscore), 6)
+                cand["score"] = round(0.45 * rrf_norm + 0.55 * float(rscore), 6)
             ranked_candidates.sort(key=lambda c: -float(c["score"]))
             reranked = True
 

@@ -198,7 +198,7 @@ def strip_preference_template(text: str) -> str:
 
 
 def _detect_themes(text: str) -> set[str]:
-    lower = (text or "").lower()
+    lower = product_guard.strip_safe_negations((text or "").lower())
     return {
         theme
         for theme, kws in _THEME_KEYWORDS.items()
@@ -526,6 +526,10 @@ def _compute_negative_feedback_penalty(
                 theme_counts[theme] = theme_counts.get(theme, 0) + 1
     cand_themes = _detect_themes(candidate_blob)
     max_dismiss = max((theme_counts.get(t, 0) for t in cand_themes), default=0)
+    cand_low = product_guard.strip_safe_negations((candidate_blob or "").lower())
+    for summary_key, cnt in summary_counts.items():
+        if summary_key and summary_key in cand_low:
+            max_dismiss = max(max_dismiss, cnt)
     if max_dismiss >= 3:
         return float(step2)
     if max_dismiss >= 2:
@@ -574,8 +578,11 @@ def fuse_preference_scores(
         weights_used = {name: round(w / total_w, 4) for name, w, _ in components}
         base_score = sum((w / total_w) * val for _, w, val in components)
 
+    neg = float(negative_feedback_penalty)
+    if neg >= float(cfg.negative_feedback_step2) > 0:
+        base_score *= max(0.45, 1.0 - 2.5 * neg)
     final_score = round(
-        min(max(base_score + float(seasonal_bonus) - float(negative_feedback_penalty), 0.0), 0.99),
+        min(max(base_score + float(seasonal_bonus) - neg, 0.0), 0.99),
         4,
     )
     return {
