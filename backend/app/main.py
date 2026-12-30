@@ -135,7 +135,21 @@ async def _assert_database_role_respects_rls() -> str:
     raise RuntimeError(message)
 
 
-def create_app(*, app_env: str | None = None) -> FastAPI:
+_CORS_ALLOWED_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "X-CSRF-Token",
+    "X-Client-Platform",
+    "X-Idempotency-Key",
+    "X-Sync-Token",
+]
+
+
+def create_app(
+    *,
+    app_env: str | None = None,
+    cors_allow_origins: list[str] | None = None,
+) -> FastAPI:
     """构造 FastAPI 实例；prod 环境关闭 /docs、/redoc 与 /openapi.json 减少暴露面。"""
     env = app_env or settings.app_env
     is_dev = env == "dev"
@@ -149,13 +163,21 @@ def create_app(*, app_env: str | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None if is_prod else "/openapi.json",
     )
-    instance.add_middleware(
-        CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if is_dev else [],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+    configured_origins = (
+        list(cors_allow_origins) if cors_allow_origins is not None else settings.cors_origins_list
     )
+    dev_origins = ["http://localhost:5173", "http://127.0.0.1:5173"] if is_dev else []
+    merged_origins = list(dict.fromkeys([*dev_origins, *configured_origins]))
+    if "*" in merged_origins:
+        raise ValueError("CORS allow_origins 不允许包含通配符 '*'（已启用 allow_credentials=True）")
+    if merged_origins:
+        instance.add_middleware(
+            CORSMiddleware,
+            allow_origins=merged_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=_CORS_ALLOWED_HEADERS,
+        )
 
     @instance.middleware("http")
     async def access_log(request: Request, call_next: RequestResponseEndpoint) -> Response:

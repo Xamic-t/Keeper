@@ -77,6 +77,8 @@ class TurnOut(BaseModel):
     assistant_message_id: int | None = None
     raw_input_id: int | None = None
     intent: str | None = None
+    extraction_log_id: int | None = None
+    written_items: list[dict[str, Any]] = []
 
 
 class ClearOut(BaseModel):
@@ -108,6 +110,8 @@ def _turn_out(result: conversation_service.TurnResult) -> TurnOut:
         assistant_message_id=result.assistant_message_id,
         raw_input_id=result.raw_input_id,
         intent=result.intent,
+        extraction_log_id=result.extraction_log_id,
+        written_items=result.written_items,
     )
 
 

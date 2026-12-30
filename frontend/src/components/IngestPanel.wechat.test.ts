@@ -108,12 +108,12 @@ describe('IngestPanel 微信记录导入 Tab', () => {
       }),
     )
 
-    // 导入后渲染 AutoUpdateBanner 与待确认跳转链接
+    // 2026-12-30 取消独立待确认队列：导入后直接挂载摘要横幅，不再渲染待确认跳转链接
     const banner = root.querySelector('[data-testid="auto-update-banner"]')
     expect(banner).not.toBeNull()
     expect(banner?.textContent).toContain('2')
     const pendingLink = root.querySelector('[data-testid="wechat-pending-link"]')
-    expect(pendingLink?.textContent).toContain('1 条待确认')
+    expect(pendingLink).toBeNull()
   })
 
   it('P2-1 回归：auto_written 小于分段数时绝不高估横幅计数（0 条分段自动隐藏）', async () => {
@@ -142,7 +142,7 @@ describe('IngestPanel 微信记录导入 Tab', () => {
 
     const banners = root.querySelectorAll('[data-testid="auto-update-banner"]')
     expect(banners).toHaveLength(1)
-    expect(banners[0]?.textContent).toContain('AI 已自动更新 1 条信息')
+    expect(banners[0]?.textContent).toContain('已记入档案 1 条信息')
   })
 
   it('P2-2 回归：上传超过 100,000 字的导出文件时禁用提交按钮并提示分批导入', async () => {

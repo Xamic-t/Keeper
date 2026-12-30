@@ -1,20 +1,48 @@
-# Keeper
+# 向上管理（Akra · 原 Keeper）
 
-**面向私域关系维护的 AI Agent 系统。**
+**面向职场向上管理（老板 / 直属领导 / 核心决策人）与高价值社交（大客户 / 贵人 / 资源方）的个人关系维护 AI Agent 系统。**
 
-> 用户只提供原始材料（聊天截图、语音、一句话或产品表格），系统完成多模态抽取、语义脱水、双层画像、关系温度感知、自有产品匹配与主动提醒。**人只做两件事：投喂和查看。**
+> 用户只提供原始材料（语音按住说话、微信聊天截图、一句话/长聊天记录或系统分享），系统自动完成多模态抽取、语义去重、冲突消解、双层画像、关系状态判断、高情商话术定制与主动提醒——**10 秒随手记，见面前 30 秒看懂关键人。**
 
 **毕设题目**：基于大语言模型的私域客户画像构建及需求感知提醒系统研发  
-**当前版本**：`v1.2.2`（2026-12-26） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+**当前版本**：`v1.3.0`（2026-12-30） · 查看完整变更日志：[`CHANGELOG.md`](./CHANGELOG.md) · [GitHub Releases](https://github.com/Xamic-t/Keeper/releases)
+
+---
+
+## `v1.3.0` 大重构核心变更一览（本次大改了什么）
+
+本次 `v1.3.0` 在 `v1.2.2` 底座之上做了**信息架构大瘦身、极简零打扰记录闭环、档案 30 秒速览、高情商话术重做以及 Capacitor iOS/Android 双端真 App 接入**，核心改动如下：
+
+1. **品牌定位与全站语境升级**：
+   - 中文品牌名切换为「**向上管理**」，英文名暂定 **`Akra`**（抽离至单一常量 `frontend/src/config/brand.ts` 与 `frontend/capacitor.config.ts`，随时可一键替换）；
+   - 彻底清除全站「主播 / 下播 / 哥姐 / 直播间 / 微商卖货」旧语境，聚焦老板/领导/决策人/贵人/大客户/合作伙伴全场景。
+2. **黄金 4 Tab 导航 + 今日/日历合一 + 「我的」页去极客化**：
+   - 底部导航与桌面侧栏收敛为 **`对话（默认首屏 /）` ｜ `客户（/persons）` ｜ `日历（/calendar）` ｜ `我的（/settings）`**；
+   - **今日 + 日历合二为一**：`/calendar` 顶部一键切换 `今日清单 / 月历 / 周历`（保留 `/today → /calendar?view=today` 兼容重定向）；
+   - 原「产品与私有知识库」**完整保留不删**，收归 **「我的 → 我的产品与资料库」**；
+   - `SettingsView.vue` 重构为消费级「我的」页（头卡 + 本月复盘 → 产品与资料库 / 回收站与导出 → 提醒与免打扰 / 外观与触感震动 / 账号安全），所有极客项（桌面同步助手、iOS 快捷指令、Webhook 通道、AI 配额、模型与 Prompt 版本）全部折叠进底部「进阶工具」。
+3. **彻底取消「待确认」阻断队列，升级首屏 4 合 1 速记 + 弹性摘要卡秒撤**：
+   - 后端全类别经**证据校验（无 evidence 丢弃、归属不明不猜）+ 语义去重 + Memory 2.0 冲突消解（`superseded_by`）**后全量直写 `confirmed`，统一返回 `written_items`（标记禁忌/生日/金额 `is_high_risk`），撤销时自动无损恢复被替代的旧事实与向量索引；
+   - 首屏「对话」集成 **4 合 1 速记输入栏**（打字/长聊天自动识别、按住说话实时声波与上滑取消、多图截图/聊天导出文件直传、系统分享预填），空屏挂轻量「今日最该联系」卡片；直写结果以弹簧「已记入档案」摘要卡展示（高危项印章红高亮，1 秒单条撤销/编辑与整批撤销），全面清除全站「待确认」红点打扰。
+4. **客户档案「见面前 30 秒速览」+ App 级 GPU 微动效**：
+   - `PersonDetailView.vue` 首屏一屏看全：**人物头卡（含关系温度与距上次联系天数）+ 整人/近期动态双概括 + ⚠️ 雷区禁忌置顶印章红条 + 核心要点 + 「生成话术 / 记一笔 / 设提醒」动作栏**；
+   - **保留「推品 / 送礼建议」展开卡（不默认隐藏）**，保留双依据透明推荐；下方清爽切 `记忆时间线 / 人情与往来 / 关联人`；补齐档案风 Shimmer 骨架屏、弹性卡片与触感震动，全量遵守 `prefers-reduced-motion`。
+5. **高情商跟进话术引擎彻底重做（`v2_followup`）**：
+   - 根治历史 `vision.client.extract` 调用 `AttributeError` 导致 100% 静默回退微商模板的致命 Bug，修复为 `vision.vision.extract(..., temperature=0.6, thinking=False)`；
+   - 新建版本化 `backend/prompts/v2_followup.md`，全量喂入整人综述、角色/阶段/温度/联系间隔、Memory 2.0 近期情景摘要、未过时事实、带倒计时事件与人情往来（零金额对比），封杀空洞客服/微商套话；前端新增 **5 类场景快选 + 自由联系目的输入**、**`克制直接 / 借事升温 / 带礼推品`** 三风格切换与真实「切入思路」展示。
+6. **Capacitor iOS + Android 双端真 App 工程与跨站 Bearer 认证**：
+   - 后端新增可配 `CORS_ALLOW_ORIGINS`（生产默认空且严禁 `*` 搭配凭证）及兼容现有 Web Cookie 的移动端 **Bearer Session Token**（`Authorization: Bearer`，无效 Bearer 直接 401 不回退 Cookie，伪造 Bearer 无法绕过 CSRF，下游严格沿用 `scoped_session(user.id)` FORCE RLS）；
+   - 前端全面支持 `VITE_API_BASE` 与原生 Bearer 持久化（含冷启动先水合再挂路由、SSE 流、模板下载与原生图片鉴权），接入 `@capacitor/ios`、`@capacitor/android` 与 6 个官方原生插件（`app`/`status-bar`/`keyboard`/`haptics`/`splash-screen`/`preferences`），提供 `pnpm build:mobile` 与完整 [`docs/运维与交接/手机App双端打包指南.md`](./docs/运维与交接/手机App双端打包指南.md)。
 
 ---
 
 ## 版本发布记录（Releases）
 
-> **版本号规则（`vX.Y.Z`）**：第 1 位 `X`（总版本，当前 `1`）未经项目负责人批准不改动；第 2 位 `Y`（大版本/新功能，当前 `1`）仅在新增完整新功能或大版本升级时递增并令 `Z=0`；第 3 位 `Z`（小版本/修复，当前 `0`）用于小 Bug 修复、性能优化与体验微调。每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与各端工程版本号。
+> **版本号规则（`vX.Y.Z`）**：第 1 位 `X`（总版本，当前 `1`）未经项目负责人批准不改动；第 2 位 `Y`（大版本/新功能，当前 `3`）仅在新增完整新功能或大版本升级时递增并令 `Z=0`；第 3 位 `Z`（小版本/修复，当前 `0`）用于小 Bug 修复、性能优化与体验微调。每次发版同步更新本表、[`CHANGELOG.md`](./CHANGELOG.md) 与各端工程版本号。
 
 | 版本 | 日期 | 核心交付 | 验证基线 |
 |---|---|---|---|
+| **`v1.3.0`** | 2026-12-30 | **🚀 「向上管理 · Akra」体验大重构 + 高情商 `v2_followup` 话术引擎 + Capacitor iOS/Android 双端真 App**：品牌与场景切换（职场向上管理 + 高价值社交）；黄金 4 Tab（对话/客户/日历合一/我的）与「我的」去极客化（产品与资料库完整保留收归「我的」，极客项折叠进「进阶工具」）；取消待确认队列改为全量清洗直写 + 对话内弹性摘要卡 1 秒撤销/编辑；首屏 4 合 1 输入栏（声波按住说话/截图/长聊天/系统分享）；客户档案 30 秒速览（保留推品/送礼入口）；修复话术 `vision.client` 静默降级并升级 `v2_followup.md`（场景快选 + 三风格 + 切入思路）；后端 `CORS_ALLOW_ORIGINS` + Mobile Bearer Session Token（兼容 Cookie & FORCE RLS）与 Capacitor 双端工程/打包指南 | Migration `0037` · **197/197 端点**零漂移 · `ruff` 0 错 · 后端核心+Bearer RLS+话术回归全绿 · 前端 `vue-tsc` 0 错 / **`189 passed`** / PWA + `cap sync` 双端 6 插件就绪 · 两轮独立 Review（共 4 P0 / 13 P1 / 8 P2）100% 清零 · 手机 `390×844` + 桌面 `1440×900` 双视口 QA PASS（`0` console / `0` >=400 / `0` 横向溢出） |
 | **`v1.2.2`** | 2026-12-26 | **【评测驱动 `v1.2.0` 第 2 轮调优 · 第二纪元收官】需求感知 EU 边界校准 + `v5_reminder.md` + Harness 2.0 多意图路由精调**：修正 Horvitz EU `c_ask = v_fa / 3.0` 随推送疲劳单调缩放与边界夹紧（`sensing-v2` 从 **`0.9062 → 1.0000`** 32/32，误打扰 `0.0%`、漏重要 `0.0%`）；新建 `backend/prompts/v5_reminder.md`（保留 `v4`，同步 30 项越界黑名单与 `wait`/`ask`/`act` 语气矩阵，固定日历事件豁免忙事清空）；精调 `harness_v2.py` 多意图轮询工具装配、正则边界防误触与未定价模型安全回退，`replay_agent_runs.py` 实测省本 **`26.85%`**、Cache 命中 **`83.11%`** | Migration `0037` · **197/197 端点**零漂移 · 后端 **`1171 passed`** · 前端 **`177 passed`** · 桌面端 **`21 passed`** · **全部 7/7 黄金评测套件满分 `1.0000`** · Taboo Veto **`0.0%`** · Review **0 P0 / 3 P1 / 3 P2 全清** |
 | **`v1.2.1`** | 2026-12-26 | **【评测驱动 `v1.2.0` 第 1 轮调优】RAG 融合 / 偏好负反馈降权 / KB RRF 尺度 / 记忆冲突精调（零硬编码）**：修复 `rag.py` 核心词与同义词打分倒挂并分离安全否定词（保留 `低糖`/`无糖`/`0蔗糖`/`无坚果` 同时阻断 `无咖啡因` 误触发咖啡）；`preference_inference.py` 引入 3 次负反馈簇级乘法降权与安全否定保护；修复 `knowledge_base.py` RRF (~0.018) 与 Rerank [0,1] 50× 尺度失衡及切片重叠边界；`memory_v2.py` 过滤出差/旅游瞬时城市、拆分茶/咖啡/酒/奶茶子域（`奶茶` 不再误覆盖 `白茶`）并分离恢复标记 | Migration `0037` · **197/197 端点** · 后端 **`1160 passed`** · **6/7 套件满分 `1.0000`**（`rag-syn 0.9286→1.0000`、`pref 0.9500→1.0000` MRR `1.0`、`memory_conflict 1.0`、`knowledge_rag 1.0`） · Taboo Veto **`0.0%`** · Review **0 P0 / 3 P1 / 3 P2 全清** |
 | **`v1.2.0`** | 2026-12-26 | **🚀 AI 记忆库 2.0 + 知识库 2.0 + Harness 2.0 + 实时计量配额引擎（Migration `0037` · 第二纪元大版本，零商业定价页）**：① **记忆库 2.0**：Core/Semantic/Episodic 三层记忆、`facts.superseded_by` 习惯演进冲突自愈（绝不误覆盖禁忌）、夜间整合与轻关系图谱（`episodic_memories`、`person_relations` 强制 RLS）；② **知识库 2.0 + 高阶 RAG 2.0**：多租户私有知识库（`knowledge_docs` / `knowledge_chunks` 强制 RLS，PDF/MD/TXT/CSV 标题路径语义分块 + 双路 BM25/pgvector RRF + Rerank + 四道硬拦截）与新增 `memory_conflict` / `knowledge_rag` 两大黄金评测套件；③ **Harness 2.0**：动态最小工具集（减工具 Schema Token **`70.18%`**、预估 Cache 命中 **`84.98%`**）、Plan-Act-Verify 禁忌/证据自检、多模型分级路由与 `replay_agent_runs.py` 抽样回放门禁；④ **实时计量配额引擎**：`usage_ledger` + `tenant_quotas` 滑动窗口原子计量、软预警/硬熔断与 `/admin`「用量与配额」面板 | Migration `0037`（双库可逆） · **197/197 端点**零漂移 · 后端 **`1143 passed`** · 前端 **`177 passed`** · 全 **7 套件基准入库**（`memory_conflict 1.0` / `knowledge_rag 1.0` / Taboo Veto `0.0%`） · Review **2 P0 / 7 P1 / 4 P2 全清** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |
@@ -27,7 +55,7 @@
 | **`v1.1.2`** | 2026-12-25 | **日历 × 今日 × 待办三端彻底打通 + 类苹果闹钟/日历重复规则（Migration `0035`）**：`todos` 增 `rrule / lunar / recur_end_on / parent_todo_id / due_time`，`todo_templates` 增 `rrule / person_id`；新建 `services/recurrence.py`（`dateutil.rrule` + `lunar-python` 农历年复发与月末安全夹紧），勾选重复待办保留历史并原子防并发生成下一期（`FOR UPDATE` + `pg_advisory_xact_lock`）；前端合并为统一 `ScheduleEditSheet.vue` + 类苹果 `RecurrencePicker.vue`、释放设置页常驻模板表单、`CalendarView` 升级月/周/日程三视图+拖拽改期（单次/全部弹窗）与共享 `schedule` Store 三端秒同步 | Migration `0035`（双库可逆） · **169/169 端点**零漂移 · 后端 **`962 passed`** · 前端 **`135 passed`** · Review **2 P0 / 6 P1 / 7 P2 100% 清零** · 真机 QA **5/5 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.1`** | 2026-12-25 | **微信聊天记录 100% 合法「导入 + 导出」全链路闭环**：新建 `chat_export_parser.py` 突破 2000 字截断（支持 100k 字 / 5MB `.txt/.json/.csv/.html` 与微信多选复制文本、发言人 `me`/`other` 区分与分片直写）；新增 `POST /api/ingest/chat-export` 与 `POST /api/sync/ingest-quick`（`X-Sync-Token` 最小权限）；新建 `data_export.py` 实现单人完整档案导出（`GET /api/persons/{id}/export?format=md|json`）与全量个人数据备份导出（`GET /api/settings/export-data?format=json|md&redact=false|true`，CSV 公式注入防护与确定性脱敏）；修复 `desktop-sync` `scan_incremental()` 漏传 `watermarks` 并新增 `Cmd/Ctrl+Shift+K` OS 原生剪贴板快投；前端新增「微信记录导入」Tab + 发言人预览、`share_target` Level 2、iOS 快捷指令 3 步向导与单人/全量导出 UI | Migration `0034` · **169/169 端点**零漂移 · 后端 **`922 passed`** · 前端 **`115 passed`** · 桌面端 **`21 passed`** · Review **0 P0 / 6 P1 / 7 P2 100% 清零** · 真机 QA **4/4 PASS**（`0` console.error / `0` >=400） |
 | **`v1.1.0`** | 2026-12-24 | **极简直写、需求感知、数据与评测双中台及 Apple HIG 全站重构**（Migration `0033`–`0034`）：AI 抽取极简直写与整批软撤销（`v8_extract.md`）；人物身份小标签 `persona_tags` 与偏好加权融合 + 双依据推荐；通用知识库工具 `query_general_knowledge`（`v3_harness_task.md` / `v4_assistant.md`）；需求感知 `R1–R8` + 降温确认与静默观察（`v4_reminder.md`）；数据中台、脱敏 Bad Case 池与 24h 只读排障审计；5 套件统一评测引擎与 28 条真实实验入库（¥0.259）；全站 Apple HIG 双主题重构（C 端 4 核心页 + `/admin` 4 大中台面板）；独立 Code Review 缺陷清零与真机 QA 6/6 全 PASS | Migration `0034` · **39 表（30 强制 RLS）** · **166/166 端点**零漂移 · 后端 **`887 passed`** · 前端 **`93 passed`** · 真机 QA **`6/6 PASS`**（0 console/page/>=400 错误） |
-| **`v1.0.8`** | 2026-12-20 | **商业化门面清零与每日固定待办模板可控化（ADR-016）**：根治 Tailwind v4 与 `k-sheet-center-in` 双重偏移导致的 `1440×900` `+ 投喂` 弹窗顶部裁切；侧边栏与今日页常驻「待确认」入口（0 条温和灰态不断链）；新建 `v2_harness_task.md`（禁吐英文枚举与工程师黑话，保留 `v1` 回滚）并全站清洗开发黑话与主播绑定词；新增 `TodoTemplatesSheet.vue` 支持每日固定待办完整 CRUD + 3 套场景包一键导入（私域零售/直播运营/独立顾问）；修复 `KEmpty` `#action` 插槽、日历真农历小字、人列表窄栏换行、0 事实伪更新提示与全站人称统一为「TA」 | `ruff` 0 错 · **133 端点**无漂移 · `vue-tsc` 0 错 · 前端 `vitest` + `vite build` 通过 · Helium 子 Agent 真机复验通过 |
+| **`v1.0.8`** | 2026-12-20 | **商业化门面清零与每日固定待办模板可控化（ADR-016）**：根治 Tailwind v4 与 `k-sheet-center-in` 双重偏移导致的 `1440×900` `+ 投喂` 弹窗顶部裁切；侧边栏与今日页常驻「待确认」入口（0 条温和灰态不断链）；新建 `v2_harness_task.md`（禁吐英文枚举与工程师黑话，保留 `v1` 回滚）并全站清洗开发黑话与主播绑定词；新增 `TodoTemplatesSheet.vue` 支持每日固定待办完整 CRUD + 3 套场景包一键导入；修复 `KEmpty` `#action` 插槽、日历真农历小字、人列表窄栏换行、0 事实伪更新提示与全站人称统一为「TA」 | `ruff` 0 错 · **133 端点**无漂移 · `vue-tsc` 0 错 · 前端 `vitest` + `vite build` 通过 · Helium 子 Agent 真机复验通过 |
 | **`v1.0.7`** | 2026-12-20 | **DeepSeek Harness 亚秒级冷启动优化与常驻保活（ADR-015）**：切换至官方轻量化 `sdk-minimal` profile 并修复 `cordis.patch.yml` 旧失效语法，将加载插件从 ~90 个裁剪至 19 个；配置静态 `models` 清单彻底消除 `initialize` 阶段外网 `/models` 阻塞请求；注入 Node 22 `NODE_COMPILE_CACHE`（镜像构建期预热）；冷启压至 **~0.23s**（较 26s 提速 ~110×）、单进程 RSS 砍半（`213MB → 96MB`）；2G ECS 重新开启启动/登录预热与 1 小时常驻保活，首轮 0ms 等待 | `dsh --dump-config` 0 warning · 冷启 `0.231s` / RSS `96MB` · `ruff` 0 错 · **133 端点**无漂移 · Harness & 架构单测 `142 passed` |
 | **`v1.0.6`** | 2026-12-19 | **商业化上线冲刺与 2G ECS 首次生产部署**（原内部 `v1.5.0`）：新增租户级 AI 配额闸门（80% 软预警 + 100% 硬拦截）与一次性邀请码自助注册（Migration `0031`）；老客名单 Excel/CSV 批量导入与新手 3 步开箱引导；AI 抽取脱敏反馈回写 + 簇级递进负反馈 + 农历节令推品加权；Owner 商业运营与 AI 成本驾驶舱；DNS 级 Webhook SSRF / XLSX ZIP 炸弹 / CSV 公式注入 / prod OpenAPI 关闭 / Caddyfile 安全头加固；登录 IP 限流持久化（Migration `0032`）；`docker-compose.2g.yml` 2 核 2G 轻量化覆写与阿里云 ECS 生产部署 | Migration `0032` · **31 表（27 强制 RLS）** · **133 端点**无漂移 · 后端 **`791 passed`** · 前端 **`87 passed`** · `desktop-sync` **`8 passed`** · Hydrogen 全站复测 0×P0/P1 · Playwright E2E **`16/16`** |
 | **`v1.0.5`** | 2026-12-19 | **商业化性能与体验打磨**（原内部 `v1.4.0`，0 新增功能）：QA-001~008 全量收口；200 条批量确认单事务重构（`~110s → 53.4ms`）；全局 HTTP 连接池 + 数据库连接池升级 + 并发信号量；高频 SQL 瘦身；Harness 任务 Prompt 版本化（`v1_harness_task.md`）；`PersonDetailView` 四子组件拆分 + 路由分包 + Pinia SWR 0ms 切页缓存；`KSkeleton` 骨架屏 + 乐观更新；10 并发压测脚本（100 RPS / 100% 成功率） | Migration `0030` · 122 端点 · 后端 **`754 passed`** · 前端 **`87 passed`** · 10 并发压测 P50 `60ms` / P95 `265ms` · Playwright E2E **`16/16`** |
@@ -41,11 +69,10 @@
 
 ## 核心特性
 
-- **多模态投喂与两级降噪**：支持多图串联截图（1–10 张，前图归属与末尾 3 句自动传给续页）、一句话、≤3 分钟语音录音转写（`SenseVoiceSmall`），以及在「对话」页直接拖入产品 `.xlsx` / `.csv` 表格。纯水话与小额零散买单前置降噪，只把具备跨天记忆价值的事实、禁忌、事件与大额/账期往来送入确认队列。
-- **人工确认闸门（P0 红线）**：AI 产出的新联系人、事实、事件、往来、商品导入一律落 `pending` 态，支持盖章确认、合并待确认新人到已有联系人、行内改层级/日期/金额，以及「可能更新旧记录」冲突提示；档案页点击事实可一键打开原截图灯箱或查看原文转写。
-- **双圈层与双层画像**：区分「核心圈 / 泛客池」并提供自动升格信号检测；事实按 `meta / behavior / attitude` 三层与半衰期衰减管理，确认后异步重写 ≤150 字人物综述（`v2`）并更新 RAG 向量切片。
-- **抗干扰 RAG 与自有产品匹配**：PostgreSQL 17 + `pgvector` 混合检索 + 中文二字切词降级 + 可选 Reranker；单客偏好基于 Average Linkage 聚类与四道硬拦截（在售/限定状态、全量与同义禁忌、1.5× 预算上限、近一年送礼防重），仅落独立软建议表，绝不污染客观事实库。
-- **多端协同与安全隔离**：25 张业务表全部强制 PostgreSQL RLS（应用连库限定非 owner 角色 `keeper_app`）；同域 Cookie + CSRF；持久化 `background_jobs` 队列保障异步抽取不丢任务；提供独立只读桌面同步小助手 [`desktop-sync/`](./desktop-sync/)（`X-Sync-Token` 最小权限，远程一键吊销，绝不代发消息）。
+- **10 秒 4 合 1 极简速记与全量清洗直写**：首屏「对话」栏直接支持按住说话（实时声波律动 + 上滑取消）、多图微信聊天截图、一句话/长聊天记录自动识别及系统分享预填。所有抽取严格执行**证据校验（无依据丢弃、归属不明不猜）+ 语义去重 + 记忆 2.0 冲突消解（`superseded_by`）**后直写 `confirmed`，在对话内以弹簧摘要卡展示（禁忌/生日/金额印章红高亮，1 秒单条或整批无损撤销/编辑）。
+- **见面前 30 秒速览档案与高情商话术参谋**：档案页一屏呈现人物头卡、整人/近况双概括、⚠️ 雷区禁忌置顶红条、核心要点、推品/送礼双依据建议与 `记忆时间线 / 人情与往来 / 关联人`；内置 `v2_followup` 三风格话术抽屉（`克制直接 / 借事升温 / 带礼推品` + 5 类场景快选 + 自定义目的 + 切入思路，严格 0 禁忌穿透）。
+- **三层记忆 2.0 + 知识库 2.0 + 需求感知**：Core/Semantic/Episodic 三层记忆与轻关系图谱；多租户私有知识库 + pgvector RRF 混合检索 + 四道硬拦截商品/选礼推荐；需求感知 + 固定日历/农历重复日程统一收口在「日历（今日清单 / 月历 / 周历）」。
+- **多端原生形态与零信任隔离**：PostgreSQL 17 强制 RLS 行级隔离（应用连库限定非 owner 角色 `keeper_app`）；Web 同域 Cookie + CSRF 与移动端 Bearer Session Token 双轨兼容；内置 Capacitor iOS + Android 双端工程及独立只读桌面同步小助手 [`desktop-sync/`](./desktop-sync/)。
 
 ---
 
@@ -57,11 +84,11 @@
 |---|---|---|
 | **0** | **[`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md)** | 项目宪法与不可突破红线 |
 | **1** | **[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** | 架构总纲（v4.0）：分层规则、RLS、错误码、依赖与模块全景 |
-| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 39 张表 Schema（30 强制 RLS + 9 豁免）、索引、约束与迁移台账（v1.9） |
-| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 166 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
+| **2** | [`docs/技术架构/数据库设计.md`](./docs/技术架构/数据库设计.md) | 39 张表 Schema（30 强制 RLS + 9 豁免）、索引、约束与迁移台账 |
+| **3** | [`docs/技术架构/后端接口设计.md`](./docs/技术架构/后端接口设计.md) | 197 条 REST API 端点契约（由 `check_api_docs.py` 自动防漂移） |
 | **4** | [`docs/技术架构/接口响应规范.md`](./docs/技术架构/接口响应规范.md) | 响应信封 `{data, meta}` / `{error}` 与稳定错误码 |
-| **5** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v2.0 全仓演进路线图 |
-| **6** | [`docs/工程治理/决策落地执行记录.md`](./docs/工程治理/决策落地执行记录.md) | 各版本实测交付台账 |
+| **5** | [`docs/运维与交接/手机App双端打包指南.md`](./docs/运维与交接/手机App双端打包指南.md) | Capacitor Android `.apk`/`.aab` 与 iOS Xcode/TestFlight 完整打包手册 |
+| **6** | [`docs/工程治理/迭代路线图.md`](./docs/工程治理/迭代路线图.md) | v1.0 → v1.1 → v1.2 → v1.3 → v2.0 全仓演进路线图 |
 | **7** | [`docs/工程治理/待决策清单.md`](./docs/工程治理/待决策清单.md) | 需人工拍板与上线前待填项唯一入口 |
 | **8** | [`docs/prompts/README.md`](./docs/prompts/README.md) | 全部生效 Prompt 版本索引（改 Prompt 必建 `vN` 保留旧版回滚） |
 
@@ -70,13 +97,13 @@
 ## 技术栈
 
 ```
-前端      Vue 3 + TypeScript + Vite + Tailwind CSS 4 + 自建组件(src/ui) + reka-ui
-          + Pinia + Vue Router + FullCalendar + PWA（纸/夜双主题）
+前端与App Vue 3 + TypeScript + Vite + Tailwind CSS 4 + 自建组件(src/ui) + reka-ui
+          + Pinia + Vue Router + FullCalendar + PWA + Capacitor 9（iOS / Android 原生壳）
 后端      Python 3.13 + FastAPI + SQLModel + Alembic + APScheduler
-数据      PostgreSQL 17 + pgvector（25 张业务表强制 RLS 行级隔离 + SKIP LOCKED 持久化队列）
+数据      PostgreSQL 17 + pgvector（FORCE RLS 行级隔离 + SKIP LOCKED 持久化队列）
 模型与RAG DeepSeek deepseek-flash（主）→ 通义 qwen-vl-max（备）
           硅基流动 BAAI/bge-m3（1024 维向量）+ FunAudioLLM/SenseVoiceSmall（语音 ASR）
-助理编排  dsh --profile sdk 常驻子进程 + Cordis 插件（harness/keeper-tools/）
+助理编排  dsh --profile sdk-minimal 常驻子进程 + Cordis 插件（harness/keeper-tools/）
 桌面同步  desktop-sync/（Python 系统托盘 + 本地 3 屏配置页，只读最小权限同步）
 部署运维  Docker Compose（db / app / scheduler / web）+ Caddy（同域反代）+ pg_dump 备份恢复演练
 ```
@@ -90,10 +117,10 @@
 ├── docs/                  # 宪法、架构总纲与 4 大中文目录（产品设计/技术架构/工程治理/运维与交接）
 ├── specs/                 # 14 个板块函数级 Spec（01-auth … 14-pc-sync）
 ├── backend/               # FastAPI 后端（models / api / services / jobs / prompts / alembic / tests / scripts）
-├── frontend/              # Vue 3 + Tailwind CSS 4 + reka-ui SPA & PWA
+├── frontend/              # Vue 3 + Tailwind CSS 4 + reka-ui SPA / PWA + Capacitor (ios/ & android/)
 ├── desktop-sync/          # Win + Mac 独立只读桌面同步小助手
 ├── harness/               # dsh 工具插件与覆盖层（keeper-tools/）
-├── e2e/                   # Playwright 真浏览器验收（16 个用例，含 390×844 移动端）
+├── e2e/                   # Playwright 真浏览器验收（含 390×844 移动端）
 ├── scripts/               # 上线前只读预检 preflight_deploy.sh
 ├── dev.sh / start.sh      # 本地前台 / 后台常驻启动脚本
 ├── deploy.sh / backup.sh  # 生产部署与 pg_dump 备份脚本
@@ -102,7 +129,7 @@
 
 ---
 
-## 快速开始（本地开发）
+## 快速开始（本地开发与双端打包）
 
 ```bash
 # ① 一键启动本地开发（数据库 + 后端 8000 + 前端 5173 + 调度器）
@@ -114,6 +141,10 @@ docker compose up -d db
 cd backend && uv sync && uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 cd ../frontend && pnpm install && pnpm dev
+
+# ③ 同步手机 App 双端工程（详看 docs/运维与交接/手机App双端打包指南.md）
+cd frontend && cp .env.mobile.example .env.mobile  # 填入线上 HTTPS 地址 VITE_API_BASE
+pnpm build:mobile                                   # 构建并同步到 android/ 与 ios/
 ```
 
 手机与电脑在同一 Wi-Fi 下访问 `http://<本机局域网IP>:5173` 即可真机调试；生产上线前先跑 `./scripts/preflight_deploy.sh` 检查配置后再执行 `./deploy.sh`。
@@ -133,8 +164,8 @@ cd backend && APP_ENV=test uv run python scripts/security_audit.py
 # 桌面同步助手单测
 cd desktop-sync && uv run pytest -q && uv run ruff check .
 
-# 前端类型检查、单测与生产构建
-cd frontend && npx vue-tsc --noEmit && npm run test && npm run build
+# 前端类型检查、单测、生产构建与 Capacitor 同步
+cd frontend && npx vue-tsc --noEmit && npm run test && npm run build && npx cap sync
 
 # Playwright 真浏览器全量 E2E（跑完务必 --purge 清场）
 cd backend && uv run python scripts/seed_e2e.py
@@ -146,4 +177,4 @@ cd ../backend && uv run python scripts/seed_e2e.py --purge
 
 ## 一条铁律
 
-**人只做两件事：投喂和查看。** 任何要求用户「先整理好再录入」的设计都是失败的；任何跳过人工确认闸门让 AI 直接改写客观档案的设计都是红线违规。
+**人只做两件事：投喂和查看。** 任何要求用户「先整理好再录入」的设计都是失败的；AI 抽错比不抽更糟——无依据不落库、归属不明不乱猜、禁忌零穿透、所有自动入档内容必须支持 1 秒无损撤销。

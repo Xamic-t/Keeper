@@ -24,8 +24,8 @@ const emit = defineEmits<{ (event: 'action'): void }>()
 
 <template>
   <header class="pt-3 pb-5 @[900px]/app:pt-10 @[900px]/app:pb-6">
-    <div class="flex items-end justify-between gap-4">
-      <div class="min-w-0">
+    <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+      <div class="min-w-0 flex-1 basis-[180px]">
         <div v-if="overline" class="type-caption num text-[var(--text-tertiary)]">
           {{ overline }}
         </div>
@@ -36,7 +36,7 @@ const emit = defineEmits<{ (event: 'action'): void }>()
           {{ subtitle }}
         </p>
       </div>
-      <div v-if="actionLabel || $slots.action" class="shrink-0">
+      <div v-if="actionLabel || $slots.action" class="max-w-full shrink-0">
         <slot name="action">
           <KButton
             v-if="actionLabel"

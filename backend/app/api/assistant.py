@@ -741,6 +741,7 @@ class ActionResultOut(BaseModel):
     summary: str
     ref_id: int | None = None
     reason: str | None = None
+    meta: dict[str, Any] | None = None
 
 
 @router.post(
@@ -749,18 +750,19 @@ class ActionResultOut(BaseModel):
     summary="执行一条写操作（建待办 / 建事件 / 记事实 / 记往来）",
 )
 async def assistant_action(session: Session, payload: ActionIn) -> dict[str, Any]:
-    """白名单之外的类型直接拒（§19.7.10）。记事实只落 pending，不进档案。
-
-    返回 `ok=false` 时 `reason` 是给模型看的原因（"没认出是哪个人"），
-    模型据此反问用户，而不是硬编一个。
-
-    一轮最多 3 个写动作（§19.7.10 / `docs/40` H2）：`stream_events` 按
-    `(user_id, run_id)` 注册活跃轮，这里落库前先 `consume()` 占位，
-    超额直接返回 `ok=false` + 人话原因，不再进 `execute_actions`。
-    """
+    """白名单外动作直接拒（§19.7.10）；透出 meta.written_items 供摘要卡与 1 秒撤销。"""
     user_id = int(session.info.get("rls_user_id") or 0)
     # D-22②：预算判断在 service 里，路由只做映射
     result = await assistant_service.run_action_with_budget(
         session, user_id, payload.model_dump(exclude_none=True)
     )
-    return ok(ActionResultOut(**result.as_dict()))
+    return ok(
+        ActionResultOut(
+            type=result.type,
+            ok=result.ok,
+            summary=result.summary,
+            ref_id=result.ref_id,
+            reason=result.reason,
+            meta=result.meta,
+        )
+    )

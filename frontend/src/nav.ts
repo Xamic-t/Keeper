@@ -18,14 +18,12 @@ export interface NavItem {
   icon: string
 }
 
-/** 业务区一级菜单。桌面侧栏与手机底部 tab 共用这一份。 */
+/** 业务区一级菜单（黄金 4 Tab）。桌面侧栏与手机底部 tab 共用这一份。 */
 export const BUSINESS_NAV: NavItem[] = [
-  // 2026-12-13 用户拍板：一级菜单 5 项（对话 / 今日 / 人 / 日历 / 产品）；往来收归「人」详情页「往来」页签。
   { name: 'assistant', label: '对话', icon: 'chat' },
-  { name: 'today', label: '今日', icon: 'today' },
-  { name: 'persons', label: '人', icon: 'persons' },
+  { name: 'persons', label: '客户', icon: 'persons' },
   { name: 'calendar', label: '日历', icon: 'calendar' },
-  { name: 'products', label: '产品', icon: 'products' },
+  { name: 'settings', label: '我的', icon: 'user' },
 ]
 
 /**
@@ -33,16 +31,14 @@ export const BUSINESS_NAV: NavItem[] = [
  * 加一条必须写清"从哪进"，否则下一个人（或三个月后的我）会以为是孤儿。
  */
 export const SECONDARY_ROUTES: Record<string, string> = {
-  settings: '左下角账号区「设置」',
-  person: '「人」列表点进详情（内含「往来」页签）',
-  ledger: '深链接兼容页（往来主入口已收归「人」详情页「往来」页签）',
-  admin: '左下角账号区「管理后台」（仅 owner）',
-  // 投喂不再占 tab：手机右下悬浮按钮，桌面侧栏顶部主按钮（快捷键 N）
-  ingest: '手机右下「投喂」悬浮按钮 / 桌面侧栏顶部「投喂」（快捷键 N）',
-  // 「确认」是流程态，不是常驻导航：收进今日页的待确认区块
-  confirm: '今日页「待确认」区块 / 对话里的待确认卡',
-  // 待办主入口已合并到今日页，/todos 保留作深链接引导页（ARCHITECTURE §23.10）
-  todos: '深链接兼容页（引导前往「今日」待办）',
+  products: '「我的 → 我的产品与资料库」入口',
+  person: '「客户」列表点进详情（见面前 30 秒速览）',
+  today: '兼容重定向至「日历 → 今日清单」',
+  ledger: '深链接兼容页（人情与往来主入口在「客户」详情页）',
+  admin: '「我的 → 账号与安全 → 管理后台」（仅 owner）',
+  ingest: '快捷投喂入口（对话页 4 合 1 输入栏 / 桌面快捷键 N）',
+  confirm: '历史待确认兼容页（现已全量清洗直写 + 摘要卡秒撤）',
+  todos: '深链接兼容页（引导前往「日历 → 今日清单」）',
 }
 
 /**

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { api, ApiError, onUnauthorized } from './client'
+import { api, ApiError, getAuthHeaders, onUnauthorized, resolveApiUrl } from './client'
 import { disableDemo, enableDemo } from '@/demo/flag'
+import { clearBearerToken, getBearerToken, setBearerToken } from '@/lib/native'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -11,10 +12,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('api client', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllGlobals()
     onUnauthorized(() => undefined)
     disableDemo()
+    await clearBearerToken()
     window.history.pushState({}, '', '/')
   })
 
@@ -129,5 +131,47 @@ describe('api client', () => {
       message: '请求超时，请重试',
     })
     vi.useRealTimers()
+  })
+
+  it('resolveApiUrl 在 Web 保持同源 /api，配置 VITE_API_BASE 时拼接远端绝对地址', () => {
+    expect(resolveApiUrl('/health', '')).toBe('/api/health')
+    expect(resolveApiUrl('/api/conversation/turn/stream', '')).toBe(
+      '/api/conversation/turn/stream',
+    )
+    expect(resolveApiUrl('/health', 'https://akra.example.com/')).toBe(
+      'https://akra.example.com/api/health',
+    )
+    expect(resolveApiUrl('/api/conversation/turn/stream', 'https://akra.example.com')).toBe(
+      'https://akra.example.com/api/conversation/turn/stream',
+    )
+  })
+
+  it('设置 Bearer Token 后自动注入 Authorization 请求头，401 时自动清空 Token', async () => {
+    await setBearerToken('mob-token-xyz')
+    expect(getAuthHeaders()).toMatchObject({ Authorization: 'Bearer mob-token-xyz' })
+
+    const okFetch = vi.fn().mockResolvedValue(jsonResponse({ data: { ok: true } }))
+    vi.stubGlobal('fetch', okFetch)
+    await api.get('/auth/me')
+    expect(okFetch).toHaveBeenCalledWith(
+      '/api/auth/me',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer mob-token-xyz' }),
+      }),
+    )
+
+    window.history.pushState({}, '', '/persons')
+    const failFetch = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse({ error: { code: 'UNAUTHENTICATED', message: '令牌失效' } }, 401),
+      )
+    vi.stubGlobal('fetch', failFetch)
+    const unauthorized = vi.fn()
+    onUnauthorized(unauthorized)
+
+    await expect(api.get('/persons')).rejects.toBeInstanceOf(ApiError)
+    expect(getBearerToken()).toBeNull()
+    expect(unauthorized).toHaveBeenCalledTimes(1)
   })
 })

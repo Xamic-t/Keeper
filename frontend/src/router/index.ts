@@ -20,7 +20,7 @@ type DocumentWithViewTransition = Document & {
 
 export type TransitionDirection = 'tab' | 'forward' | 'back'
 
-const DETAIL_ROUTES = new Set(['person', 'confirm', 'settings', 'todos', 'ledger', 'ingest'])
+const DETAIL_ROUTES = new Set(['person', 'confirm', 'products', 'todos', 'ledger', 'ingest'])
 
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -248,9 +248,13 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue') },
-    // D-26：首页 = 对话。今日清单退到 /today，仍是一级菜单。
+    // 首页 = 对话；/today 兼容重定向至「日历 → 今日清单」
     { path: '/', name: 'assistant', component: () => import('@/views/AssistantChatView.vue') },
-    { path: '/today', name: 'today', component: () => import('@/views/TodayView.vue') },
+    {
+      path: '/today',
+      name: 'today',
+      redirect: (to) => ({ name: 'calendar', query: { ...to.query, view: 'today' } }),
+    },
     { path: '/ingest', name: 'ingest', component: () => import('@/views/IngestView.vue') },
     { path: '/persons', name: 'persons', component: () => import('@/views/PersonsView.vue') },
     {
@@ -273,8 +277,8 @@ const router = createRouter({
     },
     // 旧链接兼容：/assistant 直接回到首页，不留重复入口
     { path: '/assistant', redirect: { name: 'assistant' } },
-    // PWA Share Target 降级兜底：若以 GET 访问 /share-target，保留参数转入投喂页
-    { path: '/share-target', redirect: (to) => ({ name: 'ingest', query: to.query }) },
+    // PWA / 原生系统分享直达首页 4 合 1 输入栏
+    { path: '/share-target', redirect: (to) => ({ name: 'assistant', query: to.query }) },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })

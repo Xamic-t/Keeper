@@ -3,7 +3,7 @@
  * 统一复用 `@/api/client`（自动携带 Cookie 与 X-CSRF-Token、401 统一跳转、超时保护）。
  */
 
-import { api, ApiError, handleUnauthorized } from '@/api/client'
+import { api, ApiError, getAuthHeaders, handleUnauthorized, resolveApiUrl } from '@/api/client'
 import type {
   BadCasePromotePayload,
   BadCasePromoteResult,
@@ -116,9 +116,10 @@ export async function downloadEvalExport(
 ): Promise<string> {
   const qs = new URLSearchParams({ format })
   if (baselineId != null && baselineId > 0) qs.set('baseline_id', String(baselineId))
-  const res = await fetch(`/api/admin/eval/runs/${runId}/export?${qs.toString()}`, {
+  const res = await fetch(resolveApiUrl(`/admin/eval/runs/${runId}/export?${qs.toString()}`), {
     method: 'GET',
     credentials: 'include',
+    headers: getAuthHeaders(),
   })
   if (!res.ok) {
     if (res.status === 401) handleUnauthorized()

@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import { useRoute, useRouter } from 'vue-router'
 
 import OfflineDraftBanner from '@/components/OfflineDraftBanner.vue'
+import { BRAND_NAME_EN, BRAND_NAME_ZH } from '@/config/brand'
+import { triggerHaptic } from '@/lib/native'
 import { BUSINESS_NAV } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
@@ -26,18 +28,19 @@ const isOwner = computed(() => auth.user?.role === 'owner')
 const activeNav = computed(() => {
   const name = String(route.name ?? 'assistant')
   if (name === 'person') return 'persons'
-  if (name === 'confirm') return 'today'
+  if (name === 'today' || name === 'confirm') return 'calendar'
+  if (name === 'products') return 'settings'
   return name
 })
 
 const hideFab = computed(() => {
   const name = String(route.name ?? '')
-  return name === 'assistant' || name === 'confirm' || name === 'ingest'
+  return name === 'assistant' || name === 'confirm' || name === 'ingest' || name === 'settings'
 })
 
 const hideMobileTopBar = computed(() => {
   const name = String(route.name ?? '')
-  return name === 'person' || name === 'confirm' || name === 'assistant'
+  return name === 'person' || name === 'confirm' || name === 'assistant' || name === 'settings'
 })
 
 const isFullHeightPage = computed(() => String(route.name ?? '') === 'assistant')
@@ -255,12 +258,13 @@ onUnmounted(() => {
     <aside
       class="hidden w-[240px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 pt-5 pb-4 @[900px]/app:flex"
     >
-      <div class="flex items-center justify-between px-2.5 pb-4">
+      <div class="flex items-baseline justify-between px-2.5 pb-4">
         <RouterLink
           :to="{ name: 'assistant' }"
-          class="type-title-3 tracking-[-0.02em] text-[var(--text-primary)]"
+          class="flex items-baseline gap-1.5 tracking-[-0.02em] text-[var(--text-primary)]"
         >
-          Keeper
+          <span class="type-title-3">{{ BRAND_NAME_ZH }}</span>
+          <span class="text-[11.5px] font-medium text-[var(--text-tertiary)]">{{ BRAND_NAME_EN }}</span>
         </RouterLink>
         <span class="num text-[12px] text-[var(--text-tertiary)]">{{ todayShort }}</span>
       </div>
@@ -273,7 +277,7 @@ onUnmounted(() => {
         >
           <span class="flex items-center gap-2">
             <KIcon name="plus" :size="16" :stroke-width="2.2" />
-            <span>投喂</span>
+            <span>速记 / 投喂</span>
           </span>
           <kbd class="rounded-[5px] bg-white/20 px-1.5 font-mono text-[11px] font-medium">
             N
@@ -350,12 +354,6 @@ onUnmounted(() => {
 
         <div class="mt-1 flex flex-wrap gap-0.5 px-1">
           <RouterLink
-            :to="{ name: 'settings' }"
-            class="rounded-[6px] px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
-          >
-            设置
-          </RouterLink>
-          <RouterLink
             v-if="isOwner"
             :to="{ name: 'admin' }"
             class="rounded-[6px] px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
@@ -378,10 +376,14 @@ onUnmounted(() => {
       <!-- 手机磨砂精简顶栏 -->
       <header
         v-if="!hideMobileTopBar"
-        class="hig-chrome flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 @[900px]/app:hidden"
+        class="hig-chrome akra-safe-top flex min-h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 @[900px]/app:hidden"
       >
-        <RouterLink :to="{ name: 'assistant' }" class="type-title-3 text-[var(--text-primary)]">
-          Keeper
+        <RouterLink
+          :to="{ name: 'assistant' }"
+          class="flex items-baseline gap-1.5 text-[var(--text-primary)]"
+        >
+          <span class="type-title-3">{{ BRAND_NAME_ZH }}</span>
+          <span class="text-[11px] font-medium text-[var(--text-tertiary)]">{{ BRAND_NAME_EN }}</span>
         </RouterLink>
         <div class="flex items-center">
           <button
@@ -400,14 +402,6 @@ onUnmounted(() => {
           >
             后台
           </RouterLink>
-          <RouterLink
-            :to="{ name: 'settings' }"
-            aria-label="设置"
-            title="设置"
-            class="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <KIcon name="gear" :size="19" />
-          </RouterLink>
         </div>
       </header>
 
@@ -424,25 +418,25 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <!-- 手机右下悬浮「＋ 投喂」药丸按钮 -->
+    <!-- 手机右下悬浮「＋ 记一笔」药丸按钮（仅在客户/日历页展示） -->
     <button
       v-if="!hideFab"
       type="button"
-      aria-label="投喂"
+      aria-label="记一笔"
       class="k-tactile fixed right-4 bottom-[calc(74px+env(safe-area-inset-bottom))] z-30 flex h-[48px] items-center gap-1.5 rounded-full bg-[var(--accent)] pr-5 pl-4 text-[15px] font-semibold text-white shadow-[var(--shadow-popover)] @[900px]/app:hidden"
       @click="openIngest"
     >
       <KIcon name="plus" :size="19" :stroke-width="2.4" />
-      <span>投喂</span>
+      <span>记一笔</span>
     </button>
 
-    <KSheet v-model:open="ingestOpen" title="投喂" center>
+    <KSheet v-model:open="ingestOpen" title="速记 / 投喂" center>
       <IngestPanel v-if="ingestMounted" @navigate-confirm="ingestOpen = false" />
     </KSheet>
 
     <SearchSheet v-if="searchMounted" v-model:open="searchOpen" />
 
-    <!-- 手机底部 5 tab 磨砂导航（无 pending 红标 + 底部胶囊滑块） -->
+    <!-- 手机底部 4 tab 磨砂导航（对话 / 客户 / 日历 / 我的，无 pending 红标 + 弹簧滑块） -->
     <nav
       ref="mobileNavRef"
       aria-label="主导航"
@@ -466,6 +460,7 @@ onUnmounted(() => {
             ? 'text-[var(--accent)]'
             : 'text-[var(--text-tertiary)]'
         "
+        @click="triggerHaptic('selection')"
       >
         <KIcon
           :name="item.icon as IconName"

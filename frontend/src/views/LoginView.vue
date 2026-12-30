@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/client'
+import { BRAND_NAME_EN, BRAND_NAME_ZH, BRAND_SLOGAN } from '@/config/brand'
 import { enableDemo } from '@/demo/flag'
 import { useAuthStore } from '@/stores/auth'
 import { KButton, KInput, KSegmented } from '@/ui'
@@ -51,7 +52,7 @@ async function submit() {
         password: password.value,
         display_name: displayName.value.trim() || undefined,
       })
-      void router.push({ name: 'today' })
+      void router.push({ name: 'assistant' })
       return
     }
     await auth.login(username.value, password.value)
@@ -72,19 +73,24 @@ async function submit() {
 
 function startDemo() {
   enableDemo()
-  void router.push({ name: 'today', query: { demo: '1' } })
+  void router.push({ name: 'assistant', query: { demo: '1' } })
 }
 </script>
 
 <template>
-  <div class="flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-5 py-10 text-[var(--text-primary)]">
+  <div class="akra-safe-top akra-safe-bottom flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-5 py-10 text-[var(--text-primary)]">
     <div class="w-full max-w-[380px]">
       <header class="mb-7 text-center">
-        <h1 class="type-large-title text-[var(--text-primary)]">
-          Keeper
-        </h1>
+        <div class="inline-flex items-baseline gap-2">
+          <h1 class="type-large-title text-[var(--text-primary)]">
+            {{ BRAND_NAME_ZH }}
+          </h1>
+          <span class="text-[14px] font-medium tracking-wide text-[var(--text-tertiary)]">
+            {{ BRAND_NAME_EN }}
+          </span>
+        </div>
         <p class="type-subhead mt-2 text-[var(--text-secondary)]">
-          人只做两件事：投喂，和查看。
+          {{ BRAND_SLOGAN }}
         </p>
       </header>
 
@@ -106,7 +112,7 @@ function startDemo() {
           v-model="inviteCode"
           label="邀请码"
           autocomplete="off"
-          placeholder="例如 KPR-XXXX-XXXX"
+          placeholder="例如 AKR-XXXX-XXXX"
           data-testid="invite-code-input"
         />
 

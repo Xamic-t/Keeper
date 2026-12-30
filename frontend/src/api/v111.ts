@@ -8,7 +8,9 @@ import {
   api,
   ApiError,
   type ApiErrorShape,
+  getAuthHeaders,
   handleUnauthorized,
+  resolveApiUrl,
 } from '@/api/client'
 import type {
   ChatExportFileIn,
@@ -88,9 +90,10 @@ async function downloadAttachment(
 
   let response: Response
   try {
-    response = await fetch(`/api${path}${buildQueryString(query)}`, {
+    response = await fetch(resolveApiUrl(`${path}${buildQueryString(query)}`), {
       method: 'GET',
       credentials: 'include',
+      headers: getAuthHeaders(),
       signal: controller.signal,
     })
   } catch (err) {
@@ -190,7 +193,7 @@ export const v111Api = {
   }): Promise<DownloadResult> {
     const stamp = new Date().toISOString().slice(0, 10)
     const suffix = options.redact ? '-redacted' : ''
-    const fallback = `keeper-backup-${stamp}${suffix}.${options.format}`
+    const fallback = `akra-backup-${stamp}${suffix}.${options.format}`
     return downloadAttachment(
       '/settings/export-data',
       { format: options.format, redact: options.redact },

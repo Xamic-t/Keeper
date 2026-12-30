@@ -68,14 +68,21 @@ const STAGES = [
 ]
 
 const ROLE_LABELS: Record<string, string> = {
-  customer: '客户',
-  ge_jie: '哥姐',
-  dealer: '经销商',
-  supplier: '供应商',
+  老板: '老板',
+  领导: '领导',
+  贵人: '贵人',
+  大客户: '大客户',
+  合作伙伴: '合作伙伴',
   decision_maker: '决策人',
+  customer: '客户',
+  supplier: '供应商',
+  dealer: '渠道伙伴',
   end_user: '终端用户',
+  ge_jie: '核心贵人',
 }
-const ROLE_OPTIONS = Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label }))
+const ROLE_OPTIONS = Object.entries(ROLE_LABELS)
+  .filter(([value]) => value !== 'ge_jie')
+  .map(([value, label]) => ({ value, label }))
 
 const SUBJECT_OPTIONS = [
   { value: 'personal', label: '个人' },

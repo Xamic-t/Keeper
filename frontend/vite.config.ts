@@ -13,15 +13,16 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icons/apple-touch-icon.png'],
       manifest: {
-        name: 'Keeper · 私域关系维护',
-        short_name: 'Keeper',
-        description: '记住该记住的，提醒该提醒的。',
+        name: '向上管理 · Akra',
+        short_name: '向上管理',
+        description:
+          '面向职场向上管理与高价值关系维护的私人记忆助手：语音、截图、文字随手录入，自动清洗去重成档，见面前 30 秒看懂忌讳与近况。',
         lang: 'zh-CN',
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        theme_color: '#F6F4EF',
-        background_color: '#F6F4EF',
+        theme_color: '#F5F5F7',
+        background_color: '#F5F5F7',
         share_target: {
           action: '/share-target',
           method: 'POST',

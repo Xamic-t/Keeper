@@ -13,6 +13,7 @@ import { useRouter } from 'vue-router'
 
 import { fetchAdminUsers } from '@/api/adminHub'
 import type { AdminUserOut } from '@/api/types'
+import { BRAND_NAME_ZH } from '@/config/brand'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { KIcon, KSegmented, KSheet, type SegmentedOption } from '@/ui'
@@ -115,7 +116,7 @@ onMounted(async () => {
       <div class="admin-chrome-inner">
         <div class="brand-row">
           <KIcon name="shield" :size="16" class="brand-icon" />
-          <span class="brand-name">Keeper 中台</span>
+          <span class="brand-name">{{ BRAND_NAME_ZH }} 中台</span>
           <span class="brand-owner hidden sm:inline">
             · {{ auth.user?.display_name || auth.user?.username }}
           </span>

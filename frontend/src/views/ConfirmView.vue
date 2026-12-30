@@ -373,7 +373,7 @@ async function submitMergePerson(pendingId: number) {
     await api.post(`/confirmations/persons/${pendingId}/merge`, { target_person_id: targetId })
     mergingPersonId.value = null
     mergeTargetId.value = null
-    toast.success('已合并到已有联系人，待确认条目已一并迁移')
+    toast.success('已合并到已有联系人，历史条目已一并迁移')
     await load()
     void loadPersons().catch(() => undefined)
   } catch (err) {
@@ -535,8 +535,8 @@ const factTotal = computed(() =>
 
 const headerSubtitle = computed(() =>
   totalCount.value > 0
-    ? `还有 ${totalCount.value} 条。看一眼出处，对就记下。`
-    : '都处理完了。',
+    ? `还有 ${totalCount.value} 条历史待核对或归属待定条目，核对后即可归档。`
+    : '已全部归档，当前无待核对条目。',
 )
 
 onMounted(async () => {
@@ -548,15 +548,17 @@ onUnmounted(clearTimers)
 
 <template>
   <div class="mx-auto max-w-[720px]">
-    <!-- 返回今日 -->
-    <div class="flex h-11 items-center -ml-2 pt-1 @[900px]/app:pt-6">
+    <!-- 返回日历 -->
+    <div
+      class="akra-safe-top sticky top-0 z-10 -mx-2 flex min-h-[48px] items-center bg-[var(--bg-canvas)]/95 backdrop-blur-md @[900px]/app:static @[900px]/app:bg-transparent @[900px]/app:pt-6 @[900px]/app:backdrop-blur-none"
+    >
       <button
         type="button"
-        class="inline-flex items-center gap-0.5 rounded-[8px] px-2 py-1.5 text-[14.5px] text-ink-2 hover:bg-line hover:text-ink"
+        class="inline-flex min-h-[44px] items-center gap-0.5 rounded-[8px] px-2 py-1.5 text-[14.5px] text-ink-2 hover:bg-line hover:text-ink"
         @click="router.push({ name: 'today' })"
       >
         <KIcon name="back" :size="19" />
-        <span>今日</span>
+        <span>日历</span>
       </button>
     </div>
 
@@ -576,7 +578,7 @@ onUnmounted(clearTimers)
     <div
       class="mb-4 rounded-[var(--radius-md)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--text-primary)]"
     >
-      v1.1.0 起，AI 抽取结果默认直接自动入档，你可在「今日」或档案页通过提示条一键撤销。本页仅保留历史待审与异常项兜底处理。
+      已升级为零确认自动入档：语音、截图或文字随手录入后会自动清洗去重并直接写入客户档案，可在「今日」或档案页通过提示条一键撤销。本页仅保留历史兼容入口，用于处理少量归属待定或历史待核对条目。
     </div>
 
     <div v-if="!rawInputId" class="mb-4 max-w-[260px]">
@@ -920,8 +922,8 @@ onUnmounted(clearTimers)
 
     <KEmpty
       v-else
-      title="今天的新记录都盖过章了。"
-      description="投喂截图或记一句话后，AI 抽到的事实会出现在这里。"
+      title="当前没有待核对的历史条目"
+      description="新录入的语音、截图或文字会自动整理并直接写入客户档案；如需撤回，可在「今日」或客户档案页的提示条一键撤销。"
       class="py-16"
     >
       <template #icon>

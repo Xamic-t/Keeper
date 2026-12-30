@@ -63,6 +63,7 @@ class RawInputOut(BaseModel):
     extraction_log_id: int | None = None
     auto_applied_count: int = 0
     applied_summary: dict[str, Any] | None = None
+    written_items: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     processed_at: datetime | None = None
 
@@ -82,6 +83,7 @@ def _raw_input_out(row: Any, ext_meta: dict[str, Any] | None = None) -> RawInput
         extraction_log_id=meta.get("extraction_log_id"),
         auto_applied_count=int(meta.get("auto_applied_count") or 0),
         applied_summary=meta.get("applied_summary"),
+        written_items=list(meta.get("written_items") or []),
         created_at=row.created_at,
         processed_at=row.processed_at,
     )

@@ -88,14 +88,27 @@ function resetListScroll(): void {
 
 const CORE_SOFT_LIMIT = 50
 const PRESET_BATCH_TAGS = [
-  '企业老板',
-  '公司老板娘',
-  '企业高管',
-  '宝妈',
+  '老板',
+  '直属领导',
+  '核心决策人',
+  '贵人',
+  '大客户',
+  '合作伙伴',
+  '资源方',
+  '同行',
   '长辈',
-  '投资人',
-  '创业者',
-  '自由职业',
+]
+
+const PRIORITY_ROLE_ORDER = [
+  '老板',
+  '直属领导',
+  '领导',
+  '核心决策人',
+  '决策人',
+  '贵人',
+  '大客户',
+  '合作伙伴',
+  '资源方',
 ]
 
 const stageLabels: Record<string, string> = {
@@ -148,7 +161,7 @@ const tagOptions = computed(() => {
 })
 
 const tagFilterOptions = computed(() => [
-  { label: '全部人', value: '' },
+  { label: '全部客户', value: '' },
   ...tagOptions.value,
 ])
 
@@ -159,7 +172,14 @@ const personaTagOptions = computed(() => {
       if (t) seen.add(t)
     }
   }
-  return [...seen]
+  return [...seen].sort((a, b) => {
+    const ia = PRIORITY_ROLE_ORDER.indexOf(a)
+    const ib = PRIORITY_ROLE_ORDER.indexOf(b)
+    if (ia !== -1 && ib !== -1) return ia - ib
+    if (ia !== -1) return -1
+    if (ib !== -1) return 1
+    return 0
+  })
 })
 
 /** 搜索时合并后端结果与本地缓存中的拼音首字母命中（例如输入 wj 瞬搜「王姐」）。 */
@@ -364,7 +384,7 @@ async function submitBatchTags(): Promise<void> {
     showBatchTagSheet.value = false
     selectedIds.value = []
     selectMode.value = false
-    toast.success(`已批量更新 ${res.updated_count} 位联系人的标签`)
+    toast.success(`已批量更新 ${res.updated_count} 位客户的标签`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '批量更新标签失败')
   } finally {
@@ -379,7 +399,7 @@ async function openDuplicatesModal(): Promise<void> {
   try {
     duplicates.value = await v118Api.findDuplicatePersons()
   } catch (err) {
-    duplicatesError.value = err instanceof Error ? err.message : '扫描重复联系人失败'
+    duplicatesError.value = err instanceof Error ? err.message : '扫描重复客户失败'
   } finally {
     duplicatesLoading.value = false
   }
@@ -495,7 +515,7 @@ async function load(opts?: { silent?: boolean }) {
     poolCount.value = personsStore.poolCount
   } catch (err) {
     if (!hasCached) items.value = []
-    listError.value = err instanceof Error ? err.message : '人没取到，刷新试试'
+    listError.value = err instanceof Error ? err.message : '客户列表没取到，刷新试试'
   } finally {
     loading.value = false
   }
@@ -587,7 +607,7 @@ async function create() {
     })
     nickname.value = ''
     showCreate.value = false
-    toast.success('已新建联系人')
+    toast.success('已新建客户档案')
     await Promise.all([load(), loadTags()])
   } catch (err) {
     createError.value = err instanceof Error ? err.message : '创建失败'
@@ -647,8 +667,8 @@ defineExpose({
     <header class="pt-2.5 pb-4 @[900px]/app:pt-10 @[900px]/app:pb-[18px]">
       <div class="flex items-end justify-between gap-3">
         <div>
-          <h1 class="font-serif text-[32px] font-bold leading-[1.15] text-ink @[900px]/app:text-[28px]">
-            人
+          <h1 class="type-large-title text-[var(--text-primary)]">
+            客户
           </h1>
           <p class="num mt-1.5 flex flex-wrap items-center gap-x-2.5 text-[13px] text-ink-2">
             <span class="whitespace-nowrap">核心圈 {{ coreCount }} 位</span>
@@ -814,8 +834,8 @@ defineExpose({
         <input
           v-model="keyword"
           type="search"
-          placeholder="搜昵称、别名或拼音首字母（如 wj）"
-          aria-label="搜昵称或别名"
+          placeholder="搜称呼、别名或拼音首字母（如 cz）"
+          aria-label="搜客户称呼或别名"
           class="min-w-0 flex-1 border-0 bg-transparent text-[14.5px] text-ink outline-none placeholder:text-ink-3"
         />
       </label>
@@ -863,7 +883,7 @@ defineExpose({
         variant="chip"
         :active="Boolean(tagFilter)"
         :options="tagFilterOptions"
-        placeholder="全部人"
+        placeholder="全部客户"
         option-test-id="tag-filter-option"
         data-testid="tag-filter"
         @update:model-value="(v) => { tagFilter = String(v ?? '') }"
@@ -993,17 +1013,17 @@ defineExpose({
 
     <KEmpty
       v-else
-      :title="tagFilter ? '没有这个标签的人' : circle === 'pool' ? '泛客池还是空的' : '核心圈还没有人'"
-      :description="tagFilter ? '换个标签看看' : '先建一个人，或者直接投喂截图让系统认出来'"
+      :title="tagFilter ? '没有这个标签的客户' : circle === 'pool' ? '泛客池还是空的' : '核心圈还没有客户'"
+      :description="tagFilter ? '换个标签看看' : '先新建一位客户，或直接语音、截图随手记让系统自动归档'"
     />
 
-    <!-- 新建联系人抽屉 -->
-    <KSheet v-model:open="showCreate" title="新建联系人">
+    <!-- 新建客户抽屉 -->
+    <KSheet v-model:open="showCreate" title="新建客户">
       <form id="create-person-form" class="space-y-4" @submit.prevent="create">
         <KInput
           v-model="nickname"
           label="称呼"
-          placeholder="比如「王姐」"
+          placeholder="比如「陈总」「王总监」"
           maxlength="50"
           :error="createError"
         />
@@ -1036,7 +1056,7 @@ defineExpose({
         <KInput
           v-model="batchAddInput"
           label="添加身份小标签（逗号分隔）"
-          placeholder="如：企业老板，老客户"
+          placeholder="如：老板，核心决策人，大客户"
         />
         <div class="flex flex-wrap gap-1.5">
           <button
@@ -1052,7 +1072,7 @@ defineExpose({
         <KInput
           v-model="batchRemoveInput"
           label="移除身份小标签（可选，逗号分隔）"
-          placeholder="填写要从已选人移除的标签"
+          placeholder="填写要从已选客户移除的标签"
         />
       </div>
       <template #footer>
@@ -1063,8 +1083,8 @@ defineExpose({
       </template>
     </KSheet>
 
-    <!-- 重复联系人查重与无损合并抽屉（v1.1.8） -->
-    <KSheet v-model:open="showDuplicates" title="重复联系人查重与无损合并">
+    <!-- 重复客户查重与无损合并抽屉（v1.1.8） -->
+    <KSheet v-model:open="showDuplicates" title="重复客户查重与无损合并">
       <div v-if="duplicatesLoading" class="flex items-center justify-center py-8">
         <KSpinner />
       </div>
@@ -1072,7 +1092,7 @@ defineExpose({
         {{ duplicatesError }}
       </div>
       <div v-else-if="!duplicates.length" class="py-6 text-center text-[13.5px] text-ink-2">
-        未发现疑似重复的联系人档案。
+        未发现疑似重复的客户档案。
       </div>
       <div v-else class="divide-y divide-line">
         <div

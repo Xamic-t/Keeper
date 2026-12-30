@@ -660,7 +660,7 @@ onMounted(() => {
         >
           <KEmpty
             title="今天清清爽爽"
-            description="没有待处理的感知提醒或待办，安心准备下播或去和客户聊聊天。"
+            description="今天暂无急需跟进的事项，可随时回「对话」记一笔。"
           />
         </div>
 

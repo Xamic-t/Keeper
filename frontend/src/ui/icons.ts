@@ -160,6 +160,27 @@ export const ICONS = {
     { tag: 'path', attrs: { d: 'M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z' } },
     { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.5 } },
   ],
+  user: [
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 8.75 } },
+    { tag: 'circle', attrs: { cx: 12, cy: 9.5, r: 2.75 } },
+    { tag: 'path', attrs: { d: 'M6.8 18.4c1.1-2.3 3-3.4 5.2-3.4s4.1 1.1 5.2 3.4' } },
+  ],
+  sliders: [
+    { tag: 'path', attrs: { d: 'M4 7h3M11 7h9M4 12h9M17 12h3M4 17h5M13 17h7' } },
+    { tag: 'circle', attrs: { cx: 9, cy: 7, r: 2 } },
+    { tag: 'circle', attrs: { cx: 15, cy: 12, r: 2 } },
+    { tag: 'circle', attrs: { cx: 11, cy: 17, r: 2 } },
+  ],
+  'chevron-right': [{ tag: 'path', attrs: { d: 'm9.5 6 6 6-6 6' } }],
+  archive: [
+    { tag: 'rect', attrs: { x: 3.5, y: 4.5, width: 17, height: 4, rx: 1.2 } },
+    { tag: 'path', attrs: { d: 'M5 8.5v9.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5' } },
+    { tag: 'path', attrs: { d: 'M10 12.5h4' } },
+  ],
+  sparkles: [
+    { tag: 'path', attrs: { d: 'M12 3.5 13.6 8.4 18.5 10 13.6 11.6 12 16.5 10.4 11.6 5.5 10 10.4 8.4z' } },
+    { tag: 'path', attrs: { d: 'M18.5 15.5v3M17 17h3M6 16v2.5M4.75 17.25h2.5' } },
+  ],
 } as const satisfies Record<string, readonly SvgPrimitive[]>
 
 export type IconName = keyof typeof ICONS

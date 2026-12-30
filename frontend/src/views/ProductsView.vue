@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { api } from '@/api/client'
+import { api, getAuthHeaders, resolveApiUrl } from '@/api/client'
 import type {
   ProductImportConfirmOut,
   ProductImportPreview,
@@ -43,6 +43,34 @@ const SECTION_TABS = [
 const products = ref<ProductOut[]>(productsStore.listLoaded ? productsStore.items : [])
 const loading = ref(!productsStore.listLoaded)
 const statusFilter = ref<'all' | ProductStatus>('all')
+const downloadingTemplate = ref(false)
+
+async function downloadProductTemplate() {
+  if (downloadingTemplate.value) return
+  downloadingTemplate.value = true
+  try {
+    const response = await fetch(resolveApiUrl('/products/import/template'), {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    })
+    if (!response.ok) {
+      throw new Error(`模板下载失败（HTTP ${response.status}）`)
+    }
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'akra-products-template.xlsx'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '模板下载失败，请稍后重试')
+  } finally {
+    downloadingTemplate.value = false
+  }
+}
 const keyword = ref('')
 const busyId = ref<number | null>(null)
 
@@ -633,13 +661,15 @@ onMounted(() => {
             <span>{{ importBusy ? '解析中…' : '选择 Excel / CSV 文件' }}</span>
             <input type="file" accept=".xlsx,.csv" class="hidden" :disabled="importBusy" @change="onPickImportFile" />
           </label>
-          <a
-            href="/api/products/import/template"
-            download
-            class="text-[13.5px] text-ink-2 underline underline-offset-4 hover:text-ink"
+          <button
+            type="button"
+            class="min-h-[44px] text-[13.5px] text-ink-2 underline underline-offset-4 hover:text-ink disabled:opacity-50"
+            :disabled="downloadingTemplate"
+            data-testid="product-import-template-btn"
+            @click="downloadProductTemplate"
           >
-            下载 3 行标准模板 (.xlsx)
-          </a>
+            {{ downloadingTemplate ? '正在下载模板…' : '下载 3 行标准模板 (.xlsx)' }}
+          </button>
         </div>
       </div>
 

@@ -1301,6 +1301,16 @@ async def revoke_fact(session: AsyncSession, fact_id: int, user_id: int) -> Conf
     }
     fact.status = "revoked"
     session.add(fact)
+    # 若该事实曾替代过旧习惯（superseded_by），撤销时仅恢复 confirmed 态旧事实并重算向量
+    restored_rows = (
+        await session.execute(
+            update(Fact)
+            .where(Fact.superseded_by == fact_id, Fact.status == "confirmed")
+            .values(superseded_by=None)
+            .returning(Fact.id)
+        )
+    ).scalars().all()
+    restored_ids = [int(rid) for rid in restored_rows if rid is not None]
     await session.execute(
         delete(VectorChunk).where(
             VectorChunk.source_type == "fact",
@@ -1327,6 +1337,8 @@ async def revoke_fact(session: AsyncSession, fact_id: int, user_id: int) -> Conf
         category=fact.category,
     )
     await session.commit()
+    if restored_ids:
+        await rag.schedule_index_facts_batch(user_id, restored_ids)
     profile_service.mark_summary_dirty(user_id, fact.person_id)
     return ConfirmResult(fact_id=fact_id, status="revoked", cascaded={"kind": "fact"})
 
@@ -1451,6 +1463,30 @@ async def get_extraction_detail(session: AsyncSession, log_id: int) -> dict[str,
         .all()
     )
     parsed = log_row.parsed_output if isinstance(log_row.parsed_output, dict) else {}
+    pids = {
+        pid
+        for pid in (
+            *(f.person_id for f in facts),
+            *(e.person_id for e in events),
+            *(item.person_id for item in ledgers),
+        )
+        if pid is not None
+    }
+    person_names: dict[int, str] = {}
+    if pids:
+        name_rows = (
+            await session.execute(select(Person.id, Person.nickname).where(Person.id.in_(pids)))
+        ).all()
+        person_names = {int(row[0]): str(row[1]) for row in name_rows if row[0] is not None}
+
+    from app.services import extract as extract_service
+
+    written_items = extract_service.build_written_items(
+        [f for f in facts if f.status != "revoked"],
+        [e for e in events if e.status != "revoked"],
+        [item for item in ledgers if item.status != "revoked"],
+        person_names=person_names,
+    )
     return {
         "extraction_log_id": log_row.id,
         "raw_input_id": log_row.raw_input_id,
@@ -1462,6 +1498,7 @@ async def get_extraction_detail(session: AsyncSession, log_id: int) -> dict[str,
         "added_persona_tags": list(parsed.get("added_persona_tags") or []),
         "user_edits": log_row.user_edits,
         "created_at": log_row.created_at,
+        "written_items": written_items,
         "facts": [
             {
                 "id": f.id,
@@ -1556,7 +1593,17 @@ async def revoke_extraction_batch(
         f.status = "revoked"
         session.add(f)
         affected_person_ids.add(f.person_id)
+    restored_ids: list[int] = []
     if fact_ids:
+        restored_rows = (
+            await session.execute(
+                update(Fact)
+                .where(Fact.superseded_by.in_(fact_ids), Fact.status == "confirmed")
+                .values(superseded_by=None)
+                .returning(Fact.id)
+            )
+        ).scalars().all()
+        restored_ids = [int(rid) for rid in restored_rows if rid is not None]
         await session.execute(
             delete(VectorChunk).where(
                 VectorChunk.source_type == "fact",
@@ -1635,6 +1682,8 @@ async def revoke_extraction_batch(
         session.add(log_row)
 
     await session.commit()
+    if restored_ids:
+        await rag.schedule_index_facts_batch(user_id, restored_ids)
     for pid in affected_person_ids:
         profile_service.mark_summary_dirty(user_id, pid)
 

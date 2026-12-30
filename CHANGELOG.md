@@ -6,6 +6,33 @@
 
 ---
 
+## [1.3.0] - 2026-12-30
+
+### Changed（🚀 「向上管理 · Akra」产品体验大重构 + 高情商话术引擎 + Capacitor 双端真 App）
+- **品牌与定位全面升级（`frontend/src/config/brand.ts` / `AGENTS.md` / `.impeccable.md` / 产品与接口文档）**：
+  - 中文品牌名正式升级为「**向上管理**」，英文名暂定 **`Akra`**（抽离至单一配置常量与 `capacitor.config.ts`，支持一键替换）；全面覆盖**职场向上管理（老板 / 直属领导 / 核心决策人）+ 高价值社交（大客户 / 贵人 / 资源方）**，彻底清除全站「主播 / 下播 / 哥姐 / 直播间 / 微商卖货」旧语境。
+- **Stage 1 · 黄金 4 Tab 导航与「我的」页去极客化（`nav.ts` / `AppShell.vue` / `CalendarView.vue` / `SettingsView.vue`）**：
+  - 底部导航（桌面侧栏同步）重构为 **`对话（默认首屏 /）` ｜ `客户（/persons）` ｜ `日历（/calendar，今日清单 + 月历 + 周历合一）` ｜ `我的（/settings）`**，同步更新 `router/ia.test.ts` 守卫并保留 `/today → /calendar?view=today` 兼容重定向；
+  - 原「产品与私有知识库」完整保留不删，收归 **「我的 → 我的产品与资料库」**；
+  - 重做消费级「我的」页：个人名片 + 本月复盘 → 产品与资料库 / 回收站与导出 → 提醒与免打扰 / 外观与触感震动 / 账号安全（Owner 见管理后台），并将桌面同步助手、iOS 快捷指令、Webhook 通道、AI 配额、模型与 Prompt 版本全部折叠进底部「进阶工具」。
+- **Stage 2 · 首屏 4 合 1 速记、全量清洗直写 + 秒撤与客户档案 30 秒速览**：
+  - **彻底取消独立「待确认」阻断队列**：后端 `extract.py` / `ingest.py` / `confirm.py` / `conversation.py` / `assistant.py` / `harness.py` / `assistant_stream.py` 全链路严格执行证据校验 + 归属校验 + 语义去重 + Memory 2.0 冲突消解（`superseded_by`）后全量直写 `confirmed`，统一返回 `written_items`（标记禁忌/生日/金额 `is_high_risk`），单条/整批撤销时自动无损恢复 `superseded_by` 并重排向量索引；
+  - **首屏对话 4 合 1 输入栏（`AssistantChatView.vue` / `IngestSummaryCard.vue`）**：集成打字/长聊天自动识别、按住说话实时声波律动与上滑取消、多图聊天截图/导出文件直传及系统分享预填；空屏挂轻量「今日最该联系」卡片；直写结果以弹簧展开「已记入档案」摘要卡呈现（高危项印章红高亮，1 秒单条撤销/编辑与整批撤销）；
+  - **客户档案「见面前 30 秒速览」（`PersonDetailView.vue`）**：一屏看全人物头卡（含关系温度与距上次联系天数）+ 整人/近况双概括 + ⚠️ 雷区禁忌置顶印章红条 + 核心要点 + 「生成话术 / 记一笔 / 设提醒」动作栏；**保留「推品 / 送礼建议」展开卡不默认隐藏**；下方清爽切换 `记忆时间线 / 人情与往来 / 关联人`，并补齐档案风 Shimmer 骨架屏与 GPU 合成微动效（全量尊重 `prefers-reduced-motion`）。
+- **高情商多风格跟进话术引擎（`v2_followup.md` / `followup_script.py` / `FollowupScriptSheet.vue`）**：
+  - 根治历史致命 Bug：`followup_script.py` 误调 `vision.client.extract` 导致 100% 炸 `AttributeError` 静默回退旧微商模板，修复为 `vision.vision.extract(..., temperature=0.6, thinking=False)` 并补齐回归测试；
+  - 新建版本化 `backend/prompts/v2_followup.md`，全量喂入整人综述、角色/阶段/温度/联系间隔、Memory 2.0 情景摘要、未过时事实、带倒计时事件与人情往来，采用 `<dossier_data>` 防注入边界与单趟正则替换；前端新增 5 类场景快选 + 自由联系目的输入、`克制直接 / 借事升温 / 带礼推品` 三风格切换、真实「切入思路」与真实引用依据展示，并按稳定枚举原因诚实提示兜底状态。
+- **Stage 3 · 移动端 Bearer/CORS 认证与 Capacitor 双端真 App 工程**：
+  - 后端 `config.py` / `main.py` / `api/auth.py` / `deps.py` 新增可配 `CORS_ALLOW_ORIGINS`（默认空且严禁 `*` 与 `allow_credentials=True` 组合）及兼容 Web Cookie 的移动端 **Bearer Session Token**（`issue_bearer` / `X-Client-Platform: mobile`，无效 Bearer 直接 401 不回退 Cookie，伪造 Bearer 无法绕过 CSRF，下游严格沿用 `scoped_session(user.id)` FORCE RLS）；
+  - 前端 `client.ts` / `auth.ts` / `native.ts` / `authMedia.ts` / `main.ts` 支持 `VITE_API_BASE`、冷启动先水合 Bearer 再挂路由、SSE 流/模板下载/原生图片全量注入 Bearer，接入 `@capacitor/core`、`ios`、`android` 与 6 个官方插件（`app`、`status-bar`、`keyboard`、`haptics`、`splash-screen`、`preferences`），新增 `capacitor.config.ts`、`pnpm build:mobile` 与 [`docs/运维与交接/手机App双端打包指南.md`](./docs/运维与交接/手机App双端打包指南.md)。
+
+### Verification
+- `ruff` 0 错、`check_api_docs.py` **197/197 端点零漂移**、后端核心回归 + 双账号 Bearer FORCE RLS + `v2_followup` 全量通过（新增 15 条回归单测）；
+- 前端 `vue-tsc` 0 错、`vitest` **32/32 文件 / 189 passed**、`vite build`（PWA）与 `npx cap sync`（Android & iOS 6 插件）全绿；
+- 独立严格 Code Review 两轮（主体 2 P0 / 6 P1 / 5 P2 + 话术增量 2 P0 / 7 P1 / 3 P2）100% 清零；Playwright 手机（`390×844`）+ 桌面（`1440×900`）双视口真机 QA 全部 PASS（`consoleErrors=0`、登录后 `httpErrors=0`、全页 `0` 横向溢出，已清场）。
+
+---
+
 ## [1.2.2] - 2026-12-26
 
 ### Changed（【评测驱动 `v1.2.0` 第 2 轮调优 · 第二纪元收官】需求感知 EU 边界 + `v5_reminder.md` + Harness 2.0 路由）

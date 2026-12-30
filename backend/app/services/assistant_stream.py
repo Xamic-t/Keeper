@@ -98,6 +98,7 @@ async def _harness_events(
     """跑 Harness 并透传事件；这一轮结束时把消息落库。"""
     dialogue = await conversation_service.recent_dialogue(user_id)
     steps: list[dict[str, Any]] = []
+    written_items: list[dict[str, Any]] = []
     # tool_call 先到、tool_result 后到：按 callId 把参数与耗时带进落库的时间线，
     # 历史回显时前端才能显示「给谁 / 多少钱」和这一步花了多久（docs/40 M5/M9）。
     pending_args: dict[str, Any] = {}
@@ -114,22 +115,37 @@ async def _harness_events(
                     pending_args[call_id] = event.get("args") or {}
             elif event["type"] == "tool_result":
                 call_id = str(event.get("callId") or "")
-                steps.append(
-                    {
-                        "type": "tool",
-                        "tool": event["tool"],
-                        "label": event["label"],
-                        "ok": event["ok"],
-                        "business_ok": event.get("business_ok"),
-                        "reason": event.get("reason"),
-                        "summary": event["summary"],
-                        "callId": event.get("callId"),
-                        "ms": event.get("ms"),
-                        "args": pending_args.pop(call_id, {}),
-                    }
+                step_written = event.get("written_items")
+                if not isinstance(step_written, list):
+                    raw_meta = event.get("meta")
+                    step_written = (
+                        raw_meta.get("written_items") if isinstance(raw_meta, dict) else []
+                    )
+                clean_written = (
+                    [item for item in step_written if isinstance(item, dict)]
+                    if isinstance(step_written, list)
+                    else []
                 )
+                if clean_written:
+                    written_items.extend(clean_written)
+                step_record: dict[str, Any] = {
+                    "type": "tool",
+                    "tool": event["tool"],
+                    "label": event["label"],
+                    "ok": event["ok"],
+                    "business_ok": event.get("business_ok"),
+                    "reason": event.get("reason"),
+                    "summary": event["summary"],
+                    "callId": event.get("callId"),
+                    "ms": event.get("ms"),
+                    "args": pending_args.pop(call_id, {}),
+                }
+                if clean_written:
+                    step_record["meta"] = {"written_items": clean_written}
+                steps.append(step_record)
             elif event["type"] == "final":
                 final_text = event["text"]
+                event = {**event, "written_items": list(written_items)}
             yield event
     finally:
         with contextlib.suppress(Exception):
@@ -166,6 +182,8 @@ async def _native_events(user_id: int, text: str) -> AsyncIterator[dict[str, Any
         "truncated": result.truncated,
         "actions": result.actions,
         "intent": result.intent,
+        "extraction_log_id": result.extraction_log_id,
+        "written_items": result.written_items,
     }
 
 
@@ -206,6 +224,8 @@ async def _emit_routed_turn(
         "truncated": False,
         "actions": result.actions,
         "intent": result.intent,
+        "extraction_log_id": result.extraction_log_id,
+        "written_items": result.written_items,
     }
     tracker.observe(final_event)
     yield final_event
@@ -252,7 +272,7 @@ async def stream_events(
                 user_id, text=text
             )
             async for event in _emit_routed_turn(
-                tracker, "chat_ingest", "按聊天材料抽取待确认事实", ingest_turn
+                tracker, "chat_ingest", "整理聊天材料并自动入档", ingest_turn
             ):
                 if event.get("type") == "done":
                     completed = True

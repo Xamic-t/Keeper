@@ -482,6 +482,17 @@ export interface UserSearchOut {
   items: UserSearchItemOut[]
 }
 
+export interface WrittenItemOut {
+  entity_type: 'fact' | 'event' | 'ledger' | 'todo' | string
+  id: number
+  person_id: number | null
+  person_name?: string | null
+  category?: string | null
+  is_high_risk?: boolean
+  summary: string
+  evidence?: string | null
+}
+
 export interface RawInputOut {
   id: number
   kind: string
@@ -495,6 +506,7 @@ export interface RawInputOut {
   extraction_log_id?: number | null
   auto_applied_count?: number
   applied_summary?: Record<string, unknown> | null
+  written_items?: WrittenItemOut[]
   created_at: string
   processed_at: string | null
 }
@@ -533,6 +545,8 @@ export interface AssistantTurn {
   user_message_id: number | null
   assistant_message_id: number | null
   raw_input_id: number | null
+  extraction_log_id?: number | null
+  written_items?: WrittenItemOut[]
   intent?: string | null
 }
 
@@ -755,6 +769,7 @@ export interface ExtractionBatchDetailOut {
   facts: ExtractionFactItem[]
   events: ExtractionEventItem[]
   ledgers: ExtractionLedgerItem[]
+  written_items?: WrittenItemOut[]
 }
 
 export interface ExtractionBatchRevokeOut {
@@ -938,6 +953,7 @@ export interface ChatExportOut {
   extraction_ids: number[]
   auto_written: number
   pending_confirmations: number
+  written_items?: WrittenItemOut[]
   status: string
 }
 

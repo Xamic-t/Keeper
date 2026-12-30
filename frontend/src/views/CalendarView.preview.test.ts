@@ -84,7 +84,7 @@ function mockRect(el: HTMLElement, rect: { left: number; top: number; right: num
     }) as DOMRect
 }
 
-async function mountCalendarView() {
+async function mountCalendarView(initialPath = '/calendar?view=month') {
   vi.stubGlobal('matchMedia', () => ({
     matches: false,
     media: '(pointer: coarse)',
@@ -92,6 +92,14 @@ async function mountCalendarView() {
     removeEventListener: vi.fn(),
   }))
   vi.spyOn(api, 'raw').mockResolvedValue({ data: [] })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    date: '2026-12-25',
+    tasks: [],
+    pending_count: 0,
+    onboarding: { show: false },
+    items: [],
+    silent_watch_count: 0,
+  } as never)
 
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -105,10 +113,12 @@ async function mountCalendarView() {
     history: createMemoryHistory(),
     routes: [
       { path: '/calendar', name: 'calendar', component: CalendarView },
+      { path: '/persons', name: 'persons', component: { template: '<div />' } },
       { path: '/persons/:id', name: 'person', component: { template: '<div />' } },
+      { path: '/todos', name: 'todos', component: { template: '<div />' } },
     ],
   })
-  await router.push('/calendar')
+  await router.push(initialPath)
   await router.isReady()
 
   host = document.createElement('div')
@@ -209,5 +219,14 @@ describe('CalendarView 悬停预览 P1 回归测试', () => {
     await vi.advanceTimersByTimeAsync(150)
     await nextTick()
     expect(document.querySelector('[data-testid="calendar-preview-popover"]')).toBeNull()
+  })
+
+  it('默认进入 /calendar 展示合并后的「今日清单」，并提供 今日清单 / 月历 / 周历 切换', async () => {
+    const root = await mountCalendarView('/calendar')
+    const switcher = root.querySelector('[data-testid="calendar-view-switcher"]')
+    expect(switcher?.textContent).toContain('今日清单')
+    expect(switcher?.textContent).toContain('月历')
+    expect(switcher?.textContent).toContain('周历')
+    expect(root.querySelector('[data-testid="today-checklist-panel"]')).toBeTruthy()
   })
 })

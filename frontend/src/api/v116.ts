@@ -2,7 +2,7 @@
  * Keeper v1.1.6 前端接口封装：
  *  · GET  /api/admin/hub/eval-candidates（高频 user_edits 评测飞轮候选聚类）
  *  · POST /api/admin/hub/eval-candidates/promote（一键升格为黄金回归用例）
- *  · POST /api/persons/{person_id}/followup-script（双风格跟进话术生成，严格 M4 零禁忌穿透）
+ *  · POST /api/persons/{person_id}/followup-script（多风格高情商跟进话术生成，严格 M4 零禁忌穿透）
  *  · POST /api/persons/{person_id}/followup-script/adopt（跟进话术复制/采纳反馈记录）
  */
 import { api } from '@/api/client'
@@ -91,10 +91,19 @@ export function promoteEvalCandidate(
   return api.post<EvalCandidatePromoteResult>('/admin/hub/eval-candidates/promote', payload)
 }
 
-// ── ② 双风格跟进话术 ───────────────────────────────────────
+// ── ② 多风格高情商跟进话术 ─────────────────────────────────
 
-export type FollowupScriptStyle = 'warm' | 'recommend'
+export type FollowupScriptStyle = 'direct' | 'warm' | 'recommend'
+export type FollowupScriptScene = 'icebreak' | 'report' | 'thanks' | 'meet' | 'gift'
 export type FollowupAdoptAction = 'copy' | 'adopt' | 'regenerate'
+export type FollowupFallbackReason =
+  | 'taboo_blocked'
+  | 'missing_variant'
+  | 'no_provider'
+  | 'upstream_error'
+  | 'timeout'
+  | 'empty_output'
+  | 'disabled'
 
 export interface FollowupRecommendedProduct {
   id: number
@@ -108,20 +117,26 @@ export interface FollowupScriptVariant {
   style: FollowupScriptStyle
   label: string
   text: string
+  strategy?: string
   evidence_used: string[]
   recommended_product: FollowupRecommendedProduct | null
   taboo_checked: boolean
   source: 'llm' | 'template'
+  fallback_reason?: FollowupFallbackReason | null
 }
 
 export interface FollowupScriptResponse {
   person_id: number
   nickname: string
   active_style: FollowupScriptStyle
+  scene?: FollowupScriptScene | null
+  prompt_version?: string
+  llm_fallback_reason?: FollowupFallbackReason | null
   persona_tags: string[]
   taboos_guarded: string[]
   blocked_products_count: number
   scripts: {
+    direct?: FollowupScriptVariant
     warm: FollowupScriptVariant
     recommend: FollowupScriptVariant
   }
@@ -129,7 +144,8 @@ export interface FollowupScriptResponse {
 }
 
 export interface FollowupScriptRequest {
-  style?: FollowupScriptStyle | 'both'
+  style?: FollowupScriptStyle | 'both' | 'all'
+  scene?: FollowupScriptScene | null
   context_hint?: string | null
   use_llm?: boolean
 }
@@ -162,7 +178,8 @@ export const v116Api = {
     return api.post<FollowupScriptResponse>(
       `/persons/${personId}/followup-script`,
       {
-        style: payload.style ?? 'both',
+        style: payload.style ?? 'all',
+        ...(payload.scene ? { scene: payload.scene } : {}),
         context_hint: payload.context_hint ?? null,
         use_llm: payload.use_llm ?? true,
       },

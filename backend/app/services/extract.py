@@ -72,8 +72,74 @@ FACT_LAYERS = {"meta", "behavior", "attitude"}
 SCENE_ROLES = {"emotional_care", "busy_hold", "advice_seek", "social_opening", "none"}
 EVENT_TYPES = {"birthday", "payment_due", "custom"}
 LEDGER_KINDS = {"tip", "order", "gift", "payment", "refund"}
+HIGH_RISK_FACT_CATEGORIES = frozenset({"taboo"})
+HIGH_RISK_EVENT_TYPES = frozenset({"birthday", "anniversary"})
 
 MAX_SEGMENTS = 60
+
+
+def build_fact_written_item(fact: Fact, person_name: str | None) -> dict[str, Any]:
+    """构造单条事实的标准 written_items 结构（禁忌标高风险供对话摘要卡印章红高亮）。"""
+    return {
+        "entity_type": "fact",
+        "id": int(fact.id or 0),
+        "person_id": fact.person_id,
+        "person_name": person_name,
+        "category": fact.category,
+        "is_high_risk": fact.category in HIGH_RISK_FACT_CATEGORIES,
+        "summary": fact.content,
+    }
+
+
+def build_event_written_item(event: Event, person_name: str | None) -> dict[str, Any]:
+    """构造单条事件的标准 written_items 结构（生日/纪念日标高风险）。"""
+    occurs = event.occurs_on.isoformat() if event.occurs_on else ""
+    summary = f"{event.title}（{occurs}）" if occurs else event.title
+    return {
+        "entity_type": "event",
+        "id": int(event.id or 0),
+        "person_id": event.person_id,
+        "person_name": person_name,
+        "category": event.type,
+        "is_high_risk": event.type in HIGH_RISK_EVENT_TYPES,
+        "summary": summary,
+    }
+
+
+def build_ledger_written_item(entry: Ledger, person_name: str | None) -> dict[str, Any]:
+    """构造单笔往来的标准 written_items 结构（金额/礼尚往来一律标高风险）。"""
+    arrow = "收" if entry.direction == "in" else "给"
+    note_suffix = f"（{entry.note}）" if entry.note else ""
+    summary = f"{arrow} ¥{entry.amount} · {entry.kind}{note_suffix}"
+    return {
+        "entity_type": "ledger",
+        "id": int(entry.id or 0),
+        "person_id": entry.person_id,
+        "person_name": person_name,
+        "category": entry.kind,
+        "is_high_risk": True,
+        "summary": summary,
+    }
+
+
+def build_written_items(
+    facts: Sequence[Fact],
+    events: Sequence[Event],
+    ledgers: Sequence[Ledger],
+    *,
+    person_names: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """把本次直写入档的事实/事件/往来统一汇总为标准 written_items 列表。"""
+    names = person_names or {}
+    items: list[dict[str, Any]] = []
+    for fact in facts:
+        items.append(build_fact_written_item(fact, names.get(fact.person_id)))
+    for ev in events:
+        pname = names.get(ev.person_id) if ev.person_id is not None else None
+        items.append(build_event_written_item(ev, pname))
+    for entry in ledgers:
+        items.append(build_ledger_written_item(entry, names.get(entry.person_id)))
+    return items
 
 
 @dataclass(slots=True)
@@ -150,6 +216,7 @@ class ExtractionResult:
     extraction_log_id: int | None = None
     auto_applied_count: int = 0
     applied_summary: dict[str, Any] = field(default_factory=dict)
+    written_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 def build_prompt(
@@ -702,11 +769,27 @@ async def persist_candidates(
 
     await session.flush()
 
+    superseded_fact_ids: list[int] = []
     if auto_confirm:
         # 延迟导入避免循环依赖
+        from app.models.vector import VectorChunk
         from app.services import confirm as confirm_service
         from app.services import ledger as ledger_service
+        from app.services import memory_v2
 
+        for fact_row in created_facts:
+            conflict_res = await memory_v2.resolve_fact_conflict(
+                session, new_fact=fact_row, auto_commit=False
+            )
+            if conflict_res.superseded_fact_ids:
+                superseded_fact_ids.extend(conflict_res.superseded_fact_ids)
+        if superseded_fact_ids:
+            await session.execute(
+                delete(VectorChunk).where(
+                    VectorChunk.source_type == "fact",
+                    VectorChunk.source_id.in_(superseded_fact_ids),
+                )
+            )
         for fact_row in created_facts:
             await confirm_service.derive_tags(session, fact_row, user_id)
         if created_ledgers:
@@ -718,6 +801,10 @@ async def persist_candidates(
         person.summary_stale = True
         session.add(person)
 
+    person_names = {person_id: person.nickname} if person is not None else {}
+    written_items = build_written_items(
+        created_facts, created_events, created_ledgers, person_names=person_names
+    )
     applied_fact_ids = [int(f.id) for f in created_facts if f.id is not None]
     applied_event_ids = [int(e.id) for e in created_events if e.id is not None]
     applied_ledger_ids = [int(item.id) for item in created_ledgers if item.id is not None]
@@ -729,17 +816,20 @@ async def persist_candidates(
     )
     result.extraction_log_id = extraction_log_id
     result.auto_applied_count = total_applied
+    result.written_items = written_items
     result.applied_summary = {
         "person_id": person_id,
         "fact_ids": applied_fact_ids,
         "event_ids": applied_event_ids,
         "ledger_ids": applied_ledger_ids,
+        "superseded_fact_ids": superseded_fact_ids,
         "added_persona_tags": added_persona_tags,
         "facts_count": len(applied_fact_ids),
         "events_count": len(applied_event_ids),
         "ledgers_count": len(applied_ledger_ids),
         "persona_tags_count": len(added_persona_tags),
         "auto_confirmed": auto_confirm,
+        "written_items": written_items,
     }
 
     # 推进最近联系时间：优先取聊天片段中最晚的 said_at，兜底取材料入库时间，只前进不倒退

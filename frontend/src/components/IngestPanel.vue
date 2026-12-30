@@ -2,11 +2,14 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { api } from '@/api/client'
+import { api, resolveApiUrl } from '@/api/client'
 import type { ChatExportOut, PersonListItem, RawInputOut, TodayIngestSummary } from '@/api/types'
 import { v111Api } from '@/api/v111'
 import AutoUpdateBanner from '@/components/AutoUpdateBanner.vue'
+import IngestSummaryCard from '@/components/chat/IngestSummaryCard.vue'
 import ImageLightbox, { type LightboxImage } from '@/components/ImageLightbox.vue'
+import { resolveAuthImageUrl } from '@/lib/authMedia'
+import { isNativePlatform } from '@/lib/native'
 import { useOfflineDraft } from '@/lib/offlineDraft'
 import { classifySharedPayload, consumePendingSharePayload } from '@/lib/shareTarget'
 import { validateUploadFiles } from '@/lib/uploadLimits'
@@ -500,7 +503,7 @@ const lightboxImages = computed<LightboxImage[]>(() =>
     .filter((item) => item.kind === 'screenshot')
     .map((item) => ({
       id: item.id,
-      url: `/api/raw-inputs/${item.id}/file`,
+      url: resolveApiUrl(`/raw-inputs/${item.id}/file`),
       title: displayName(item),
     })),
 )
@@ -733,8 +736,30 @@ function statusHint(item: RawInputOut) {
   return ''
 }
 
+const resolvedThumbMap = ref<Record<number, string>>({})
+
+watch(
+  items,
+  (list) => {
+    if (!isNativePlatform()) return
+    for (const item of list) {
+      if (item.kind !== 'screenshot') continue
+      if (resolvedThumbMap.value[item.id]) continue
+      const apiPath = `/raw-inputs/${item.id}/file`
+      void resolveAuthImageUrl(apiPath).then((url) => {
+        if (url) {
+          resolvedThumbMap.value = { ...resolvedThumbMap.value, [item.id]: url }
+        }
+      })
+    }
+  },
+  { immediate: true },
+)
+
 function thumbUrl(item: RawInputOut) {
-  return item.kind === 'screenshot' ? `/api/raw-inputs/${item.id}/file` : ''
+  if (item.kind !== 'screenshot') return ''
+  if (isNativePlatform()) return resolvedThumbMap.value[item.id] ?? ''
+  return resolveApiUrl(`/raw-inputs/${item.id}/file`)
 }
 
 function canDismiss(item: RawInputOut) {
@@ -746,7 +771,7 @@ function canDismiss(item: RawInputOut) {
 async function dismiss(item: RawInputOut) {
   const ok = await confirm({
     title: '忽略材料',
-    content: '忽略这条材料？它下面待确认的内容会一起驳回。',
+    content: '忽略这条材料？系统不会再从它抽取信息。',
     confirmText: '确认',
     danger: true,
   })
@@ -759,16 +784,6 @@ async function dismiss(item: RawInputOut) {
     )
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没忽略掉')
-  }
-}
-
-async function copyResultLink(rawInputId: number) {
-  const url = `${window.location.origin}/confirm?raw_input_id=${rawInputId}`
-  try {
-    await navigator.clipboard.writeText(url)
-    toast.success('链接已复制')
-  } catch {
-    toast.info(url)
   }
 }
 
@@ -886,14 +901,12 @@ onUnmounted(() => {
         >
           重试
         </KButton>
-        <RouterLink
+        <span
           v-else-if="item.rawInputId"
-          :to="{ name: 'confirm', query: { raw_input_id: item.rawInputId } }"
-          class="shrink-0 text-[12.5px] font-semibold text-seal hover:underline"
-          @click="emit('navigateConfirm')"
+          class="shrink-0 text-[12px] text-ink-3"
         >
-          去确认
-        </RouterLink>
+          已提交抽取
+        </span>
       </div>
       <div
         v-if="queue.some((item) => item.status === 'done' || item.status === 'duplicate')"
@@ -989,7 +1002,7 @@ onUnmounted(() => {
       />
       <div class="flex items-center justify-between gap-3">
         <span class="text-[12px] text-ink-3">
-          抽出后先进「确认」，你点过才进档案。
+          经证据校验与去重后直接写入档案，支持 1 秒撤销或行内编辑。
         </span>
         <KButton
           variant="primary"
@@ -1129,7 +1142,7 @@ onUnmounted(() => {
       <!-- 提交动作栏 -->
       <div class="flex items-center justify-between gap-3">
         <span class="text-[12px] text-ink-3">
-          普通偏好自动入档可随时撤销，禁忌 / 金额 / 生日仍需你盖章确认。
+          全量自动清洗直写档案（禁忌 / 生日 / 金额印章红高亮），随时可 1 秒撤销。
         </span>
         <KButton
           variant="primary"
@@ -1143,7 +1156,7 @@ onUnmounted(() => {
         </KButton>
       </div>
 
-      <!-- 导入完成结果 + AutoUpdateBanner -->
+      <!-- 导入完成结果 + 弹性摘要卡 / 撤销条 -->
       <div
         v-if="lastWechatResult"
         class="space-y-2.5 border-t border-line pt-4"
@@ -1154,18 +1167,17 @@ onUnmounted(() => {
             本次已处理 <b>{{ lastWechatResult.message_count }}</b> 条对话 · 切分
             <b>{{ lastWechatResult.chunk_count }}</b> 段
           </span>
-          <RouterLink
-            v-if="lastWechatResult.pending_confirmations > 0"
-            :to="{ name: 'confirm' }"
-            class="num font-semibold text-seal hover:underline"
-            data-testid="wechat-pending-link"
-            @click="emit('navigateConfirm')"
-          >
-            有 {{ lastWechatResult.pending_confirmations }} 条待确认 → 去确认
-          </RouterLink>
         </div>
 
+        <IngestSummaryCard
+          v-if="lastWechatResult.written_items?.length"
+          :log-id="activeImportExtractionIds[0] ?? null"
+          :items="lastWechatResult.written_items"
+          :person-count="importPersonCount"
+          @revoked="(id) => { if (id) onWechatBatchDismissed(id) }"
+        />
         <AutoUpdateBanner
+          v-else
           v-for="logId in activeImportExtractionIds"
           :key="logId"
           :log-id="logId"
@@ -1187,7 +1199,7 @@ onUnmounted(() => {
         data-testid="ingest-today-summary"
         class="num mb-3 rounded-[10px] bg-bg-2 px-3 py-2 text-[12.5px] text-ink-2"
       >
-        今日共处理 {{ todaySummary.scanned }} 段：过滤日常碎话 {{ todaySummary.denoised }} 段，提炼 {{ todaySummary.pending_created }} 条待确认
+        今日共处理 {{ todaySummary.scanned }} 段：过滤日常碎话 {{ todaySummary.denoised }} 段，自动清洗入档 {{ todaySummary.pending_created }} 条
       </p>
       <div class="divide-y divide-line">
         <div v-for="item in items" :key="item.id" class="flex items-center gap-3 py-3 text-[14px]">
@@ -1263,21 +1275,15 @@ onUnmounted(() => {
             </template>
             <template v-else-if="item.status === 'done'">
               <RouterLink
-                :to="{ name: 'confirm', query: { raw_input_id: item.id } }"
-                class="font-semibold text-seal hover:underline"
+                v-if="item.person_id"
+                :to="{ name: 'person', params: { id: item.person_id } }"
+                class="font-medium text-[var(--accent)] hover:underline"
                 data-testid="result-link"
                 @click="emit('navigateConfirm')"
               >
-                去确认
+                看档案
               </RouterLink>
-              <button
-                type="button"
-                class="text-ink-3 hover:text-ink"
-                data-testid="copy-link"
-                @click="copyResultLink(item.id)"
-              >
-                复制链接
-              </button>
+              <span v-else class="text-ink-3" data-testid="result-link">已入档</span>
             </template>
             <button
               v-if="canDismiss(item)"

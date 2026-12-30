@@ -174,10 +174,10 @@ function dismissBanner() {
       <div class="flex min-w-0 items-center gap-2">
         <span
           class="h-2 w-2 shrink-0 rounded-full"
-          :class="hasHighRisk ? 'bg-[var(--semantic-warning)]' : 'bg-[var(--accent)]'"
+          :class="hasHighRisk ? 'bg-[var(--semantic-urgent)]' : 'bg-[var(--accent)]'"
         />
         <span class="truncate text-[var(--text-primary)]">
-          AI 已自动更新 <span class="num font-semibold">{{ activeTotal }}</span> 条信息<template
+          已记入档案 <span class="num font-semibold">{{ activeTotal }}</span> 条信息<template
             v-if="personCount && personCount > 1"
           >
             · 涉及 <span class="num">{{ personCount }}</span> 人
@@ -241,7 +241,7 @@ function dismissBanner() {
                 </KBadge>
                 <span
                   v-if="fact.category === 'taboo' || fact.category === 'permanent'"
-                  class="text-[11.5px] font-medium text-[var(--semantic-warning)]"
+                  class="text-[11.5px] font-medium text-[var(--semantic-urgent)]"
                 >
                   高敏感项 · 请留意核对
                 </span>

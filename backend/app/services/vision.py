@@ -347,6 +347,8 @@ class VisionClient:
         image: bytes | None = None,
         text: str | None = None,
         schema: dict[str, Any] | None = None,
+        temperature: float | None = None,
+        thinking: bool | None = None,
     ) -> ModelReply:
         """要结构化结果：返回解析后的 JSON + 原文（原文要进审计表）。"""
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -355,8 +357,13 @@ class VisionClient:
         if image:
             content.append(_image_part(image))
 
+        dispatch_kwargs: dict[str, Any] = {"json_mode": schema is not None}
+        if temperature is not None:
+            dispatch_kwargs["temperature"] = temperature
+        if thinking is not None:
+            dispatch_kwargs["thinking"] = thinking
         provider, raw, finish_reason = await self._dispatch(
-            [{"role": "user", "content": content}], json_mode=schema is not None
+            [{"role": "user", "content": content}], **dispatch_kwargs
         )
         return ModelReply(
             parsed=parse_json(raw),

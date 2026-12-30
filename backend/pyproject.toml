@@ -1,7 +1,7 @@
 [project]
 name = "keeper-backend"
-version = "1.2.2"
-description = "Keeper — 私域关系维护 Agent 后端"
+version = "1.3.0"
+description = "向上管理（Akra）— 个人关系维护 AI Agent 后端"
 requires-python = ">=3.13"
 
 dependencies = [

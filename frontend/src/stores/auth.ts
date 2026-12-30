@@ -5,6 +5,8 @@ import { ref } from 'vue'
 
 import { api } from '@/api/client'
 import type { UserOut } from '@/api/types'
+import { clearAuthImageCache } from '@/lib/authMedia'
+import { clearBearerToken, hydrateNativeAuth, isNativePlatform, setBearerToken } from '@/lib/native'
 import { clearPendingSharePayload } from '@/lib/shareTarget'
 import { usePersonsStore } from '@/stores/persons'
 import { useProductsStore } from '@/stores/products'
@@ -17,10 +19,19 @@ export const useAuthStore = defineStore('auth', () => {
   const checked = ref(false)
 
   async function login(username: string, password: string) {
-    const data = await api.post<{ user: UserOut; csrf_token: string }>('/auth/login', {
-      username,
-      password,
-    })
+    const native = isNativePlatform()
+    const data = await api.post<{ user: UserOut; csrf_token: string; access_token?: string }>(
+      '/auth/login',
+      {
+        username,
+        password,
+        ...(native ? { issue_bearer: true } : {}),
+      },
+      native ? { headers: { 'X-Client-Platform': 'mobile' } } : undefined,
+    )
+    if (data.access_token) {
+      await setBearerToken(data.access_token)
+    }
     user.value = data.user
     checked.value = true
     return data.user
@@ -32,7 +43,18 @@ export const useAuthStore = defineStore('auth', () => {
     password: string
     display_name?: string
   }) {
-    const data = await api.post<{ user: UserOut; csrf_token: string }>('/auth/register', payload)
+    const native = isNativePlatform()
+    const data = await api.post<{ user: UserOut; csrf_token: string; access_token?: string }>(
+      '/auth/register',
+      {
+        ...payload,
+        ...(native ? { issue_bearer: true } : {}),
+      },
+      native ? { headers: { 'X-Client-Platform': 'mobile' } } : undefined,
+    )
+    if (data.access_token) {
+      await setBearerToken(data.access_token)
+    }
     user.value = data.user
     checked.value = true
     return data.user
@@ -43,6 +65,8 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     // checked 保持 true：会话确实无效，没必要再拿 /auth/me 试一次
     checked.value = true
+    void clearBearerToken()
+    clearAuthImageCache()
     useTodayStore().reset()
     useScheduleStore().reset()
     usePersonsStore().reset()
@@ -63,9 +87,10 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /** 启动时校验登录态：调 /auth/me，401 就是没登录。 */
+  /** 启动时校验登录态：先确保原生 Token 已水合，再调 /auth/me，401 就是没登录。 */
   async function ensureSession() {
     if (checked.value) return user.value
+    await hydrateNativeAuth()
     try {
       const me = await api.get<UserOut>('/auth/me')
       user.value = me

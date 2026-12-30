@@ -61,19 +61,34 @@ async def get_raw_session() -> AsyncGenerator[AsyncSession]:
         yield session
 
 
+def _extract_bearer_token(request: Request) -> tuple[bool, str | None]:
+    """解析 Authorization 请求头：返回 (是否带了 Authorization 头, 有效格式的 Bearer token)。"""
+    auth_header = request.headers.get("authorization")
+    if auth_header is None:
+        return False, None
+    scheme, _, token = auth_header.strip().partition(" ")
+    cleaned = token.strip()
+    if scheme.lower() == "bearer" and cleaned:
+        return True, cleaned
+    return True, None
+
+
 async def get_current_user(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_raw_session)],
 ) -> CurrentUser:
-    """从 httpOnly cookie 解析当前用户。所有业务路由的认证入口。
+    """从 Authorization: Bearer 或 httpOnly cookie 解析当前用户。所有业务路由的认证入口。
 
-    失败一律 401 UNAUTHENTICATED，不区分"没带 cookie"和"cookie 过期"。
+    若请求携带了 Authorization 头，严格校验 Bearer 令牌（无效/过期直接 401，绝不静默回退 Cookie）；
+    未带 Authorization 头时沿用既有 session Cookie 流程，下游 get_session 统一走 scoped_session。
     """
-    user_id = decode_session_token(request.cookies.get("session"))
+    has_auth_header, bearer_token = _extract_bearer_token(request)
+    token = bearer_token if has_auth_header else request.cookies.get("session")
+    user_id = decode_session_token(token)
     if user_id is None:
         raise AppError(
             ErrorCode.UNAUTHENTICATED,
-            "请先登录",
+            "未登录或登录已过期",
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
@@ -81,7 +96,7 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise AppError(
             ErrorCode.UNAUTHENTICATED,
-            "请先登录",
+            "未登录或登录已过期",
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
@@ -94,10 +109,14 @@ async def get_current_user(
 
 
 async def require_csrf(
+    request: Request,
     csrf_cookie: Annotated[str | None, Cookie(alias="csrf")] = None,
     csrf_header: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
 ) -> None:
-    """写操作的 CSRF 校验。GET/HEAD 的路由不挂这个依赖。"""
+    """写操作的 CSRF 校验。有效 Bearer 认证豁免 CSRF；GET/HEAD 路由不挂这个依赖。"""
+    has_auth_header, bearer_token = _extract_bearer_token(request)
+    if has_auth_header and bearer_token and decode_session_token(bearer_token) is not None:
+        return
     if not verify_csrf(csrf_cookie, csrf_header):
         raise AppError(
             ErrorCode.FORBIDDEN,

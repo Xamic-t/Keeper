@@ -148,6 +148,8 @@ class TurnResult:
     # 模型撞到本轮 max_tokens（finish_reason=length），回答可能没说完（docs/50 A3）
     truncated: bool = False
     intent: str | None = None
+    extraction_log_id: int | None = None
+    written_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ── 上下文快照 ────────────────────────────────────────────
@@ -521,27 +523,30 @@ async def _create_event(
         person_id=person.id if person else None,
     )
     who = f"（{person.nickname}）" if person else ""
+    written = extract_service.build_event_written_item(event, person.nickname if person else None)
     return ActionResult(
         "create_event",
         True,
         f"已建事件：{title}{who} · {occurs_on.isoformat()}",
         ref_id=event.id,
+        meta={
+            "entity_type": "event",
+            "person_id": person.id if person else None,
+            "is_high_risk": written["is_high_risk"],
+            "written_items": [written],
+        },
     )
 
 
 async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]) -> ActionResult:
-    """记一条事实——**只落 pending**，进确认队列。
-
-    这是 ARCHITECTURE 17 的硬约束：AI 不许直接写档案。
-    模型说得再像真的，也要用户点一次确认。
-    """
+    """记一条事实——经归属与分类校验、记忆 2.0 冲突消解后直写 confirmed，支持 1 秒撤销。"""
     content = str(payload.get("content") or "").strip()
     category = str(payload.get("category") or "").strip()
     if not content:
         return ActionResult("add_fact", False, "记事实失败", reason="没给内容")
     if category not in ALLOWED_CATEGORIES:
         # 不再静默改写成 situation（docs/40 M4）：prompt 明说「只能是这 6 类、
-        # 不确定就不要建」，悄悄换个类别会让用户在确认页看到一条自己没说过的分类。
+        # 不确定就不要建」，悄悄换个类别会让用户看到一条自己没说过的分类。
         # 返回 ok=false + 人话原因，模型据此反问，和另外三个写工具的口径一致。
         return ActionResult(
             "add_fact",
@@ -579,16 +584,35 @@ async def _add_fact(session: AsyncSession, user_id: int, payload: dict[str, Any]
     )
     session.add(fact)
     await session.flush()
+    from app.models.vector import VectorChunk
     from app.services import confirm as confirm_service
+    from app.services import memory_v2
 
+    conflict_res = await memory_v2.resolve_fact_conflict(
+        session, new_fact=fact, auto_commit=False
+    )
+    if conflict_res.superseded_fact_ids:
+        await session.execute(
+            delete(VectorChunk).where(
+                VectorChunk.source_type == "fact",
+                VectorChunk.source_id.in_(conflict_res.superseded_fact_ids),
+            )
+        )
     await confirm_service.derive_tags(session, fact, user_id)
     person.summary_stale = True
     session.add(person)
+    written = extract_service.build_fact_written_item(fact, person.nickname)
     return ActionResult(
         "add_fact",
         True,
         f"已记下：{person.nickname} · {content[:40]}",
         ref_id=fact.id,
+        meta={
+            "entity_type": "fact",
+            "person_id": person.id,
+            "is_high_risk": written["is_high_risk"],
+            "written_items": [written],
+        },
     )
 
 
@@ -652,11 +676,18 @@ async def _create_ledger(
         note=note,
     )
     arrow = "收" if direction == "in" else "给"
+    written = extract_service.build_ledger_written_item(ledger, person.nickname)
     return ActionResult(
         "create_ledger",
         True,
         f"记下了：{arrow}{person.nickname} {amount} 元 · {kind} · {occurred_on.isoformat()}",
         ref_id=ledger.id,
+        meta={
+            "entity_type": "ledger",
+            "person_id": person.id,
+            "is_high_risk": True,
+            "written_items": [written],
+        },
     )
 
 
@@ -971,64 +1002,162 @@ async def run_product_text_turn(
     )
 
 
+async def _load_written_items_for_raw_input(
+    session: AsyncSession, raw_input_id: int
+) -> list[dict[str, Any]]:
+    """按 raw_input_id 回查本批已直写入档的 facts / events / ledgers 并组装 written_items。"""
+    source_types = ("screenshot", "text")
+    facts = list(
+        (
+            await session.execute(
+                select(Fact)
+                .where(
+                    Fact.source_id == raw_input_id,
+                    Fact.source_type.in_(source_types),
+                    Fact.status == "confirmed",
+                )
+                .order_by(Fact.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    events = list(
+        (
+            await session.execute(
+                select(Event)
+                .where(
+                    Event.source_id == raw_input_id,
+                    Event.source_type.in_(source_types),
+                    Event.status == "confirmed",
+                )
+                .order_by(Event.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    ledgers = list(
+        (
+            await session.execute(
+                select(Ledger)
+                .where(
+                    Ledger.source_id == raw_input_id,
+                    Ledger.source_type.in_(source_types),
+                    Ledger.status == "confirmed",
+                )
+                .order_by(Ledger.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    pids = {
+        pid
+        for pid in (
+            *(f.person_id for f in facts),
+            *(e.person_id for e in events),
+            *(item.person_id for item in ledgers),
+        )
+        if pid is not None
+    }
+    person_names: dict[int, str] = {}
+    if pids:
+        rows = (
+            await session.execute(select(Person.id, Person.nickname).where(Person.id.in_(pids)))
+        ).all()
+        person_names = {int(row[0]): str(row[1]) for row in rows if row[0] is not None}
+    return extract_service.build_written_items(facts, events, ledgers, person_names=person_names)
+
+
+def _collect_action_written_items(results: list[ActionResult]) -> list[dict[str, Any]]:
+    collected: list[dict[str, Any]] = []
+    for item in results:
+        if not item.ok or not isinstance(item.meta, dict):
+            continue
+        written = item.meta.get("written_items")
+        if isinstance(written, list):
+            collected.extend(written)
+    return collected
+
+
 async def run_chat_ingest_turn(
     session: AsyncSession,
     user_id: int,
     *,
     text: str,
 ) -> TurnResult:
-    """对话内显式投喂聊天记录文本：复用投喂 + 抽取流水线，全部落待确认队列。"""
+    """对话内显式投喂聊天记录文本：清洗去重后全量直写 confirmed 并支持 1 秒撤销。"""
     raw_input = await ingest_service.ingest_text(session, user_id, text=text)
     raw_input_id = int(raw_input.id or 0)
-    await extract_service.extract_from_raw_input(raw_input_id, user_id)
+    extract_res = await extract_service.extract_from_raw_input(raw_input_id, user_id)
     session.expire_all()
 
     refreshed = await session.get(RawInput, raw_input_id)
-    facts = list(
-        (
-            await session.execute(
-                select(Fact).where(
-                    Fact.source_id == raw_input_id,
-                    Fact.source_type == "text",
-                )
-            )
-        )
-        .scalars()
-        .all()
+    extraction_log_id = (
+        extract_res.extraction_log_id
+        if isinstance(extract_res, extract_service.ExtractionResult)
+        else None
+    )
+    written_items = (
+        list(extract_res.written_items)
+        if isinstance(extract_res, extract_service.ExtractionResult) and extract_res.written_items
+        else await _load_written_items_for_raw_input(session, raw_input_id)
     )
     denoised = refreshed is not None and refreshed.denoise_status == "skipped_noise"
     if denoised:
         reply_text = (
-            "这段记录已留档进资料检索库，系统判定多为日常水话，暂未写入待确认队列。"
-            "如果需要强制抽取，可以在「投喂」记录里点强制重抽。"
+            "这段记录已留档进资料检索库，系统判定多为日常水话，暂未写入新档案条目。"
+            "如果需要强制抽取，可以在投喂记录里点强制重抽。"
         )
         action = ActionResult(
             type="chat_ingest",
             ok=True,
-            summary="已留档（过滤日常水话，0 条待确认）",
+            summary="已留档（过滤日常水话，0 条入档）",
             ref_id=raw_input_id,
-            meta={"raw_input_id": raw_input_id, "pending_count": 0, "denoised": True},
+            meta={
+                "raw_input_id": raw_input_id,
+                "extraction_log_id": extraction_log_id,
+                "written_items": [],
+                "auto_applied_count": 0,
+                "pending_count": 0,
+                "denoised": True,
+            },
         )
-    elif facts:
-        preview = "\n".join(f"1. {f.content}" for f in facts[:5])
+    elif written_items:
+        preview = "\n".join(f"1. {item['summary']}" for item in written_items[:5])
         reply_text = (
-            f"已按聊天材料抽取 **{len(facts)} 条待确认事实**（需你核对后才进档案）：\n{preview}"
+            f"已自动整理并入档 **{len(written_items)} 条记录**（可随时点击单条或整批 1 秒撤销）：\n"
+            f"{preview}"
         )
         action = ActionResult(
-            type="add_fact",
+            type="chat_ingest",
             ok=True,
-            summary=f"已抽取 {len(facts)} 条待确认事实",
-            ref_id=raw_input_id,
-            meta={"raw_input_id": raw_input_id, "pending_count": len(facts)},
+            summary=f"已自动入档 {len(written_items)} 条记录",
+            ref_id=extraction_log_id or raw_input_id,
+            meta={
+                "raw_input_id": raw_input_id,
+                "extraction_log_id": extraction_log_id,
+                "written_items": written_items,
+                "auto_applied_count": len(written_items),
+                "pending_count": 0,
+            },
         )
     else:
-        reply_text = "这段聊天记录已归档，暂时没有抽到需要单独确认的新事实。"
+        reply_text = "这段聊天记录已归档，暂时没有抽到需要写入档案的新信息。"
         action = ActionResult(
             type="chat_ingest",
             ok=True,
-            summary="已归档聊天记录（0 条待确认）",
+            summary="已归档聊天记录（0 条新入档）",
             ref_id=raw_input_id,
-            meta={"raw_input_id": raw_input_id, "pending_count": 0, "denoised": False},
+            meta={
+                "raw_input_id": raw_input_id,
+                "extraction_log_id": extraction_log_id,
+                "written_items": [],
+                "auto_applied_count": 0,
+                "pending_count": 0,
+                "denoised": False,
+            },
         )
 
     user_message = ChatMessage(user_id=user_id, role="user", content=text)
@@ -1050,50 +1179,65 @@ async def run_chat_ingest_turn(
         assistant_message_id=assistant_message.id,
         raw_input_id=raw_input_id,
         intent="ingest_chat_material",
+        extraction_log_id=extraction_log_id,
+        written_items=written_items,
     )
 
 
 async def _feed_image(
     session: AsyncSession, user_id: int, image: UploadItem
-) -> tuple[int | None, str]:
-    """图片走既有投喂流水线，返回 (raw_input_id, 给模型看的描述)。"""
+) -> tuple[int | None, str, int | None, list[dict[str, Any]]]:
+    """图片走投喂流水线，返回 (raw_input_id, 模型描述, extraction_log_id, written_items)。"""
     results = await ingest_service.ingest_images(session, user_id, [image])
     item = results[0]
     if item.error is not None:
-        return None, f"（用户发了一张图，但没存下：{item.error}）"
+        return None, f"（用户发了一张图，但没存下：{item.error}）", None, []
     if item.duplicate:
-        return item.raw_input_id, "（用户发了一张之前投过的图，系统识别为重复，未重复抽取）"
+        return (
+            item.raw_input_id,
+            "（用户发了一张之前投过的图，系统识别为重复，未重复抽取）",
+            None,
+            [],
+        )
 
     raw_input_id = item.raw_input_id
     if raw_input_id is None:
-        return None, "（用户发了一张图，但没存下）"
+        return None, "（用户发了一张图，但没存下）", None, []
 
-    # 抽取自己开 session，跑完再回查（和 chat.py 里同一套处理）
-    await extract_service.extract_from_raw_input(raw_input_id, user_id)
+    # 抽取自己开 session，跑完再回查
+    extract_res = await extract_service.extract_from_raw_input(raw_input_id, user_id)
     await session.commit()
     session.expire_all()
 
     raw_input = await session.get(RawInput, raw_input_id)
     if raw_input is None:
-        return raw_input_id, "（用户发了一张图）"
+        return raw_input_id, "（用户发了一张图）", None, []
 
-    facts = list(
-        (
-            await session.execute(
-                select(Fact).where(
-                    Fact.source_id == raw_input_id,
-                    Fact.source_type.in_(("screenshot", "text")),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    extraction_log_id = (
+        extract_res.extraction_log_id
+        if isinstance(extract_res, extract_service.ExtractionResult)
+        else None
     )
-    if not facts:
-        return raw_input_id, "（用户发了一张截图，但里面没抽出能记的事）"
+    written_items = (
+        list(extract_res.written_items)
+        if isinstance(extract_res, extract_service.ExtractionResult) and extract_res.written_items
+        else await _load_written_items_for_raw_input(session, raw_input_id)
+    )
+    if not written_items:
+        return (
+            raw_input_id,
+            "（用户发了一张截图，但里面没抽出能记的事）",
+            extraction_log_id,
+            [],
+        )
 
-    lines = [f"· {fact.content}" for fact in facts]
-    return raw_input_id, "（用户发了一张截图，抽出来这些，已进确认队列）\n" + "\n".join(lines)
+    lines = [f"· {entry['summary']}" for entry in written_items]
+    return (
+        raw_input_id,
+        "（用户发了一张截图，系统已自动整理并直写入档，支持随时撤销）\n" + "\n".join(lines),
+        extraction_log_id,
+        written_items,
+    )
 
 
 async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> TurnResult:
@@ -1158,6 +1302,7 @@ async def _retry_turn(session: AsyncSession, user_id: int, message_id: int) -> T
         assistant_message_id=assistant_message.id,
         raw_input_id=user_message.image_raw_input_id,
         truncated=reply.truncated,
+        written_items=_collect_action_written_items(results),
     )
 
 
@@ -1205,8 +1350,12 @@ async def run_turn(
 
     raw_input_id: int | None = None
     image_note = ""
+    image_log_id: int | None = None
+    image_written_items: list[dict[str, Any]] = []
     if image is not None:
-        raw_input_id, image_note = await _feed_image(session, user_id, image)
+        raw_input_id, image_note, image_log_id, image_written_items = await _feed_image(
+            session, user_id, image
+        )
 
     # 用户消息先落库：模型挂了这条也在，前端重发不用重打
     user_text = cleaned or "（发了一张截图）"
@@ -1274,11 +1423,31 @@ async def run_turn(
         session, user_id, actions, idempotency_text=cleaned, pending_cache=pending_cache
     )
 
+    all_actions = [item.as_dict() for item in results]
+    if image_written_items:
+        all_actions.insert(
+            0,
+            ActionResult(
+                type="chat_ingest",
+                ok=True,
+                summary=f"截图已自动入档 {len(image_written_items)} 条记录",
+                ref_id=image_log_id or raw_input_id,
+                meta={
+                    "raw_input_id": raw_input_id,
+                    "extraction_log_id": image_log_id,
+                    "written_items": image_written_items,
+                    "auto_applied_count": len(image_written_items),
+                    "pending_count": 0,
+                },
+            ).as_dict(),
+        )
+    all_written_items = [*image_written_items, *_collect_action_written_items(results)]
+
     assistant_message = ChatMessage(
         user_id=user_id,
         role="assistant",
         content=reply_text,
-        actions=[item.as_dict() for item in results],
+        actions=all_actions,
     )
     session.add(assistant_message)
     await session.commit()
@@ -1288,12 +1457,14 @@ async def run_turn(
 
     return TurnResult(
         reply=reply_text,
-        actions=[item.as_dict() for item in results],
+        actions=all_actions,
         user_message_id=user_message.id,
         assistant_message_id=assistant_message.id,
         raw_input_id=raw_input_id,
         truncated=reply.truncated,
         intent=decision.intent,
+        extraction_log_id=image_log_id,
+        written_items=all_written_items,
     )
 
 

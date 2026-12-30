@@ -24,7 +24,7 @@ const hasPersonaEvidence = computed(
 
 <template>
   <article
-    class="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]"
+    class="rounded-[var(--radius-md)] border border-[var(--border-hairline)] bg-[var(--bg-grouped)]/40 p-3.5"
     data-testid="preference-rationale-card"
   >
     <div class="flex flex-wrap items-start justify-between gap-2">
@@ -34,8 +34,9 @@ const hasPersonaEvidence = computed(
           <span v-if="pref.price_label" class="num text-[13px] text-[var(--text-secondary)]">
             {{ pref.price_label }}
           </span>
-          <KBadge v-if="pref.is_seasonal" tone="ochre">季节限定</KBadge>
-          <KBadge v-else-if="pref.kind === 'gift'" tone="mute">礼赠灵感</KBadge>
+          <KBadge v-if="pref.is_seasonal" tone="ochre">时令推荐</KBadge>
+          <KBadge v-else-if="pref.kind === 'gift'" tone="mute">送礼建议</KBadge>
+          <KBadge v-else tone="mute">产品匹配</KBadge>
         </div>
       </div>
 
@@ -55,13 +56,13 @@ const hasPersonaEvidence = computed(
           data-testid="dismiss-recommendation"
           @click="emit('dismiss', pref)"
         >
-          不感兴趣
+          不合适
         </KButton>
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
-          title="反馈此推荐有误"
-          aria-label="反馈此推荐有误"
+          class="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-grouped)] hover:text-[var(--text-primary)]"
+          title="反馈此建议有误"
+          aria-label="反馈此建议有误"
           @click="emit('report', pref)"
         >
           <KIcon name="thumbsDown" :size="14" />
@@ -73,7 +74,7 @@ const hasPersonaEvidence = computed(
 
     <!-- 双依据透明拆解区 -->
     <div
-      class="mt-3 space-y-2 rounded-[var(--radius-sm)] bg-[var(--bg-grouped)] px-3 py-2.5 text-[12.5px]"
+      class="mt-3 space-y-2 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] px-3 py-2.5 text-[12.5px]"
     >
       <div class="flex flex-wrap items-center gap-1.5">
         <span class="shrink-0 font-medium text-[var(--text-tertiary)]">个人事实依据</span>
@@ -82,10 +83,10 @@ const hasPersonaEvidence = computed(
             v-for="fid in pref.evidence_fact_ids"
             :key="fid"
             type="button"
-            class="rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[12px] text-[var(--text-primary)] shadow-[0_0_0_0.5px_var(--border-hairline)] transition-colors hover:text-[var(--accent)]"
+            class="rounded-full bg-[var(--bg-grouped)] px-2.5 py-0.5 text-[12px] text-[var(--text-primary)] transition-colors hover:text-[var(--accent)]"
             @click="emit('locateFact', fid)"
           >
-            {{ factById.get(fid)?.content?.slice(0, 20) || `事实 #${fid}` }}
+            {{ factById.get(fid)?.content?.slice(0, 20) || `记忆 #${fid}` }}
           </button>
         </template>
         <span v-else class="text-[var(--text-tertiary)]">暂缺直接偏好事实</span>

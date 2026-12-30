@@ -44,8 +44,34 @@ describe('信息架构', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
-  it('设置为二级页面：它不该出现在一级菜单里', () => {
-    expect(BUSINESS_NAV.map((item) => item.name)).not.toContain('settings')
+  it('一级菜单固定为黄金 4 Tab（对话 / 客户 / 日历 / 我的）', () => {
+    expect(BUSINESS_NAV).toHaveLength(4)
+    expect(BUSINESS_NAV.map((item) => item.name)).toEqual([
+      'assistant',
+      'persons',
+      'calendar',
+      'settings',
+    ])
+    expect(BUSINESS_NAV.map((item) => item.label)).toEqual(['对话', '客户', '日历', '我的'])
+    expect(BUSINESS_NAV.map((item) => item.name)).not.toContain('ledger')
+  })
+
+  it('产品与今日均收归二级入口，不再占一级菜单', () => {
+    const primaryNames = BUSINESS_NAV.map((item) => item.name)
+    expect(primaryNames).not.toContain('products')
+    expect(primaryNames).not.toContain('today')
+    expect(SECONDARY_ROUTES.products).toBeTruthy()
+    expect(SECONDARY_ROUTES.today).toBeTruthy()
+  })
+
+  it('/today 兼容重定向至「日历 → 今日清单」并保留查询参数', () => {
+    const record = router.getRoutes().find((item) => item.name === 'today')
+    expect(record).toBeTruthy()
+    expect(typeof record?.redirect).toBe('function')
+    const target = (record?.redirect as (to: { query: Record<string, string> }) => unknown)({
+      query: { demo: '1' },
+    })
+    expect(target).toEqual({ name: 'calendar', query: { demo: '1', view: 'today' } })
   })
 
   it('管理后台不在业务菜单里，且只有 owner 能进', () => {
@@ -59,18 +85,6 @@ describe('信息架构', () => {
     // 2026-12-08：唯一一个孤儿 /chat 已删（与「投喂」「对话」语义重叠）。
     // 以后想恢复某个页面，先给它一个入口，再从这里删——不准"能访问但点不到"。
     expect(ORPHAN_ROUTES).toEqual([])
-  })
-
-  it('一级菜单不超过 5 项（对话 / 今日 / 人 / 日历 / 产品，往来收归人详情）', () => {
-    expect(BUSINESS_NAV.length).toBeLessThanOrEqual(5)
-    expect(BUSINESS_NAV.map((item) => item.name)).toEqual([
-      'assistant',
-      'today',
-      'persons',
-      'calendar',
-      'products',
-    ])
-    expect(BUSINESS_NAV.map((item) => item.name)).not.toContain('ledger')
   })
 
   it('一级菜单里的文案不许重复（同一功能两个名字＝用户找不到）', () => {

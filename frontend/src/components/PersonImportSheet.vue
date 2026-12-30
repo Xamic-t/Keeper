@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { api } from '@/api/client'
+import { api, getAuthHeaders, resolveApiUrl } from '@/api/client'
 import type {
   Circle,
   PersonImportConfirmOut,
@@ -51,8 +51,8 @@ const headerOptions = computed(() => [
 
 const ROLE_LABELS: Record<string, string> = {
   customer: '客户',
-  ge_jie: '哥姐',
-  dealer: '经销商',
+  ge_jie: '核心贵人',
+  dealer: '渠道伙伴',
   supplier: '供应商',
   decision_maker: '决策人',
   end_user: '终端用户',
@@ -185,6 +185,35 @@ async function confirmAll() {
   }
 }
 
+const downloadingTemplate = ref(false)
+
+async function downloadPersonsTemplate() {
+  if (downloadingTemplate.value) return
+  downloadingTemplate.value = true
+  try {
+    const response = await fetch(resolveApiUrl('/persons/import/template'), {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    })
+    if (!response.ok) {
+      throw new Error(`模板下载失败（HTTP ${response.status}）`)
+    }
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'akra-persons-template.xlsx'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '模板下载失败，请稍后重试')
+  } finally {
+    downloadingTemplate.value = false
+  }
+}
+
 function close() {
   open.value = false
   resetState()
@@ -210,14 +239,15 @@ function close() {
         </p>
 
         <div class="flex flex-wrap items-center gap-2">
-          <a
-            href="/api/persons/import/template"
-            download="keeper-persons-template.xlsx"
-            class="inline-flex h-9 items-center rounded-[10px] border border-line px-3.5 text-[13px] font-medium text-ink transition-colors hover:bg-bg-2"
+          <button
+            type="button"
+            class="inline-flex min-h-[44px] items-center rounded-[10px] border border-line px-3.5 text-[13px] font-medium text-ink transition-colors hover:bg-bg-2 disabled:opacity-50"
+            :disabled="downloadingTemplate"
             data-testid="person-import-template-link"
+            @click="downloadPersonsTemplate"
           >
-            下载标准模板 (.xlsx)
-          </a>
+            {{ downloadingTemplate ? '正在下载模板…' : '下载标准模板 (.xlsx)' }}
+          </button>
         </div>
 
         <label

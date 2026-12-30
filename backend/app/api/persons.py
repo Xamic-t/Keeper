@@ -341,13 +341,14 @@ class PersonImportConfirmOut(BaseModel):
 
 
 class FollowupScriptRequest(BaseModel):
-    style: Literal["warm", "recommend", "both"] = "both"
-    context_hint: str | None = Field(default=None, max_length=200)
+    style: Literal["direct", "warm", "recommend", "both", "all"] = "all"
+    scene: Literal["icebreak", "report", "thanks", "meet", "gift"] | None = None
+    context_hint: str | None = Field(default=None, max_length=240)
     use_llm: bool = True
 
 
 class FollowupScriptAdoptIn(BaseModel):
-    style: Literal["warm", "recommend"]
+    style: Literal["direct", "warm", "recommend"]
     action: Literal["copy", "adopt", "regenerate"] = "adopt"
     product_id: int | None = Field(default=None, ge=1)
     edited: bool = False
@@ -902,20 +903,21 @@ async def export_person(
     "/{person_id}/followup-script",
     response_model=DataResponse[dict[str, Any]],
     dependencies=[Depends(require_csrf)],
-    summary="生成双风格跟进话术（温和寒暄 / 自然推品）",
+    summary="生成多风格跟进话术（克制直接 / 借事升温 / 带礼推品）",
 )
 async def generate_followup_script(
     person_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
     payload: FollowupScriptRequest | None = None,
 ) -> dict[str, Any]:
-    """结合人群标签、近期事实/事件与合规在售品生成双风格话术（严格 M4 零禁忌穿透）。"""
+    """结合完整档案、近期动态、人情往来与本次场景生成高情商跟进话术（严格 M4 零禁忌穿透）。"""
     req = payload or FollowupScriptRequest()
     return ok(
         await followup_script_service.generate_followup_scripts(
             session,
             person_id,
             style=req.style,
+            scene=req.scene,
             context_hint=req.context_hint,
             use_llm=req.use_llm,
         )
@@ -934,7 +936,7 @@ async def adopt_followup_script(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """零隐私记录双风格话术的复制与采纳遥测，供后续优化。"""
+    """零隐私记录多风格话术的复制与采纳遥测，供后续优化。"""
     return ok(
         await followup_script_service.record_followup_adoption(
             session,

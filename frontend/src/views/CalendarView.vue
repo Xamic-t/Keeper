@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 日历页（Keeper v1.1.2）：
- * - 三视图切换：月（FullCalendar dayGridMonth，保留 .fc-daygrid / .fc-event 与拖拽红线）/ 周（自定义 7 日视图）/ 日程（按日时间轴）
+ * 日历页（向上管理 · Akra）：
+ * - 三视图切换：今日清单（收口原今日页：待联系感知 / 固定日历提醒 / 今日待办）/ 月历（FullCalendar dayGridMonth，保留 .fc-daygrid / .fc-event 与拖拽红线）/ 周历（自定义 7 日视图）
  * - 任意日期格「+」打开统一 ScheduleEditSheet（预填该日）
  * - 重复待办拖拽改期弹出「仅修改这一次 / 修改所有重复项」scope 确认框
  * - 侧边日程栏支持直接勾选完成（立即呈现 next_todo）、编辑、删除，全走 useScheduleStore() 零 reload 三端同步
@@ -24,6 +24,7 @@ import { api } from '@/api/client'
 import type { PersonListItem, TodoOut, TodoPatchScope } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import ScheduleEditSheet, { type EditingEventTarget } from '@/components/ScheduleEditSheet.vue'
+import TodayChecklistPanel from '@/components/calendar/TodayChecklistPanel.vue'
 import { useSafeTriangle, type PopoverSide } from '@/composables/useSafeTriangle'
 import { formatRruleZh } from '@/lib/recurrence'
 import { useCalendarStore, type CalendarEvent, type Tone } from '@/stores/calendar'
@@ -42,12 +43,12 @@ import {
   useToast,
 } from '@/ui'
 
-type CalendarMode = 'month' | 'week' | 'agenda'
+type CalendarMode = 'today' | 'month' | 'week'
 
 const VIEW_OPTIONS = [
-  { label: '月', value: 'month' },
-  { label: '周', value: 'week' },
-  { label: '日程', value: 'agenda' },
+  { label: '今日清单', value: 'today' },
+  { label: '月历', value: 'month' },
+  { label: '周历', value: 'week' },
 ]
 
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -150,10 +151,23 @@ function parseQueryDate(raw: unknown): string | null {
   return null
 }
 
+function parseQueryView(raw: unknown): CalendarMode | null {
+  const text = Array.isArray(raw) ? raw[0] : raw
+  if (text === 'today' || text === 'month' || text === 'week') return text
+  return null
+}
+
 const todayIso = dayOf(new Date())
 const initialQueryDate = parseQueryDate(route.query.date)
+const initialQueryView = parseQueryView(route.query.view)
 const selectedDate = ref(initialQueryDate ?? todayIso)
-const viewMode = ref<CalendarMode>('month')
+const viewMode = ref<CalendarMode>(initialQueryView ?? (initialQueryDate ? 'month' : 'today'))
+
+const todayOverline = computed(() => {
+  const now = new Date()
+  const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+  return `${now.getMonth() + 1}月${now.getDate()}日 · ${days[now.getDay()]}`
+})
 
 // 周视图锚点（当周周一）
 function startOfWeekMonday(iso: string): string {
@@ -165,8 +179,6 @@ function startOfWeekMonday(iso: string): string {
 }
 
 const weekStartIso = ref(startOfWeekMonday(selectedDate.value))
-const agendaStartIso = ref(todayIso)
-const agendaSpanDays = 30
 
 async function loadPersons() {
   try {
@@ -228,8 +240,6 @@ watch(viewMode, (mode) => {
   if (mode === 'week') {
     weekStartIso.value = startOfWeekMonday(selectedDate.value)
     ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
-  } else if (mode === 'agenda') {
-    ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
   }
 })
 
@@ -438,48 +448,6 @@ function jumpWeekToday() {
   selectedDate.value = todayIso
   weekStartIso.value = startOfWeekMonday(todayIso)
   ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
-}
-
-// ── 日程视图（Agenda）计算 ────────────────────────────────
-const agendaEndIso = computed(() => addDays(agendaStartIso.value, agendaSpanDays))
-
-const agendaRangeTitle = computed(() => {
-  const s = parseIsoDate(agendaStartIso.value)
-  const e = parseIsoDate(agendaEndIso.value)
-  return `${s.getMonth() + 1} 月 ${s.getDate()} 日 – ${e.getMonth() + 1} 月 ${e.getDate()} 日`
-})
-
-const agendaGroups = computed(() => {
-  const map = new Map<string, CalendarEvent[]>()
-  for (const ev of store.events) {
-    if (ev.start < agendaStartIso.value || ev.start > agendaEndIso.value) continue
-    const bucket = map.get(ev.start)
-    if (bucket) bucket.push(ev)
-    else map.set(ev.start, [ev])
-  }
-  return Array.from(map.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([iso, list]) => {
-      const date = parseIsoDate(iso)
-      return {
-        iso,
-        label: `${date.getMonth() + 1} 月 ${date.getDate()} 日`,
-        weekday: WEEKDAY_NAMES[date.getDay()],
-        lunar: lunarLabelFor(date),
-        isToday: iso === todayIso,
-        events: sortEventsForDay(list),
-      }
-    })
-})
-
-function shiftAgenda(deltaDays: number) {
-  agendaStartIso.value = addDays(agendaStartIso.value, deltaDays)
-  ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
-}
-
-function jumpAgendaToday() {
-  agendaStartIso.value = todayIso
-  ensureRangeLoaded(agendaStartIso.value, addDays(agendaStartIso.value, agendaSpanDays))
 }
 
 // ── 统一编辑抽屉（ScheduleEditSheet） ─────────────────────
@@ -761,18 +729,32 @@ const selectedDateLabel = computed(() => {
 const errorText = computed(() => store.error ?? '')
 
 watch(
+  () => route.query.view,
+  (raw) => {
+    const next = parseQueryView(raw)
+    if (next) viewMode.value = next
+  },
+)
+
+watch(
   () => route.query.date,
   (raw) => {
     const next = parseQueryDate(raw)
     if (!next) return
     selectedDate.value = next
     weekStartIso.value = startOfWeekMonday(next)
+    if (viewMode.value === 'today' && parseQueryView(route.query.view) !== 'today') {
+      viewMode.value = 'month'
+    }
     calendarRef.value?.getApi().gotoDate(next)
   },
 )
 
 onMounted(() => {
   void loadPersons()
+  if (viewMode.value === 'week') {
+    ensureRangeLoaded(weekStartIso.value, addDays(weekStartIso.value, 6))
+  }
   window.addEventListener('keydown', onPreviewKeydown)
   window.addEventListener('scroll', closePreview, true)
 })
@@ -787,43 +769,62 @@ onUnmounted(() => {
 <template>
   <div class="mx-auto max-w-[1040px]">
     <PageHeader
+      :overline="viewMode === 'today' ? todayOverline : ''"
       title="日历"
-      subtitle="生日、结款、待办截止、节日节气。农历自动换算。"
+      :subtitle="
+        viewMode === 'today'
+          ? '今日待联系、待办与重要日程。'
+          : '生日、纪念日、待办与重复日程，农历自动换算。'
+      "
     >
       <template #action>
-        <div class="flex items-center gap-2">
+        <div class="flex max-w-full flex-wrap items-center gap-2">
           <KSegmented
             :model-value="viewMode"
             :options="VIEW_OPTIONS"
             data-testid="calendar-view-switcher"
             @update:model-value="(v) => { viewMode = v as CalendarMode }"
           />
-          <KButton variant="line" size="sm" @click="openCreate('event')">新建</KButton>
+          <KButton
+            variant="line"
+            size="sm"
+            class="shrink-0"
+            @click="openCreate(viewMode === 'today' ? 'todo' : 'event')"
+          >
+            新建
+          </KButton>
         </div>
       </template>
     </PageHeader>
 
-    <div class="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
-      <span v-if="store.loading" class="inline-flex items-center gap-1.5">
-        <KSpinner size="sm" />
-        <span>加载中…</span>
-      </span>
-      <KBadge v-if="store.overdueCount" tone="seal">{{ store.overdueCount }} 条逾期</KBadge>
-      <KBadge v-if="store.undatedCount" tone="mute">{{ store.undatedCount }} 条待办未设日期</KBadge>
-      <KBadge v-if="coarsePointer && viewMode === 'month'" tone="mute">点圆点或日期查看日程</KBadge>
-    </div>
+    <!-- 0. 今日清单（原「今日」页已收口至日历首屏） -->
+    <TodayChecklistPanel
+      v-if="viewMode === 'today'"
+      @switch-mode="(m) => { viewMode = m }"
+    />
 
-    <div
-      v-if="errorText"
-      role="alert"
-      class="mb-4 rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13px] text-seal"
-    >
-      {{ errorText }}
-    </div>
+    <template v-else>
+      <div class="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+        <span v-if="store.loading" class="inline-flex items-center gap-1.5">
+          <KSpinner size="sm" />
+          <span>加载中…</span>
+        </span>
+        <KBadge v-if="store.overdueCount" tone="seal">{{ store.overdueCount }} 条逾期</KBadge>
+        <KBadge v-if="store.undatedCount" tone="mute">{{ store.undatedCount }} 条待办未设日期</KBadge>
+        <KBadge v-if="coarsePointer && viewMode === 'month'" tone="mute">点圆点或日期查看日程</KBadge>
+      </div>
 
-    <!-- 1. 月视图（保留 FullCalendar v6 DOM 结构） -->
-    <div
-      v-if="viewMode === 'month'"
+      <div
+        v-if="errorText"
+        role="alert"
+        class="mb-4 rounded-[10px] bg-seal-soft px-3.5 py-2.5 text-[13px] text-seal"
+      >
+        {{ errorText }}
+      </div>
+
+      <!-- 1. 月历视图（保留 FullCalendar v6 DOM 结构） -->
+      <div
+        v-if="viewMode === 'month'"
       class="space-y-6 @[900px]/app:grid @[900px]/app:grid-cols-[minmax(0,1fr)_300px] @[900px]/app:items-start @[900px]/app:gap-10 @[900px]/app:space-y-0"
     >
       <div class="min-w-0">
@@ -968,8 +969,8 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- 2. 周视图（轻量自定义 7 日视图） -->
-    <section v-else-if="viewMode === 'week'" class="space-y-4" data-testid="calendar-week-view">
+    <!-- 2. 周历视图（轻量自定义 7 日视图） -->
+    <section v-else class="space-y-4" data-testid="calendar-week-view">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
           <KButton variant="line" size="sm" @click="shiftWeek(-1)">上一周</KButton>
@@ -1070,97 +1071,7 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
-
-    <!-- 3. 日程视图（按日时间轴 Agenda） -->
-    <section v-else class="space-y-4" data-testid="calendar-agenda-view">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-1.5">
-          <KButton variant="line" size="sm" @click="shiftAgenda(-30)">前 30 天</KButton>
-          <KButton variant="line" size="sm" @click="jumpAgendaToday">今天起</KButton>
-          <KButton variant="line" size="sm" @click="shiftAgenda(30)">后 30 天</KButton>
-        </div>
-        <h2 class="num font-serif text-[18px] font-bold text-ink">{{ agendaRangeTitle }}</h2>
-      </div>
-
-      <div v-if="agendaGroups.length" class="space-y-5">
-        <div
-          v-for="group in agendaGroups"
-          :key="group.iso"
-          class="border-t border-line pt-3"
-        >
-          <div class="mb-2 flex items-center justify-between gap-2">
-            <div class="flex items-baseline gap-2">
-              <span
-                class="num font-serif text-[16px] font-bold"
-                :class="group.isToday ? 'text-seal' : 'text-ink'"
-              >
-                {{ group.label }}
-              </span>
-              <span class="text-[12.5px] text-ink-3">{{ group.weekday }}</span>
-              <span v-if="group.lunar" class="text-[12px] text-ink-3">{{ group.lunar }}</span>
-              <KBadge v-if="group.isToday" tone="seal">今天</KBadge>
-            </div>
-            <KButton
-              variant="text"
-              size="sm"
-              @click="openCreateForDate(group.iso)"
-            >
-              <KIcon name="plus" :size="13" />
-              <span>添加</span>
-            </KButton>
-          </div>
-
-          <div class="divide-y divide-line border-t border-b border-line bg-surface">
-            <div
-              v-for="ev in group.events"
-              :key="ev.id"
-              class="flex items-center gap-3 px-3.5 py-3"
-            >
-              <KCheck
-                v-if="ev.extendedProps.kind === 'todo'"
-                :model-value="false"
-                :disabled="busyKeys.has(ev.id)"
-                :aria-label="`完成：${ev.title}`"
-                @update:model-value="completeTodoDirect(ev.extendedProps.rawId)"
-              />
-              <span
-                v-else
-                class="h-4 w-1 shrink-0 rounded-full"
-                :class="isSealEvent(ev.extendedProps.tone, ev.start) ? 'bg-seal' : 'bg-line-2'"
-              />
-              <span
-                v-if="ev.extendedProps.dueTime"
-                class="num w-12 shrink-0 text-[13px] font-medium text-ink-2"
-              >
-                {{ ev.extendedProps.dueTime }}
-              </span>
-              <button
-                type="button"
-                class="k-tactile min-w-0 flex-1 text-left"
-                @click="openEditCalendarEvent(ev)"
-              >
-                <div class="truncate text-[14.5px] font-medium text-ink">{{ ev.title }}</div>
-                <div class="num mt-0.5 text-[12px] text-ink-3">{{ ev.extendedProps.hint }}</div>
-              </button>
-              <div v-if="ev.extendedProps.canDelete" class="flex shrink-0 items-center gap-1">
-                <KButton variant="text" size="sm" @click="openEditCalendarEvent(ev)">编辑</KButton>
-                <KButton
-                  variant="text"
-                  size="sm"
-                  class="!text-seal"
-                  @click="deleteCalendarItemDirect(ev)"
-                >
-                  删除
-                </KButton>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div v-else class="border-t border-b border-line py-10">
-        <KEmpty title="这段时间没有安排" description="点右上角「新建」或切换时间范围看看。" />
-      </div>
-    </section>
+    </template>
 
     <!-- 统一新建 / 编辑抽屉 -->
     <ScheduleEditSheet

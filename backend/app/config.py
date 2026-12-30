@@ -24,9 +24,9 @@ class Settings(BaseSettings):
     )
 
     # ---- 应用 ----
-    app_name: str = "Keeper"
+    app_name: str = "向上管理"
     app_env: str = "dev"
-    app_version: str = "1.2.2"
+    app_version: str = "1.3.0"
 
     # ---- 数据库 ----
     # 应用运行时使用：普通角色（NOSUPERUSER NOBYPASSRLS），受 RLS 约束。
@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     allow_registration: bool = False
     # 登录接口每 IP 每分钟允许的尝试次数（W3 起生效）
     login_rate_limit: int = 10
+    # 跨源白名单（逗号分隔，如 capacitor://localhost,http://localhost）；生产默认空（同域收敛）
+    cors_allow_origins: str = ""
 
     # ---- 存储 ----
     # 上传原图落盘根目录。默认是项目根的 data/（与 cwd 无关，
@@ -148,6 +150,17 @@ class Settings(BaseSettings):
     # 早期那组全局 ASSISTANT_TOKEN / ASSISTANT_USERNAME 能固定以 owner 身份读写，
     # 与 ARCHITECTURE 19.7.11 冲突，已在 V2 评审整改中删除；这里不再有对应配置项。
 
+    @field_validator("cors_allow_origins")
+    @classmethod
+    def _reject_wildcard_cors_origin(cls, value: str) -> str:
+        """禁止通配符 '*' 与 allow_credentials=True 组合使用（CORS 安全红线）。"""
+        origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+        if "*" in origins:
+            raise ValueError(
+                "CORS_ALLOW_ORIGINS 不允许包含通配符 '*'（allow_credentials=True 下须显式列举源）"
+            )
+        return value
+
     @field_validator("embedding_dim")
     @classmethod
     def _embedding_dim_matches_migration(cls, value: int) -> int:
@@ -221,6 +234,11 @@ class Settings(BaseSettings):
         if self.cookie_secure is not None:
             return self.cookie_secure
         return self.app_env == "prod"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """解析逗号分隔的 CORS 白名单，去空白与空项。"""
+        return [origin.strip() for origin in self.cors_allow_origins.split(",") if origin.strip()]
 
 
 @lru_cache

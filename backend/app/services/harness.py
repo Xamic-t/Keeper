@@ -286,6 +286,27 @@ def _business_result(raw: str) -> tuple[bool | None, str | None]:
     )
 
 
+def _written_items_from_result(raw: str) -> list[dict[str, Any]]:
+    """从写工具 JSON 返回的 meta.written_items 中提取直写入档条目（供 SSE 摘要卡与秒撤）。"""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if (
+        not isinstance(data, dict)
+        or data.get("type") not in _WRITE_ACTION_TYPES
+        or data.get("ok") is not True
+    ):
+        return []
+    meta = data.get("meta")
+    if not isinstance(meta, dict):
+        return []
+    raw_items = meta.get("written_items")
+    if not isinstance(raw_items, list):
+        return []
+    return [item for item in raw_items if isinstance(item, dict)]
+
+
 class _Runtime:
     """一个用户的常驻 dsh 进程。对外只有 `turn()`，内部管收发与恢复。"""
 
@@ -721,6 +742,7 @@ class _Runtime:
                         )
                         raw_text = _first_text(message_body)
                         business_ok, reason = _business_result(raw_text)
+                        written_items = _written_items_from_result(raw_text)
                         ok = not bool(message_body.get("isError"))
                         logger.info(
                             "harness.tool_result user_id=%s session_id=%s step=%s tool=%s "
@@ -735,7 +757,7 @@ class _Runtime:
                             elapsed_ms,
                             len(raw_text),
                         )
-                        yield {
+                        tool_event: dict[str, Any] = {
                             "type": "tool_result",
                             "tool": tool,
                             "label": TOOL_LABELS.get(tool, tool),
@@ -749,6 +771,9 @@ class _Runtime:
                             "arg_keys": arg_keys,
                             "result_chars": len(raw_text),
                         }
+                        if written_items:
+                            tool_event["written_items"] = written_items
+                        yield tool_event
                         if not ok or business_ok is False:
                             tripped, failures = breaker.record_failure(tool, tool_args)
                             if tripped:

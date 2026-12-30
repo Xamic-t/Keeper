@@ -24,21 +24,22 @@ function todayInput() {
 }
 
 const DIRECTIONS = [
-  { value: 'in', label: 'TA 付我' },
   { value: 'out', label: '我付 TA' },
+  { value: 'in', label: 'TA 付我' },
 ]
 
+// 保持后端 kind 枚举（gift/tip/payment/order/refund）100% 兼容，界面用消费级人情与往来语义
 const KINDS = [
-  { value: 'order', label: '订单' },
-  { value: 'payment', label: '付款' },
   { value: 'gift', label: '送礼' },
-  { value: 'refund', label: '退款' },
-  { value: 'tip', label: '打赏' },
+  { value: 'tip', label: '请客' },
+  { value: 'payment', label: '帮忙' },
+  { value: 'order', label: '订单' },
+  { value: 'refund', label: '其他' },
 ]
 
 const ledgerForm = reactive({
   direction: 'out' as 'in' | 'out',
-  kind: 'order',
+  kind: 'gift',
   amount: '',
   occurred_at: todayInput(),
   note: '',
@@ -63,7 +64,7 @@ async function addLedger() {
     emit('update:open', false)
     ledgerForm.amount = ''
     ledgerForm.note = ''
-    toast.success('已记一笔')
+    toast.success('已记一笔人情往来')
     emit('saved')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '没记上')
@@ -74,10 +75,10 @@ async function addLedger() {
 </script>
 
 <template>
-  <KSheet :open="open" title="记一笔" @update:open="emit('update:open', $event)">
+  <KSheet :open="open" title="记一笔人情 / 往来" @update:open="emit('update:open', $event)">
     <form id="person-ledger-form" class="space-y-4" @submit.prevent="addLedger">
       <div>
-        <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">方向</div>
+        <div class="mb-1.5 text-[12.5px] font-medium text-[var(--text-tertiary)]">方向</div>
         <KSegmented
           :model-value="ledgerForm.direction"
           :options="DIRECTIONS"
@@ -86,7 +87,7 @@ async function addLedger() {
         />
       </div>
       <div>
-        <div class="mb-1.5 text-[12.5px] font-medium text-ink-3">类型</div>
+        <div class="mb-1.5 text-[12.5px] font-medium text-[var(--text-tertiary)]">类型</div>
         <div class="flex flex-wrap gap-2">
           <KChip
             v-for="k in KINDS"
@@ -103,13 +104,13 @@ async function addLedger() {
         label="金额"
         inputmode="decimal"
         tabular
-        placeholder="金额"
+        placeholder="输入金额（元）"
       />
       <KInput v-model="ledgerForm.occurred_at" label="发生日期" type="date" tabular />
       <KInput
         v-model="ledgerForm.note"
         label="备注"
-        placeholder="备注（可空）"
+        placeholder="比如：中秋伴手礼、午饭请客、项目引荐答谢"
         maxlength="2000"
       />
     </form>

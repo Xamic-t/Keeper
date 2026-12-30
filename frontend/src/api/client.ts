@@ -9,6 +9,7 @@
  */
 
 import { demoEnabled } from '@/demo/flag'
+import { clearBearerToken, getBearerToken, isNativePlatform } from '@/lib/native'
 
 export interface ApiErrorShape {
   code: string
@@ -53,10 +54,39 @@ export function onUnauthorized(handler: () => void): void {
 }
 
 /**
+ * 解析最终请求 URL：
+ *  · 标准 Web 构建未设 `VITE_API_BASE` → 保持同源 `/api/...`
+ *  · 原生 App 构建配置 `VITE_API_BASE=https://your-domain.com` → 拼接绝对地址
+ */
+export function resolveApiUrl(path: string, apiBaseOverride?: string): string {
+  const rawBase =
+    apiBaseOverride !== undefined
+      ? apiBaseOverride
+      : ((import.meta.env.VITE_API_BASE as string | undefined) ?? '')
+  const base = rawBase.trim().replace(/\/+$/, '')
+  const normalized = path.startsWith('/api/') || path === '/api'
+    ? path
+    : `/api${path.startsWith('/') ? path : `/${path}`}`
+  return base ? `${base}${normalized}` : normalized
+}
+
+/** 构造统一鉴权头（原生壳 Bearer Token；Web 端无 token 时返回空对象）。 */
+export function getAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const token = getBearerToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (isNativePlatform()) headers['X-Client-Platform'] = 'mobile'
+  return headers
+}
+
+/**
  * 流式请求自己拼 fetch（不能用 EventSource：带不了 CSRF 头、不能传 body），
  * 所以 401 时复用 `request()` 的同一个出口，别让会话过期只表现为空列表。
  */
 export function handleUnauthorized(): void {
+  if (getBearerToken() || isNativePlatform()) {
+    void clearBearerToken()
+  }
   if (!onLoginPage()) unauthorizedHandler?.()
 }
 
@@ -94,6 +124,7 @@ async function request<T>(
     query?: Record<string, unknown>
     raw?: boolean
     timeoutMs?: number
+    headers?: Record<string, string>
   } = {},
 ): Promise<T> {
   const method = (options.method ?? 'GET').toUpperCase()
@@ -116,7 +147,10 @@ async function request<T>(
     })
   }
 
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = {
+    ...getAuthHeaders(),
+    ...(options.headers ?? {}),
+  }
   let body: BodyInit | undefined
 
   if (options.body instanceof FormData) {
@@ -139,7 +173,7 @@ async function request<T>(
 
   let response: Response
   try {
-    response = await fetch(`/api${path}${buildQuery(options.query)}`, {
+    response = await fetch(resolveApiUrl(`${path}${buildQuery(options.query)}`), {
       method,
       headers,
       body,
@@ -168,8 +202,8 @@ async function request<T>(
     // 会话过期：清态并回登录页。以前注释写了"401 一律跳登录页"，
     // 但代码里从来没实现过 —— 结果 cookie 过期后每个页面都是空列表，
     // 用户以为数据丢了。
-    if (response.status === 401 && !onLoginPage()) {
-      unauthorizedHandler?.()
+    if (response.status === 401) {
+      handleUnauthorized()
     }
     const error = (payload?.error ?? { code: 'HTTP_ERROR', message: '请求失败' }) as ApiErrorShape
     throw new ApiError(response.status, error)
@@ -181,8 +215,11 @@ async function request<T>(
 export const api = {
   get: <T>(path: string, query?: Record<string, unknown>, options?: { timeoutMs?: number }) =>
     request<T>(path, { query, timeoutMs: options?.timeoutMs }),
-  post: <T>(path: string, body?: unknown, options?: { timeoutMs?: number }) =>
-    request<T>(path, { method: 'POST', body, timeoutMs: options?.timeoutMs }),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    options?: { timeoutMs?: number; headers?: Record<string, string> },
+  ) => request<T>(path, { method: 'POST', body, timeoutMs: options?.timeoutMs, headers: options?.headers }),
   put: <T>(path: string, body?: unknown, options?: { timeoutMs?: number }) =>
     request<T>(path, { method: 'PUT', body, timeoutMs: options?.timeoutMs }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body }),

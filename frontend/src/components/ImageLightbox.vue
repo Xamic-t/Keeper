@@ -5,6 +5,8 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 
+import { resolveAuthImageUrl } from '@/lib/authMedia'
+import { isNativePlatform } from '@/lib/native'
 import KButton from '@/ui/KButton.vue'
 import KIcon from '@/ui/KIcon.vue'
 
@@ -28,6 +30,29 @@ const emit = defineEmits<{
 const current = computed<LightboxImage | null>(() => props.images[props.index] ?? null)
 const canPrev = computed(() => props.index > 0)
 const canNext = computed(() => props.index < props.images.length - 1)
+
+const resolvedUrl = ref('')
+let resolveToken = 0
+
+watch(
+  () => [props.show, current.value?.url ?? ''] as const,
+  ([open, url]) => {
+    const token = ++resolveToken
+    if (!open || !url) {
+      resolvedUrl.value = ''
+      return
+    }
+    if (!isNativePlatform()) {
+      resolvedUrl.value = url
+      return
+    }
+    resolvedUrl.value = ''
+    void resolveAuthImageUrl(url).then((next) => {
+      if (token === resolveToken) resolvedUrl.value = next
+    })
+  },
+  { immediate: true },
+)
 
 const scale = ref(1)
 let swipeStartX: number | null = null
@@ -156,7 +181,8 @@ onUnmounted(() => {
           <KIcon name="back" :size="22" />
         </button>
         <img
-          :src="current.url"
+          v-if="resolvedUrl"
+          :src="resolvedUrl"
           :alt="current.title"
           :style="{ transform: `scale(${scale.toFixed(2)})` }"
           class="max-h-full max-w-full cursor-zoom-in object-contain transition-transform duration-150 select-none"

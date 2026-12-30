@@ -32,6 +32,7 @@ class LoginRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=100, description="用户名 / 手机号 / 邮箱")
     password: str = Field(min_length=1, max_length=128)
+    issue_bearer: bool = Field(default=False, description="原生移动端按需请求 Bearer 会话令牌")
 
 
 class InviteRegisterRequest(BaseModel):
@@ -41,6 +42,7 @@ class InviteRegisterRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100, description="用户名 / 手机号 / 邮箱")
     password: str = Field(min_length=8, max_length=128, description="登录密码 8-128 位")
     display_name: str | None = Field(default=None, max_length=100)
+    issue_bearer: bool = Field(default=False, description="原生移动端按需请求 Bearer 会话令牌")
 
 
 class UserOut(BaseModel):
@@ -53,10 +55,12 @@ class UserOut(BaseModel):
 
 
 class LoginData(BaseModel):
-    """登录成功的数据体。前端拿 csrf_token 放进后续写请求的头里。"""
+    """登录成功的数据体。Web 用 csrf_token + Cookie；移动端按需返回 access_token。"""
 
     user: UserOut
     csrf_token: str
+    access_token: str | None = None
+    token_type: str | None = None
 
 
 class MeData(BaseModel):
@@ -95,10 +99,10 @@ def _user_out(user: User) -> UserOut:
     )
 
 
-def _set_auth_cookies(response: Response, user_id: int, csrf_token: str) -> None:
+def _set_auth_cookies(response: Response, session_token: str, csrf_token: str) -> None:
     """种 session（httpOnly，XSS 偷不走）+ csrf（可读，前端放请求头）。"""
     for key, value, http_only in (
-        ("session", create_session_token(user_id), True),
+        ("session", session_token, True),
         ("csrf", csrf_token, False),
     ):
         response.set_cookie(
@@ -111,6 +115,44 @@ def _set_auth_cookies(response: Response, user_id: int, csrf_token: str) -> None
             max_age=settings.session_max_age,
             path="/",
         )
+
+
+def _wants_bearer(request: Request, issue_bearer: bool) -> bool:
+    return issue_bearer or request.headers.get("x-client-platform", "").strip().lower() == "mobile"
+
+
+def _issue_session(
+    request: Request, response: Response, user: User, *, issue_bearer: bool
+) -> dict[str, Any]:
+    """统一签发 Web Cookie，按需附带移动端 Bearer access_token 并触发 Harness 预热。"""
+    user_out = _user_out(user)
+    session_token = create_session_token(user_out.id)
+    csrf_token = generate_csrf_token()
+    _set_auth_cookies(response, session_token, csrf_token)
+    harness.schedule_prewarm(user_out.id)
+    if _wants_bearer(request, issue_bearer):
+        return ok(
+            LoginData(
+                user=user_out,
+                csrf_token=csrf_token,
+                access_token=session_token,
+                token_type="bearer",
+            )
+        )
+    return ok(LoginData(user=user_out, csrf_token=csrf_token))
+
+
+async def _enforce_login_rate_limit(request: Request) -> str:
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = await login_limiter.check_persistent(client_ip)
+    if not allowed:
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "尝试太频繁，请稍后再试",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"retry_after": retry_after},
+        )
+    return client_ip
 
 
 # ---------- 路由 ----------
@@ -128,30 +170,11 @@ async def login(
     response: Response,
     session: Annotated[AsyncSession, Depends(get_raw_session)],
 ) -> dict[str, Any]:
-    """校验账号密码，签发 session（httpOnly）+ csrf（可读）两个 cookie。
-
-    限流：每 IP 每分钟最多 N 次（配置项 LOGIN_RATE_LIMIT）。账户本身还有"5 次错锁 15 分钟"，
-    两道防线分别挡"同账号爆破"和"批量扫号"。
-    """
-    client_ip = request.client.host if request.client else "unknown"
-    allowed, retry_after = await login_limiter.check_persistent(client_ip)
-    if not allowed:
-        raise AppError(
-            ErrorCode.RATE_LIMITED,
-            "尝试太频繁，请稍后再试",
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={"retry_after": retry_after},
-        )
-
+    """校验账号密码，签发 session（httpOnly）+ csrf（可读）cookie，移动端按需返回 access_token。"""
+    client_ip = await _enforce_login_rate_limit(request)
     user = await auth_service.authenticate(session, payload.username, payload.password)
     await login_limiter.reset_persistent(client_ip)
-    user_out = _user_out(user)
-    csrf_token = generate_csrf_token()
-    _set_auth_cookies(response, user_out.id, csrf_token)
-    # 顺手预热助理的 Harness 进程（26 秒冷启动挪到用户还在点页面的时候）。
-    # 后台跑，失败了只记日志：预热是优化，不是登录的前置条件。
-    harness.schedule_prewarm(user_out.id)
-    return ok(LoginData(user=user_out, csrf_token=csrf_token))
+    return _issue_session(request, response, user, issue_bearer=payload.issue_bearer)
 
 
 @router.post(
@@ -167,15 +190,7 @@ async def register_with_invite(
     session: Annotated[AsyncSession, Depends(get_raw_session)],
 ) -> dict[str, Any]:
     """核销一次性邀请码并创建普通账号，自动激活对应套餐配额与登录态。"""
-    client_ip = request.client.host if request.client else "unknown"
-    allowed, retry_after = await login_limiter.check_persistent(client_ip)
-    if not allowed:
-        raise AppError(
-            ErrorCode.RATE_LIMITED,
-            "尝试太频繁，请稍后再试",
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={"retry_after": retry_after},
-        )
+    client_ip = await _enforce_login_rate_limit(request)
     user, _tier = await invite_service.register_with_invite(
         session,
         invite_code=payload.invite_code,
@@ -184,11 +199,7 @@ async def register_with_invite(
         display_name=payload.display_name,
     )
     await login_limiter.reset_persistent(client_ip)
-    user_out = _user_out(user)
-    csrf_token = generate_csrf_token()
-    _set_auth_cookies(response, user_out.id, csrf_token)
-    harness.schedule_prewarm(user_out.id)
-    return ok(LoginData(user=user_out, csrf_token=csrf_token))
+    return _issue_session(request, response, user, issue_bearer=payload.issue_bearer)
 
 
 @router.post("/logout", response_model=DataResponse[PlainOk], summary="登出")

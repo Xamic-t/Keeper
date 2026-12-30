@@ -427,6 +427,7 @@ async def latest_extraction_meta_map(
             continue
         parsed = row.parsed_output if isinstance(row.parsed_output, dict) else {}
         applied_count = int(parsed.get("auto_applied_count") or 0)
+        written_items = list(parsed.get("written_items") or [])
         summary = {
             "person_id": parsed.get("person_id"),
             "facts_count": int(parsed.get("facts_count") or 0),
@@ -435,11 +436,13 @@ async def latest_extraction_meta_map(
             "persona_tags_count": int(parsed.get("persona_tags_count") or 0),
             "added_persona_tags": list(parsed.get("added_persona_tags") or []),
             "revoked": row.user_action == "revoke",
+            "written_items": written_items,
         }
         meta_map[rid] = {
             "extraction_log_id": row.id,
             "auto_applied_count": applied_count,
             "applied_summary": summary,
+            "written_items": written_items,
         }
     return meta_map
 

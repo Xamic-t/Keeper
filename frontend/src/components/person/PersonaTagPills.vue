@@ -15,31 +15,44 @@ const emit = defineEmits<{
 
 const toast = useToast()
 
-const sheetOpen = ref(false)
-const presets = ref<string[]>([
-  '长辈',
+const ROLE_PRESETS = [
+  '老板',
+  '直属领导',
+  '核心决策人',
+  '贵人',
+  '大客户',
+  '合作伙伴',
+  '资源方',
   '同行',
-  '宝妈/爸',
-  '企业老板',
-  '公司老板娘',
-  '决策人',
-  '老客户',
-  '礼赠高频',
+  '长辈',
+] as const
+
+const STYLE_PRESETS = [
   '实用派',
-  '养生控',
   '品质党',
   '低调派',
-])
+  '注重细节',
+  '讲究效率',
+  '养生控',
+] as const
+
+const sheetOpen = ref(false)
+const remotePresets = ref<string[]>([])
 const customInput = ref('')
 const busy = ref(false)
 
 const currentTags = computed(() => props.modelValue ?? [])
 
+const extraRemotePresets = computed(() => {
+  const known = new Set<string>([...ROLE_PRESETS, ...STYLE_PRESETS])
+  return remotePresets.value.filter((tag) => tag && !known.has(tag))
+})
+
 async function loadPresets() {
   try {
     const data = await v110Api.getPersonaTagPresets()
     if (Array.isArray(data) && data.length > 0) {
-      presets.value = data
+      remotePresets.value = data
     }
   } catch {
     // 预设加载失败保留默认本地预设，不阻断操作
@@ -134,20 +147,66 @@ onMounted(() => {
       <span>身份</span>
     </button>
 
-    <KSheet v-model:open="sheetOpen" title="编辑身份与人群标签" center>
+    <KSheet v-model:open="sheetOpen" title="编辑身份与风格标签" center>
       <div class="space-y-5">
         <p class="text-[13px] leading-relaxed text-[var(--text-secondary)]">
-          选择 TA 稳定的角色或风格特征。系统会在选礼与推荐时结合人群偏好做温和加权，并透明展示依据。
+          标记 TA 的关键角色与沟通风格。系统会在 30 秒速览、话术与送礼建议时结合特征温和加权，并透明展示依据。
         </p>
 
         <div>
-          <div class="mb-2 text-[12px] font-medium text-[var(--text-tertiary)]">常用预设</div>
+          <div class="mb-2 text-[12px] font-medium text-[var(--text-tertiary)]">
+            向上管理与高价值角色
+          </div>
           <div class="flex flex-wrap gap-2">
             <button
-              v-for="tag in presets"
+              v-for="tag in ROLE_PRESETS"
               :key="tag"
               type="button"
-              class="min-h-[36px] rounded-full border px-3.5 text-[13px] font-medium transition-colors"
+              class="min-h-[38px] rounded-full border px-3.5 text-[13px] font-medium transition-colors"
+              :class="
+                currentTags.includes(tag)
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-grouped)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+              "
+              :disabled="busy"
+              @click="toggleTag(tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-2 text-[12px] font-medium text-[var(--text-tertiary)]">
+            沟通与风格偏好
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="tag in STYLE_PRESETS"
+              :key="tag"
+              type="button"
+              class="min-h-[38px] rounded-full border px-3.5 text-[13px] font-medium transition-colors"
+              :class="
+                currentTags.includes(tag)
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-grouped)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+              "
+              :disabled="busy"
+              @click="toggleTag(tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="extraRemotePresets.length">
+          <div class="mb-2 text-[12px] font-medium text-[var(--text-tertiary)]">更多预设</div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="tag in extraRemotePresets"
+              :key="tag"
+              type="button"
+              class="min-h-[38px] rounded-full border px-3.5 text-[13px] font-medium transition-colors"
               :class="
                 currentTags.includes(tag)
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -166,7 +225,7 @@ onMounted(() => {
             <KInput
               v-model="customInput"
               label="自定义身份标签"
-              placeholder="例如：茶道爱好者、摄影师"
+              placeholder="例如：投委会委员、茶道爱好者"
               maxlength="20"
               data-testid="persona-tag-custom-input"
             />
@@ -175,7 +234,7 @@ onMounted(() => {
             variant="primary"
             type="submit"
             :disabled="!customInput.trim() || busy"
-            class="h-[42px] shrink-0"
+            class="h-[44px] shrink-0"
             data-testid="persona-tag-custom-submit"
           >
             添加

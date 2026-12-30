@@ -4,10 +4,16 @@ import { computed, ref, watch } from 'vue'
 import type { TemperatureOut } from '@/api/types'
 import { KBadge, KIcon } from '@/ui'
 
-const props = defineProps<{
-  temperature: TemperatureOut
-  resetKey?: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    temperature: TemperatureOut
+    resetKey?: number
+    inline?: boolean
+  }>(),
+  {
+    inline: false,
+  },
+)
 
 const tempOpen = ref(false)
 
@@ -49,9 +55,15 @@ const tempTone = computed<'seal' | 'ochre' | 'mute'>(() => {
 </script>
 
 <template>
-  <div class="order-2 mb-5">
-    <div class="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-card)]">
-      <div v-if="temperature.insufficient" class="flex items-center justify-between gap-3">
+  <div :class="inline ? '' : 'order-2 mb-5'">
+    <div
+      :class="
+        inline
+          ? 'rounded-[var(--radius-md)] bg-[var(--bg-grouped)]/60 px-3.5 py-2'
+          : 'rounded-[var(--radius-lg)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-card)]'
+      "
+    >
+      <div v-if="temperature.insufficient" class="flex min-h-[36px] items-center justify-between gap-3">
         <span class="type-caption text-[var(--text-tertiary)]">关系温度</span>
         <span class="text-[12.5px] text-[var(--text-tertiary)]">互动不足 2 次，暂不评分</span>
       </div>
@@ -60,7 +72,8 @@ const tempTone = computed<'seal' | 'ochre' | 'mute'>(() => {
         <!-- 紧凑单行摘要（默认收起，点开看五维明细与 30 天趋势） -->
         <button
           type="button"
-          class="flex min-h-[36px] w-full items-center justify-between gap-3 text-left"
+          class="flex min-h-[44px] w-full items-center justify-between gap-3 text-left"
+          data-testid="person-temperature-toggle"
           @click="tempOpen = !tempOpen"
         >
           <div class="flex items-baseline gap-2">
